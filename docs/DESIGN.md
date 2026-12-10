@@ -740,6 +740,32 @@ dialog (G 5.6) with the title band.
   start (G 6.5's disk rules). Photos are not cached in phase 1 beyond memory.
 - `ECHAT.LOG` follows G 7.2: never a code, a password, a key, a message text or a phone number.
 
+### 5.8 Hebrew and fonts: the family's (decided 10 Dec 2026)
+
+EChat does Hebrew and fonts as every AERA app does (guidelines 5.3), with the family's shared code and none
+of its own. The mockups show no Hebrew characters; the program shows Hebrew as the family's apps do.
+
+- **Hebrew:**
+  - Every line of text goes through common's bidi code: the chat list, messages, previews, the reply
+    line, sign-in, Settings and alerts. A Hebrew message reads right to left, mixed with English and
+    numbers as EMail and EWeb lay it out.
+  - Typing Hebrew uses the family's keyboard (`hebkey.c`, SI-1452): F10 switches it in the window and
+    in every dialog. While it is on, the family's badge shows at the right end of the dialog's title band,
+    and of the window's info line (here the chat header).
+  - There is no menu item, no setting and no INF key for it (5.3).
+  - Telegram's UTF-8 Hebrew becomes the family's Hebrew encoding (`charset.c`), and back for sending.
+- **Fonts:**
+  - **Options > Font...** opens the family's Font dialog (`fontsel.c`, the one every program calls). It
+    sets the content font: the chat list, the chat and the reply line.
+  - The dialog has Family, Style and Size, and lists only the fonts EChat can use: the system font and
+    the GDOS fonts through NVDI. Its Type line says where a font's Hebrew comes from (a font without
+    Hebrew falls back to the system font for it).
+  - Dialogs, alerts, menus and context menus keep the system font. The choice goes in the INF as `FONT=`
+    and follows `FONT_CHANGED`.
+- **The other dialogs are the family's:** Settings (`settings_sidebar()`, 5.5 here), the 3D dialogs and
+  alerts, the file dialog (`filepick.c`), the progress bar and the About box. Every dialog takes F10's
+  Hebrew in its fields, as `dlg_do` does for the family.
+
 ---
 
 ## 6. Telegram's API terms (core.telegram.org/api/terms, read 10 Dec 2026)

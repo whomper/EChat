@@ -50,7 +50,8 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
    3. A stand-in Telegram server on the build machine (MTProto over TCP and HTTP), for the rigs without an
       api_id.
    4. The window: the chat list, the chat, the reply line, sign-in's dialogs and Settings (section 5),
-      against the stand-in server, with the rigs on TT, Falcon and Falcon-4.
+      against the stand-in server, with the rigs on TT, Falcon and Falcon-4. Hebrew and the Font dialog are
+      the family's (DESIGN 5.8): bidi everywhere, F10 and its badge, `fontsel.c`, `FONT=`.
    5. IGE on `gcm030.S`'s T-tables (a third patch for common).
    6. Sign-in against the test DCs once `TG_API_ID` is set, then dialogs, history, sending, updates and
       photos.
