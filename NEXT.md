@@ -1,0 +1,65 @@
+# EChat: where it stands, and what comes next (10 Dec 2026)
+
+Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick it up.
+
+## Done: the design and phase 0
+
+- **The design:** `docs/DESIGN.md`, with the decisions of 10 Dec 2026.
+  - The name is EChat.
+  - The window as designed; channels are out of phase 1; QR sign-in is in.
+  - The Gateway's `chat` service runs on port 8880 with TDLib.
+  - Direct comes first, then the Gateway.
+  - **Telegram is one network among several, an adapter (decision 9, section 0).**
+- **The measurements:** `docs/PHASE0.md`. They correct the design:
+  - The DSP needed a change to its program.
+  - AES needs the hand-written 68030 version.
+  - pq factoring takes 9 s on a stock Falcon.
+  - 2FA's PBKDF2 takes 24.6 min there.
+- **The code:**
+  - `src/net/net.h` (the networks' interface) and `src/net/telegram/`: the MTProto core, checked live on
+    Telegram's test DCs up to sign-in, and the TL codec (layer 236).
+  - The tests, all passing: `make test`.
+  - TGBENCH: `tests/tgbench`.
+  - The CI for TDLib: `ci/tdlib.yml`.
+
+## Waiting on others
+
+- **The hub:** `patches/0001` (TLS.OVL's crypto on its own) and `patches/0002` (the DSP's modexp for any
+  exponent) are for AERA-Atari's common. They `git am` onto 8bd99ce. The hub reviews them on Saturday, lands
+  them and makes TLS.OVL 1.26.
+- **The owner:** the Telegram api_id, as `TG_API_ID` and `TG_API_HASH` in the environment's settings, never
+  in a file. Sign-in waits for it; everything else goes on without it.
+
+## Saturday: the first steps
+
+1. **A TGBENCH release for the owner's Falcon.** Only formal releases leave the build machine, so TGBENCH
+   reaches the Falcon as a release.
+   - Add the family's CI and Release workflows (`standards/repo-template/` in AERA-Atari) and a `VERSION`
+     (0.1).
+   - The release zip holds `TGBENCH.TOS`: TGB030.PRG, which prints on the screen and writes `TGBENCH.LOG`.
+     Its notes say it measures only.
+   - The owner runs it and sends `TGBENCH.LOG`. Its `dsp_modexp` and `dsp e=...` lines settle the DSP's
+     real time: Hatari gives 1.5 or 3.1 s per 320-bit exponentiation.
+2. **The repository the family's way:** README (G 1.4), CLAUDE.md, `common/` as a subtree from
+   AERA-Atari (once 0001 and 0002 have landed), the help file's skeleton.
+3. **Phase 1a, in this order:**
+   1. The Atari build: ECHAT.PRG, the 68030 program with TLS.OVL 1.26 and PIC.OVL. Telegram's adapter
+      sizes `MTP_MAXPACKET` to 64 KB parts.
+   2. The key exchange as a job in slices (today it runs whole in one step). The DH goes on the DSP
+      (`tlsc_modexp`), and pq is stepped.
+   3. A stand-in Telegram server on the build machine (MTProto over TCP and HTTP), for the rigs without an
+      api_id.
+   4. The window: the chat list, the chat, the reply line, sign-in's dialogs and Settings (section 5),
+      against the stand-in server, with the rigs on TT, Falcon and Falcon-4.
+   5. IGE on `gcm030.S`'s T-tables (a third patch for common).
+   6. Sign-in against the test DCs once `TG_API_ID` is set, then dialogs, history, sending, updates and
+      photos.
+
+## Things to know
+
+- This container's network passes only HTTP on ports 80 and 443. The live tests use MTProto's HTTP
+  transport (`host/telegram/mtplive.c`).
+- `make test` needs AERA-Atari's common at `COMMON=` (default `/home/user/src/AERA-Atari/common`), with
+  0001 applied for `test_mtp_tlsc`.
+- TDLib must be built in `debian:bullseye` (taken from archive.debian.org): a library built on Ubuntu
+  24.04 won't load on Pi OS.
