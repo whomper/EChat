@@ -1,0 +1,166 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 AERA | Erez Yaary */
+/*
+ * net.h - EChat's messaging networks as adapters (decided 10 Dec 2026: Telegram
+ * is one network among those EChat may support, not EChat itself).
+ *
+ * EChat's core (the window, the chat list, the chat, sign-in, Settings, the
+ * cache) knows only what is here: accounts, chats, messages and photos, with
+ * opaque ids and UTF-8 text. A network is an ECN_NET: a table of calls its
+ * adapter implements. Telegram's is src/net/telegram (MTProto on the Atari,
+ * the Direct connection); the Gateway's (src/net/gateway, phase 1b) speaks
+ * docs/DESIGN.md 4.3's lines to the Gateway, which serves any network it has
+ * a backend for (TDLib for Telegram).
+ *
+ * Everything is asynchronous for GEM: a call starts work and returns at once;
+ * the core calls step() on every event turn (a slice of work, a turn's worth:
+ * guidelines "Speed") and takes what happened from poll(). Nothing blocks.
+ */
+#ifndef NET_H
+#define NET_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define ECN_ID 48		/* ids are the network's, as text: Telegram's 64-bit numbers, others' strings */
+#define ECN_NAME 64
+
+/* ---------------- what a network can do ---------------- */
+
+enum {
+	ECN_CAP_DIRECT = 1 << 0,	/* runs on the Atari itself (a Direct connection) */
+	ECN_CAP_GATEWAY = 1 << 1,	/* reached through the Gateway */
+	ECN_CAP_GROUPS = 1 << 2,
+	ECN_CAP_PHOTOS = 1 << 3,	/* photos shown */
+	ECN_CAP_SEND_PHOTOS = 1 << 4,
+	ECN_CAP_REPLY = 1 << 5,		/* a reply names the message it answers */
+	ECN_CAP_READ_RECEIPTS = 1 << 6,
+	ECN_CAP_ONLINE = 1 << 7		/* online and last-seen status */
+};
+
+/* the sign-in steps a network may ask for, in the order it asks */
+enum {
+	ECN_ASK_NONE,			/* signed in */
+	ECN_ASK_PHONE,			/* a phone number, international */
+	ECN_ASK_CODE,			/* a code sent elsewhere (hint: where, its length) */
+	ECN_ASK_PASSWORD,		/* a password (hint: the account's own hint) */
+	ECN_ASK_QR,			/* show text as a QR code (hint: the text), wait */
+	ECN_ASK_USER,			/* a user name and a password, together */
+	ECN_ASK_SERVER			/* a server address (networks with many servers) */
+};
+
+/* ---------------- what the program lends an adapter ---------------- */
+
+typedef struct {
+	/* the network: a TCP connection to host:port (handles >= 0); read and
+	   write never block: they give what they could, 0 when nothing yet, -1
+	   when the connection ended */
+	int (*open)(const char *host, int port);
+	long (*read)(int h, void *buf, long max);
+	long (*write)(int h, const void *buf, long n);
+	void (*close)(int h);
+	/* the clock: ms since some point, and Unix time (may be wrong: networks
+	   keep their own offset) */
+	unsigned long (*ms)(void);
+	int64_t (*now)(void);
+	/* this account's files (keys, state), in the program's folder: a name
+	   the adapter chooses, made unique per account by the core */
+	char *(*load)(const char *name, long *len);
+	int (*save)(const char *name, const void *data, long len);	/* kept encrypted (G 7.2) */
+	void (*log)(const char *line);	/* never a message, a code or a key (G 7.2) */
+	void *ctx;
+} ECN_HOST;
+
+/* ---------------- what comes back ---------------- */
+
+enum {
+	ECN_EV_NONE,
+	ECN_EV_STATUS,			/* text: the connection's words ("Online", "Connecting…") */
+	ECN_EV_SIGNIN,			/* ask: the next step (ECN_ASK_...), hint */
+	ECN_EV_CHAT,			/* a chat-list row, new or changed: chat */
+	ECN_EV_MESSAGE,			/* a message, new or changed: msg */
+	ECN_EV_DELETED,			/* msg.chat, msg.id */
+	ECN_EV_READ,			/* the other side read up to msg.id in msg.chat */
+	ECN_EV_PHOTO,			/* a photo's bytes came: msg.chat, msg.id, data, len */
+	ECN_EV_WAIT,			/* the network asks for a pause: seconds */
+	ECN_EV_ERROR			/* text, for an alert; code the network's */
+};
+
+typedef struct {
+	char id[ECN_ID];
+	char title[ECN_NAME];
+	char preview[ECN_NAME];		/* the last message, a line */
+	int64_t time;			/* of the last message, Unix */
+	int unread;
+	unsigned flags;			/* ECN_CHAT_... */
+} ECN_CHAT;
+enum { ECN_CHAT_GROUP = 1, ECN_CHAT_PINNED = 2, ECN_CHAT_MUTED = 4, ECN_CHAT_ONLINE = 8 };
+
+typedef struct {
+	char chat[ECN_ID], id[ECN_ID], reply_to[ECN_ID];
+	char sender[ECN_NAME];		/* in a group; "" for one's own */
+	int64_t time;
+	unsigned flags;			/* ECN_MSG_... */
+	int kind;			/* ECN_KIND_... */
+	const char *text;		/* UTF-8, valid until the next poll */
+	int photo_w, photo_h;		/* ECN_KIND_PHOTO */
+	const char *what;		/* ECN_KIND_OTHER: "Sticker", "Voice message 0:12" */
+} ECN_MSG;
+enum { ECN_MSG_OUT = 1, ECN_MSG_READ = 2, ECN_MSG_EDITED = 4, ECN_MSG_SERVICE = 8, ECN_MSG_SENDING = 16 };
+enum { ECN_KIND_TEXT, ECN_KIND_PHOTO, ECN_KIND_OTHER };
+
+typedef struct {
+	int type;			/* ECN_EV_... */
+	int ask;			/* ECN_EV_SIGNIN */
+	char hint[ECN_NAME];
+	char text[160];			/* ECN_EV_STATUS, ECN_EV_ERROR */
+	int code, seconds;
+	ECN_CHAT chat;
+	ECN_MSG msg;
+	const unsigned char *data;	/* ECN_EV_PHOTO, valid until the next poll */
+	long len;
+} ECN_EVENT;
+
+/* ---------------- a network ---------------- */
+
+typedef struct ECN ECN;		/* one account on one network: the adapter's own */
+
+typedef struct {
+	const char *name;		/* "telegram": in the INF (NET=), the Gateway's HELLO */
+	const char *title;		/* "Telegram": in menus and Settings */
+	const char *about;		/* the line its terms ask the user to see (Telegram's 2.2) */
+	unsigned caps;			/* ECN_CAP_... */
+
+	/* an account: made (its files read through host), and ended */
+	ECN *(*create)(const ECN_HOST *host);
+	void (*destroy)(ECN *n);
+
+	/* start: connect, and sign in if the account has keys; events follow */
+	int (*start)(ECN *n);
+	/* a slice of work for this event turn: at most about `ms` milliseconds */
+	void (*step)(ECN *n, unsigned ms);
+	/* what happened: 1 and *ev filled, or 0 */
+	int (*poll)(ECN *n, ECN_EVENT *ev);
+
+	/* the answer to an ECN_EV_SIGNIN (ask says which); text may be "" for
+	   "send the code again" (ECN_ASK_CODE) or "use another way" */
+	int (*sign_in)(ECN *n, int ask, const char *text);
+	int (*sign_out)(ECN *n);
+
+	int (*list)(ECN *n, int offset, int count);			/* chat rows */
+	int (*open)(ECN *n, const char *chat, const char *before, int count);	/* messages */
+	int (*mark_read)(ECN *n, const char *chat, const char *upto);
+	int (*send_text)(ECN *n, const char *chat, const char *reply_to, const char *utf8);
+	int (*get_photo)(ECN *n, const char *chat, const char *msg, int big);
+	int (*send_photo)(ECN *n, const char *chat, const char *path, const char *caption);
+	void (*stop)(ECN *n);		/* Esc or Undo: drop what waits */
+} ECN_NET;
+
+/* calls answer 0 when the work started, or one of these */
+enum { ECN_OK = 0, ECN_E_NOTYET = -1, ECN_E_NOTSUP = -2, ECN_E_STATE = -3, ECN_E_MEMORY = -4 };
+
+/* the networks this build knows (src/net/nets.c), and one by name */
+extern const ECN_NET *const ecn_nets[];
+const ECN_NET *ecn_find(const char *name);
+
+#endif

@@ -1,0 +1,4 @@
+build/
+tests/tgbench/build/
+*.o
+__pycache__/

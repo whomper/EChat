@@ -1,0 +1,1148 @@
+From 3d2cc54c500645e0a233060e7c160fdaf1f0aacd Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Thu, 10 Dec 2026 09:01:56 +0000
+Subject: [PATCH 2/2] common: the DSP's x^e mod n for any exponent (rsa.a56
+ streamed), for EChat's DH
+
+rsa.a56 took its exponent in one 24-bit word: 23 bits after the top one,
+enough for RSA's public exponents, not for a Diffie-Hellman's 320 or 2048
+bits. It now takes them a chunk of 23 bits at a time: ecnt's bit 23, which
+no host sets today (ecnt is 1 to 22), says that more follow, and once a
+chunk's bits are done the program reads the next chunk and its count from
+the host. Without that bit the program runs its one chunk and answers, as
+before.
+
+- dsp/rsa.a56: the chunk loop around the exponent loop (ECC, x:$0c); the
+  Montgomery code untouched. rsa_prog.h made again with a56 1.3 (Debian's),
+  which makes the committed rsa_prog.h byte for byte from the old source.
+- src/dspmodexp.c/.h (new): the words rsa.a56 takes, dsp_rsa_public's
+  formulas, the exponent in chunks sent as the DSP asks, through a port:
+  the Falcon's host port, or Hatari's DSP core in the test.
+- atari/dsprsa.c: dsp_modexp() at the end, a word at a time in supervisor
+  mode and the looks between from user mode with pf_idle's turns.
+  dsp_rsa_public is unchanged, line for line.
+- ui/dsp.c: falcon_dsp_trusted() at the end: the DSP in use and through
+  its self-test, for numbers other than signatures.
+- src/tlscrypto.c: tlsc_modexp takes an exponent longer than 23 bits to
+  dsp_modexp where the DSP is trusted (TLS.OVL's 68030 and 68060 builds),
+  else rsa030.c as before. TLS.OVL links dspmodexp.c with the DSP's code.
+
+tests/dspmodexp (./fetch-hatari.sh, make test), on Hatari's DSP core:
+706 checks, 0 failures:
+- the words dspmodexp.c sends for short exponents are dsp_rsa_public's
+  (atari/dsprsa.c itself compiled on the build machine, Dsp_Lock refusing):
+  300 random moduli of 64 to 4094 bits;
+- short exponents (3, 17, 65537, 0x7fffff and random) on the program before
+  this change and after it: the same answers bit for bit, and BearSSL's;
+- exponents of 24 to 2048 bits at every chunk boundary, on Telegram's DH
+  prime and random moduli, against BearSSL's modpow.
+The DSP's time for a 2048-bit modulus, 32 MHz: in the core's cycle count a
+320-bit exponent 3.09 s (a DH's two 6.2 s), 2048-bit 19.9 s; in Hatari's
+whole Falcon-4 (EChat's TGBENCH, dsp_modexp through the host port, checked
+right) 1.54 s. A real Falcon's figure settles which.
+
+TLS.OVL: all three builds (68030 152,388 text; 68060 157,172; ColdFire
+unchanged, no DSP). No standard changes; no app changes until one calls
+dsp_modexp or tlsc_modexp with a long exponent.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/atari/dsprsa.c                   |  96 +++++++
+ common/atari/dsprsa.h                   |   6 +
+ common/dsp/rsa.a56                      |  25 +-
+ common/dsp/rsa_prog.h                   | 120 ++++-----
+ common/src/dspmodexp.c                  | 182 +++++++++++++
+ common/src/dspmodexp.h                  |  38 +++
+ common/src/tlscrypto.c                  |  13 +
+ common/tests/dspmodexp/Makefile         |  30 +++
+ common/tests/dspmodexp/fetch-hatari.sh  |  40 +++
+ common/tests/dspmodexp/stub/plat.h      |   7 +
+ common/tests/dspmodexp/stub/tos.h       |  10 +
+ common/tests/dspmodexp/test_dspmodexp.c | 325 ++++++++++++++++++++++++
+ common/tlsovl/Makefile                  |   4 +-
+ common/ui/dsp.c                         |  15 ++
+ 14 files changed, 846 insertions(+), 65 deletions(-)
+ create mode 100644 common/src/dspmodexp.c
+ create mode 100644 common/src/dspmodexp.h
+ create mode 100644 common/tests/dspmodexp/Makefile
+ create mode 100755 common/tests/dspmodexp/fetch-hatari.sh
+ create mode 100644 common/tests/dspmodexp/stub/plat.h
+ create mode 100644 common/tests/dspmodexp/stub/tos.h
+ create mode 100644 common/tests/dspmodexp/test_dspmodexp.c
+
+diff --git a/common/atari/dsprsa.c b/common/atari/dsprsa.c
+index 7eb2b06..21f940e 100644
+--- a/common/atari/dsprsa.c
++++ b/common/atari/dsprsa.c
+@@ -16,6 +16,7 @@
+ #include "plat.h"
+ #include "../dsp/rsa_prog.h"
+ #include "../src/trail.h"
++#include "../src/dspmodexp.h"
+ 
+ #pragma GCC diagnostic ignored "-Warray-bounds"	/* fixed hardware addresses */
+ 
+@@ -294,3 +295,98 @@ int dsp_rsa_public(unsigned char *x, size_t xlen, const unsigned char *n, size_t
+ 	from_digits(x, xlen, io_res, N);
+ 	return 1;
+ }
++
++/* ---------------- any exponent (src/dspmodexp.c) ---------------- */
++
++/* dspmodexp.c's port: the host port, a word at a time in supervisor mode
++   (put/get above, with their own time limits), and the looks between them
++   from user mode, so GEM has its turns while the DSP works */
++static const unsigned long *mx_w;
++static unsigned long *mx_r;
++static int mx_n, mx_ok;
++
++static void mx_sup_send(void)
++{
++	int i;
++	mx_ok = 0;
++	for (i = 0; i < mx_n; i++)
++		if (!put(mx_w[i]))
++			return;
++	mx_ok = 1;
++}
++
++static void mx_sup_take(void)
++{
++	int i;
++	mx_ok = 0;
++	for (i = 0; i < mx_n; i++)
++		if (!get(&mx_r[i]))
++			return;
++	mx_ok = 1;
++}
++
++static int mx_flag;
++static void mx_sup_can_send(void)
++{
++	mx_flag = (HISR & 2) != 0;
++}
++
++static int mx_send(const unsigned long *w, int n)
++{
++	mx_w = w;
++	mx_n = n;
++	Supexec(mx_sup_send);
++	return mx_ok;
++}
++
++static int mx_take(unsigned long *w, int n)
++{
++	mx_r = w;
++	mx_n = n;
++	Supexec(mx_sup_take);
++	return mx_ok;
++}
++
++static int mx_can_send(void)
++{
++	Supexec(mx_sup_can_send);
++	return mx_flag;
++}
++
++static int mx_ready(void)
++{
++	Supexec(sup_ready);
++	return io_ready;
++}
++
++static void mx_idle(void)
++{
++	static unsigned long turn;
++	if (pf_idle && pf_ms() - turn >= 40) {
++		pf_idle();
++		turn = pf_ms();
++		dsprsa_turns++;
++	}
++}
++
++static unsigned long mx_ms(void)
++{
++	return pf_ms();
++}
++
++static const DSPMX_PORT mx_port = { mx_send, mx_take, mx_can_send, mx_ready, mx_idle, mx_ms };
++
++int dsp_modexp(unsigned char *x, size_t xlen, const unsigned char *n, size_t nlen, const unsigned char *e,
++	       size_t elen)
++{
++	int lock, ok;
++	lock = (short)trap14_w(104);		/* Dsp_Lock */
++	if (lock == -1)
++		return 0;
++	dsp_reset();
++	dsprsa_turns = 0;
++	ok = dspmx_run(&mx_port, x, xlen, n, nlen, e, elen);
++	if (lock == 0)
++		trap14_w(105);			/* Dsp_Unlock */
++	return ok;
++}
+diff --git a/common/atari/dsprsa.h b/common/atari/dsprsa.h
+index 0b23b9f..929155a 100644
+--- a/common/atari/dsprsa.h
++++ b/common/atari/dsprsa.h
+@@ -18,4 +18,10 @@ int dsp_rsa_public(unsigned char *x, size_t xlen, const unsigned char *n, size_t
+ extern unsigned short dsprsa_turns;
+ extern unsigned long dsprsa_turn_ms;
+ 
++/* x = x^e mod n for an exponent of any length (a DH's 320 or 2048 bits):
++   dsp/rsa.a56's streamed exponents, through src/dspmodexp.c; GEM's turns
++   (pf_idle) while the DSP works. 1 if the DSP did it, 0 if it couldn't */
++int dsp_modexp(unsigned char *x, size_t xlen, const unsigned char *n, size_t nlen, const unsigned char *e,
++	       size_t elen);
++
+ #endif
+diff --git a/common/dsp/rsa.a56 b/common/dsp/rsa.a56
+index 6c818cc..48a925d 100644
+--- a/common/dsp/rsa.a56
++++ b/common/dsp/rsa.a56
+@@ -18,7 +18,11 @@
+ ;   s      squarings that take 2^(23N+d0) to 2^(23N+d0*2^s); times 2^(23N+r)
+ ;          that gives R^2 mod n
+ ;   eal    e without its top bit, shifted up so its next bit is bit 23
+-;   ecnt   number of bits of e - 1
++;   ecnt   number of bits of e - 1 (1 to 23). With bit 23 set (streamed
++;          exponents, dspmodexp.c: a DH's 320 or 2048 bits), more of the
++;          exponent follows once these bits are done, two words at a time:
++;          the next bits, the first at bit 23, then their count (1 to 23),
++;          bit 23 set again if still more follow. Without it, as before.
+ ;   ti     digit holding the top bit of n
+ ;   tw     that digit's value 2^((bits-1) mod 23)
+ ;   n[N], x[N]
+@@ -40,6 +44,7 @@ TWV	equ	$08
+ N2V	equ	$09		; N + 2
+ CDV	equ	$0a		; carry of a doubling
+ TMPV	equ	$0b
++ECC	equ	$0c		; this chunk's count of exponent bits
+ 
+ ; arrays, external memory (X and Y external RAM are separate on the Falcon)
+ XA	equ	$0200		; x: Montgomery operand a / the running value
+@@ -175,8 +180,14 @@ sq
+ 	move	#XA,r0
+ 	jsr	copyyx
+ 
+-	; the exponent, from its second bit down
+-	do	x:ECV,el
++	; the exponent, from its second bit down, a chunk of up to 23 bits at a time
++echunk
++	move	x:ECV,a
++	move	#>$7fffff,x0
++	and	x0,a
++	move	a1,x:ECC
++	nop
++	do	x:ECC,el
+ 	move	#XA,r0
+ 	move	#YB,r4
+ 	jsr	copyxy
+@@ -199,6 +210,14 @@ enext
+ 	move	a1,x:EV
+ 	nop
+ el
++	; streamed: the next chunk, from the host
++	jclr	#23,x:ECV,edone
++	jsr	rd
++	move	x0,x:EV
++	jsr	rd
++	move	x0,x:ECV
++	jmp	echunk
++edone
+ 	; out of Montgomery form: times 1
+ 	move	#XA,r1
+ 	move	#YO,r2
+diff --git a/common/dsp/rsa_prog.h b/common/dsp/rsa_prog.h
+index abdbd93..9faae97 100644
+--- a/common/dsp/rsa_prog.h
++++ b/common/dsp/rsa_prog.h
+@@ -13,74 +13,74 @@ static const unsigned long dsp_rsa_prog[512] = {
+ 	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
+ 	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
+ 	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x08f4a0UL, 0x000001UL,
+-	0x08f4beUL, 0x000000UL, 0x47f400UL, 0x000001UL, 0x0bf080UL, 0x00013bUL,
++	0x08f4beUL, 0x000000UL, 0x47f400UL, 0x000001UL, 0x0bf080UL, 0x00014fUL,
+ 	0x447000UL, 0x000000UL, 0x208e00UL, 0x45f400UL, 0x000002UL, 0x200060UL,
+-	0x547000UL, 0x000009UL, 0x0bf080UL, 0x00013bUL, 0x447000UL, 0x000001UL,
+-	0x0bf080UL, 0x00013bUL, 0x447000UL, 0x000002UL, 0x0bf080UL, 0x00013bUL,
+-	0x447000UL, 0x000003UL, 0x0bf080UL, 0x00013bUL, 0x447000UL, 0x000004UL,
+-	0x0bf080UL, 0x00013bUL, 0x447000UL, 0x000005UL, 0x0bf080UL, 0x00013bUL,
+-	0x447000UL, 0x000006UL, 0x0bf080UL, 0x00013bUL, 0x447000UL, 0x000007UL,
+-	0x0bf080UL, 0x00013bUL, 0x447000UL, 0x000008UL, 0x60f400UL, 0x000400UL,
+-	0x000000UL, 0x060000UL, 0x000077UL, 0x0bf080UL, 0x00013bUL, 0x445800UL,
++	0x547000UL, 0x000009UL, 0x0bf080UL, 0x00014fUL, 0x447000UL, 0x000001UL,
++	0x0bf080UL, 0x00014fUL, 0x447000UL, 0x000002UL, 0x0bf080UL, 0x00014fUL,
++	0x447000UL, 0x000003UL, 0x0bf080UL, 0x00014fUL, 0x447000UL, 0x000004UL,
++	0x0bf080UL, 0x00014fUL, 0x447000UL, 0x000005UL, 0x0bf080UL, 0x00014fUL,
++	0x447000UL, 0x000006UL, 0x0bf080UL, 0x00014fUL, 0x447000UL, 0x000007UL,
++	0x0bf080UL, 0x00014fUL, 0x447000UL, 0x000008UL, 0x60f400UL, 0x000400UL,
++	0x000000UL, 0x060000UL, 0x000077UL, 0x0bf080UL, 0x00014fUL, 0x445800UL,
+ 	0x60f400UL, 0x000600UL, 0x000000UL, 0x060000UL, 0x00007fUL, 0x0bf080UL,
+-	0x00013bUL, 0x445800UL, 0x64f413UL, 0x000900UL, 0x000000UL, 0x060900UL,
++	0x00014fUL, 0x445800UL, 0x64f413UL, 0x000900UL, 0x000000UL, 0x060900UL,
+ 	0x000085UL, 0x5e5c00UL, 0x64f400UL, 0x000f00UL, 0x000000UL, 0x060900UL,
+ 	0x00008bUL, 0x5e5c00UL, 0x44f400UL, 0x000001UL, 0x4c7000UL, 0x000f00UL,
+ 	0x60f400UL, 0x000800UL, 0x000000UL, 0x060000UL, 0x000095UL, 0x565800UL,
+ 	0x56f400UL, 0x000800UL, 0x44f000UL, 0x000007UL, 0x200040UL, 0x219000UL,
+ 	0x44f000UL, 0x000008UL, 0x446000UL, 0x060200UL, 0x0000a3UL, 0x0bf080UL,
+-	0x000160UL, 0x000000UL, 0x60f400UL, 0x000800UL, 0x64f400UL, 0x000d00UL,
+-	0x0bf080UL, 0x000143UL, 0x060300UL, 0x0000aeUL, 0x0bf080UL, 0x000160UL,
++	0x000174UL, 0x000000UL, 0x60f400UL, 0x000800UL, 0x64f400UL, 0x000d00UL,
++	0x0bf080UL, 0x000157UL, 0x060300UL, 0x0000aeUL, 0x0bf080UL, 0x000174UL,
+ 	0x000000UL, 0x60f400UL, 0x000800UL, 0x64f400UL, 0x000200UL, 0x0bf080UL,
+-	0x000152UL, 0x60f400UL, 0x000800UL, 0x64f400UL, 0x000500UL, 0x0bf080UL,
+-	0x000143UL, 0x060400UL, 0x0000cfUL, 0x61f400UL, 0x000200UL, 0x62f400UL,
+-	0x000500UL, 0x0bf080UL, 0x00018aUL, 0x64f400UL, 0x000300UL, 0x60f400UL,
+-	0x000200UL, 0x0bf080UL, 0x000148UL, 0x64f400UL, 0x000300UL, 0x60f400UL,
+-	0x000500UL, 0x0bf080UL, 0x00014dUL, 0x000000UL, 0x61f400UL, 0x000200UL,
+-	0x62f400UL, 0x000d00UL, 0x0bf080UL, 0x00018aUL, 0x64f400UL, 0x000300UL,
+-	0x60f400UL, 0x000500UL, 0x0bf080UL, 0x00014dUL, 0x61f400UL, 0x000600UL,
+-	0x62f400UL, 0x000500UL, 0x0bf080UL, 0x00018aUL, 0x64f400UL, 0x000300UL,
+-	0x60f400UL, 0x000700UL, 0x0bf080UL, 0x00014dUL, 0x64f400UL, 0x000300UL,
+-	0x60f400UL, 0x000200UL, 0x0bf080UL, 0x000148UL, 0x060600UL, 0x000115UL,
+-	0x60f400UL, 0x000200UL, 0x64f400UL, 0x000500UL, 0x0bf080UL, 0x000143UL,
+-	0x61f400UL, 0x000200UL, 0x62f400UL, 0x000500UL, 0x0bf080UL, 0x00018aUL,
+-	0x64f400UL, 0x000300UL, 0x60f400UL, 0x000200UL, 0x0bf080UL, 0x000148UL,
+-	0x0a0597UL, 0x000110UL, 0x61f400UL, 0x000200UL, 0x62f400UL, 0x000700UL,
+-	0x0bf080UL, 0x00018aUL, 0x64f400UL, 0x000300UL, 0x60f400UL, 0x000200UL,
+-	0x0bf080UL, 0x000148UL, 0x56f000UL, 0x000005UL, 0x200033UL, 0x547000UL,
+-	0x000005UL, 0x000000UL, 0x61f400UL, 0x000200UL, 0x62f400UL, 0x000f00UL,
+-	0x0bf080UL, 0x00018aUL, 0x44f400UL, 0xffffffUL, 0x20001bUL, 0x21a500UL,
+-	0x64f400UL, 0x000300UL, 0x60f400UL, 0x000400UL, 0x65f400UL, 0x000b00UL,
+-	0x0bf080UL, 0x000157UL, 0x20ae00UL, 0x200003UL, 0x0af0aaUL, 0x000130UL,
+-	0x64f400UL, 0x000300UL, 0x0af080UL, 0x000132UL, 0x64f400UL, 0x000b00UL,
+-	0x000000UL, 0x060000UL, 0x000138UL, 0x4ddc00UL, 0x0bf080UL, 0x00013fUL,
+-	0x000000UL, 0x0af080UL, 0x000046UL, 0x0aa980UL, 0x00013bUL, 0x08442bUL,
+-	0x00000cUL, 0x0aa981UL, 0x00013fUL, 0x08c52bUL, 0x00000cUL, 0x060000UL,
+-	0x000146UL, 0x44d800UL, 0x4c5c00UL, 0x00000cUL, 0x060000UL, 0x00014bUL,
+-	0x4cdc00UL, 0x445800UL, 0x00000cUL, 0x060000UL, 0x000150UL, 0x4cdc00UL,
+-	0x4c5800UL, 0x00000cUL, 0x060000UL, 0x000155UL, 0x44d800UL, 0x445c00UL,
+-	0x00000cUL, 0x060000UL, 0x00015eUL, 0x4edcf0UL, 0x46d8b2UL, 0x2000d2UL,
+-	0x210d00UL, 0x21852bUL, 0x5d5d00UL, 0x00000cUL, 0x64f41bUL, 0x000900UL,
+-	0x21a500UL, 0x60f400UL, 0x000800UL, 0x65f400UL, 0x001100UL, 0x44f400UL,
+-	0x000002UL, 0x0bf080UL, 0x000157UL, 0x457000UL, 0x00000aUL, 0x64f41bUL,
+-	0x001100UL, 0x21a500UL, 0x60f400UL, 0x000400UL, 0x65f400UL, 0x000b00UL,
+-	0x44f400UL, 0xffffffUL, 0x0bf080UL, 0x000157UL, 0x56f000UL, 0x00000aUL,
+-	0x20a400UL, 0x200040UL, 0x200003UL, 0x0af0aaUL, 0x000183UL, 0x64f400UL,
+-	0x001100UL, 0x0af080UL, 0x000185UL, 0x64f400UL, 0x000b00UL, 0x60f400UL,
+-	0x000800UL, 0x0bf080UL, 0x000148UL, 0x00000cUL, 0x64f413UL, 0x000300UL,
+-	0x000000UL, 0x060900UL, 0x00018fUL, 0x5e5c00UL, 0x225600UL, 0x000000UL,
+-	0x060000UL, 0x0001bfUL, 0x4cde00UL, 0x223000UL, 0x64f400UL, 0x000300UL,
+-	0x65f400UL, 0x000300UL, 0x20001bUL, 0x21a500UL, 0x0bf080UL, 0x000157UL,
+-	0x4edcf0UL, 0x2000b2UL, 0x210d00UL, 0x21852bUL, 0x5d5d00UL, 0x4d6500UL,
+-	0x64f400UL, 0x000300UL, 0x44f000UL, 0x000001UL, 0x4ee400UL, 0x2000d0UL,
+-	0x210d00UL, 0x20002bUL, 0x21a400UL, 0x20001bUL, 0x21a500UL, 0x60f400UL,
+-	0x000400UL, 0x65f400UL, 0x0002ffUL, 0x0bf080UL, 0x000157UL, 0x4edcf0UL,
+-	0x2000b2UL, 0x210d00UL, 0x21852bUL, 0x5d5d00UL, 0x4ee4f0UL, 0x2000b2UL,
+-	0x210d00UL, 0x20002bUL, 0x5d6500UL, 0x000000UL, 0x00000cUL, 0x000000UL,
+-	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
+-	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
+-	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
+-	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
++	0x000166UL, 0x60f400UL, 0x000800UL, 0x64f400UL, 0x000500UL, 0x0bf080UL,
++	0x000157UL, 0x060400UL, 0x0000cfUL, 0x61f400UL, 0x000200UL, 0x62f400UL,
++	0x000500UL, 0x0bf080UL, 0x00019eUL, 0x64f400UL, 0x000300UL, 0x60f400UL,
++	0x000200UL, 0x0bf080UL, 0x00015cUL, 0x64f400UL, 0x000300UL, 0x60f400UL,
++	0x000500UL, 0x0bf080UL, 0x000161UL, 0x000000UL, 0x61f400UL, 0x000200UL,
++	0x62f400UL, 0x000d00UL, 0x0bf080UL, 0x00019eUL, 0x64f400UL, 0x000300UL,
++	0x60f400UL, 0x000500UL, 0x0bf080UL, 0x000161UL, 0x61f400UL, 0x000600UL,
++	0x62f400UL, 0x000500UL, 0x0bf080UL, 0x00019eUL, 0x64f400UL, 0x000300UL,
++	0x60f400UL, 0x000700UL, 0x0bf080UL, 0x000161UL, 0x64f400UL, 0x000300UL,
++	0x60f400UL, 0x000200UL, 0x0bf080UL, 0x00015cUL, 0x56f000UL, 0x000006UL,
++	0x44f400UL, 0x7fffffUL, 0x200046UL, 0x547000UL, 0x00000cUL, 0x000000UL,
++	0x060c00UL, 0x00011dUL, 0x60f400UL, 0x000200UL, 0x64f400UL, 0x000500UL,
++	0x0bf080UL, 0x000157UL, 0x61f400UL, 0x000200UL, 0x62f400UL, 0x000500UL,
++	0x0bf080UL, 0x00019eUL, 0x64f400UL, 0x000300UL, 0x60f400UL, 0x000200UL,
++	0x0bf080UL, 0x00015cUL, 0x0a0597UL, 0x000118UL, 0x61f400UL, 0x000200UL,
++	0x62f400UL, 0x000700UL, 0x0bf080UL, 0x00019eUL, 0x64f400UL, 0x000300UL,
++	0x60f400UL, 0x000200UL, 0x0bf080UL, 0x00015cUL, 0x56f000UL, 0x000005UL,
++	0x200033UL, 0x547000UL, 0x000005UL, 0x000000UL, 0x0a0697UL, 0x00012aUL,
++	0x0bf080UL, 0x00014fUL, 0x447000UL, 0x000005UL, 0x0bf080UL, 0x00014fUL,
++	0x447000UL, 0x000006UL, 0x0af080UL, 0x0000eeUL, 0x61f400UL, 0x000200UL,
++	0x62f400UL, 0x000f00UL, 0x0bf080UL, 0x00019eUL, 0x44f400UL, 0xffffffUL,
++	0x20001bUL, 0x21a500UL, 0x64f400UL, 0x000300UL, 0x60f400UL, 0x000400UL,
++	0x65f400UL, 0x000b00UL, 0x0bf080UL, 0x00016bUL, 0x20ae00UL, 0x200003UL,
++	0x0af0aaUL, 0x000144UL, 0x64f400UL, 0x000300UL, 0x0af080UL, 0x000146UL,
++	0x64f400UL, 0x000b00UL, 0x000000UL, 0x060000UL, 0x00014cUL, 0x4ddc00UL,
++	0x0bf080UL, 0x000153UL, 0x000000UL, 0x0af080UL, 0x000046UL, 0x0aa980UL,
++	0x00014fUL, 0x08442bUL, 0x00000cUL, 0x0aa981UL, 0x000153UL, 0x08c52bUL,
++	0x00000cUL, 0x060000UL, 0x00015aUL, 0x44d800UL, 0x4c5c00UL, 0x00000cUL,
++	0x060000UL, 0x00015fUL, 0x4cdc00UL, 0x445800UL, 0x00000cUL, 0x060000UL,
++	0x000164UL, 0x4cdc00UL, 0x4c5800UL, 0x00000cUL, 0x060000UL, 0x000169UL,
++	0x44d800UL, 0x445c00UL, 0x00000cUL, 0x060000UL, 0x000172UL, 0x4edcf0UL,
++	0x46d8b2UL, 0x2000d2UL, 0x210d00UL, 0x21852bUL, 0x5d5d00UL, 0x00000cUL,
++	0x64f41bUL, 0x000900UL, 0x21a500UL, 0x60f400UL, 0x000800UL, 0x65f400UL,
++	0x001100UL, 0x44f400UL, 0x000002UL, 0x0bf080UL, 0x00016bUL, 0x457000UL,
++	0x00000aUL, 0x64f41bUL, 0x001100UL, 0x21a500UL, 0x60f400UL, 0x000400UL,
++	0x65f400UL, 0x000b00UL, 0x44f400UL, 0xffffffUL, 0x0bf080UL, 0x00016bUL,
++	0x56f000UL, 0x00000aUL, 0x20a400UL, 0x200040UL, 0x200003UL, 0x0af0aaUL,
++	0x000197UL, 0x64f400UL, 0x001100UL, 0x0af080UL, 0x000199UL, 0x64f400UL,
++	0x000b00UL, 0x60f400UL, 0x000800UL, 0x0bf080UL, 0x00015cUL, 0x00000cUL,
++	0x64f413UL, 0x000300UL, 0x000000UL, 0x060900UL, 0x0001a3UL, 0x5e5c00UL,
++	0x225600UL, 0x000000UL, 0x060000UL, 0x0001d3UL, 0x4cde00UL, 0x223000UL,
++	0x64f400UL, 0x000300UL, 0x65f400UL, 0x000300UL, 0x20001bUL, 0x21a500UL,
++	0x0bf080UL, 0x00016bUL, 0x4edcf0UL, 0x2000b2UL, 0x210d00UL, 0x21852bUL,
++	0x5d5d00UL, 0x4d6500UL, 0x64f400UL, 0x000300UL, 0x44f000UL, 0x000001UL,
++	0x4ee400UL, 0x2000d0UL, 0x210d00UL, 0x20002bUL, 0x21a400UL, 0x20001bUL,
++	0x21a500UL, 0x60f400UL, 0x000400UL, 0x65f400UL, 0x0002ffUL, 0x0bf080UL,
++	0x00016bUL, 0x4edcf0UL, 0x2000b2UL, 0x210d00UL, 0x21852bUL, 0x5d5d00UL,
++	0x4ee4f0UL, 0x2000b2UL, 0x210d00UL, 0x20002bUL, 0x5d6500UL, 0x000000UL,
++	0x00000cUL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
+ 	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
+ 	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
+ 	0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL, 0x000000UL,
+diff --git a/common/src/dspmodexp.c b/common/src/dspmodexp.c
+new file mode 100644
+index 0000000..81d6237
+--- /dev/null
++++ b/common/src/dspmodexp.c
+@@ -0,0 +1,182 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * dspmodexp.c - dspmodexp.h: the words rsa.a56 takes, as atari/dsprsa.c's
++ * dsp_rsa_public makes them (the same formulas: N, -n^-1, the doublings and
++ * squarings to R^2), with the exponent in chunks of 23 bits: the first in the
++ * header, ecnt's bit 23 saying more follow, the rest sent as the DSP asks.
++ */
++#include <string.h>
++#include "dspmodexp.h"
++#include "../dsp/rsa_prog.h"
++
++#define MAXN 180		/* 23-bit digits: up to 4096-bit numbers */
++#define DMASK 0x7fffffUL
++#define CHUNK 23
++#define WAIT_MS 10000		/* a chunk or the answer: 23 bits take ~0.1 s, the setup ~0.3 s */
++
++const unsigned long *dspmx_prog = dsp_rsa_prog;
++
++/* big-endian bytes -> n little-endian 23-bit digits */
++static void to_digits(unsigned long *d, int n, const unsigned char *b, size_t len)
++{
++	unsigned long acc = 0;
++	int have = 0, k = 0;
++	memset(d, 0, n * sizeof(*d));
++	while (len-- && k < n) {
++		acc |= (unsigned long)b[len] << have;
++		have += 8;
++		if (have >= 23) {
++			d[k++] = acc & DMASK;
++			acc >>= 23;
++			have -= 23;
++		}
++	}
++	if (k < n)
++		d[k] = acc & DMASK;
++}
++
++static void from_digits(unsigned char *b, size_t len, const unsigned long *d, int n)
++{
++	unsigned long acc = 0;
++	int have = 0, k = 0;
++	while (len--) {
++		if (have < 8 && k < n) {
++			acc |= d[k++] << have;
++			have += 23;
++		}
++		b[len] = (unsigned char)acc;
++		acc >>= 8;
++		have -= 8;
++	}
++}
++
++static int bitlen(const unsigned char *b, size_t len)
++{
++	size_t i;
++	for (i = 0; i < len; i++)
++		if (b[i]) {
++			int k = 7;
++			while (!(b[i] & (1 << k)))
++				k--;
++			return (int)((len - i - 1) * 8 + k + 1);
++		}
++	return 0;
++}
++
++/* exponent bit i, counting from the top bit (0) */
++static int ebit(const unsigned char *e, size_t elen, int ebits, int i)
++{
++	int k = ebits - 1 - i;		/* from the bottom */
++	return (e[elen - 1 - k / 8] >> (k % 8)) & 1;
++}
++
++/* the chunk starting at exponent bit `from` (after the top bit), `cnt` bits,
++   the first at bit 23 */
++static unsigned long chunk(const unsigned char *e, size_t elen, int ebits, int from, int cnt)
++{
++	unsigned long w = 0;
++	int i;
++	for (i = 0; i < cnt; i++)
++		if (ebit(e, elen, ebits, from + i))
++			w |= 1UL << (23 - i);
++	return w;
++}
++
++static int wait_for(const DSPMX_PORT *p, int (*cond)(void))
++{
++	unsigned long t0 = p->ms();
++	while (!cond()) {
++		if (p->ms() - t0 > WAIT_MS)
++			return 0;
++		if (p->idle)
++			p->idle();
++	}
++	return 1;
++}
++
++int dspmx_run(const DSPMX_PORT *p, unsigned char *x, size_t xlen, const unsigned char *n, size_t nlen,
++	      const unsigned char *e, size_t elen)
++{
++	static unsigned long io[16 + 2 * MAXN], res[MAXN];
++	unsigned long inv, n0;
++	int bits, N, D, s, best_s = 0, ebits, i, rest, at, cnt;
++	long best = 0x7fffffffL, d0 = 0, r = 0;
++
++	while (nlen && !*n) {
++		n++;
++		nlen--;
++	}
++	while (elen && !*e) {
++		e++;
++		elen--;
++	}
++	bits = bitlen(n, nlen);
++	if (bits < 64 || !(n[nlen - 1] & 1) || !elen)
++		return 0;
++	N = (bits + 2 + 22) / 23;
++	if (N > MAXN)
++		return 0;
++	ebits = bitlen(e, elen);
++	if (ebits < 2)
++		return 0;		/* e = 1: x itself, not worth the DSP */
++
++	/* -n^-1 mod 2^23, and R^2 mod n's doublings and squarings: dsp_rsa_public's */
++	io[0] = 0;
++	to_digits(io + 9, N, n, nlen);
++	n0 = io[9];
++	inv = n0;
++	for (i = 0; i < 4; i++)
++		inv = inv * (2 - n0 * inv);
++	D = 23 * N;
++	for (s = 1; s <= 12; s++) {
++		long dd = D >> s, rr = D - (dd << s), cost;
++		if (dd <= rr)
++			break;
++		cost = 14L * (dd + rr) + 12L * N * s;
++		if (cost < best) {
++			best = cost;
++			best_s = s;
++			d0 = dd;
++			r = rr;
++		}
++	}
++	if (!best_s)
++		return 0;
++
++	/* the exponent after its top bit: ebits - 1 bits, in chunks of 23 */
++	rest = ebits - 1;
++	cnt = rest < CHUNK ? rest : CHUNK;
++	at = cnt;
++
++	io[0] = (unsigned long)N;
++	io[1] = (0UL - inv) & DMASK;
++	io[2] = (unsigned long)(D + r - (bits - 1));
++	io[3] = (unsigned long)(d0 - r);
++	io[4] = (unsigned long)best_s;
++	io[5] = chunk(e, elen, ebits, 1, cnt) & 0xffffffUL;
++	io[6] = (unsigned long)cnt | (at < rest ? 0x800000UL : 0);
++	io[7] = (unsigned long)((bits - 1) / 23);
++	io[8] = 1UL << ((bits - 1) % 23);
++	/* io[9 .. 9+N): n's digits, made above */
++	to_digits(io + 9 + N, N, x, xlen);
++
++	if (!p->send(dspmx_prog, 512) || !p->send(io, 9 + 2 * N))
++		return 0;
++	while (at < rest) {
++		unsigned long w[2];
++		cnt = rest - at < CHUNK ? rest - at : CHUNK;
++		w[0] = chunk(e, elen, ebits, 1 + at, cnt) & 0xffffffUL;
++		w[1] = (unsigned long)cnt | (at + cnt < rest ? 0x800000UL : 0);
++		at += cnt;
++		/* a word at a time, each when the DSP has taken the last: it asks
++		   for a chunk only when the one before is done (~0.1 s), and we
++		   wait out here, with turns, not in the port */
++		if (!wait_for(p, p->can_send) || !p->send(w, 1) || !wait_for(p, p->can_send) || !p->send(w + 1, 1))
++			return 0;
++	}
++	if (!wait_for(p, p->ready) || !p->take(res, N))
++		return 0;
++	from_digits(x, xlen, res, N);
++	return 1;
++}
+diff --git a/common/src/dspmodexp.h b/common/src/dspmodexp.h
+new file mode 100644
+index 0000000..ba800d6
+--- /dev/null
++++ b/common/src/dspmodexp.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * dspmodexp.h - x^e mod n on the Falcon's DSP (dsp/rsa.a56) for an exponent
++ * of any length: a DH's 320 or 2048 bits. rsa.a56 takes the exponent 23 bits
++ * at a time, the next chunk asked of the host as it goes (its streamed mode);
++ * dsp_rsa_public (atari/dsprsa.c) keeps its one-word exponents as before.
++ *
++ * Portable: the DSP is reached through a DSPMX_PORT, the Falcon's host port
++ * in atari/dsprsa.c's dsp_modexp, Hatari's DSP core in tests/dspmodexp.
++ */
++#ifndef DSPMODEXP_H
++#define DSPMODEXP_H
++#include <stddef.h>
++
++typedef struct {
++	/* send n words / take n words; 1 when done, 0 when the DSP didn't answer */
++	int (*send)(const unsigned long *w, int n);
++	int (*take)(unsigned long *w, int n);
++	/* 1 when the DSP can take a word now / has a word for us */
++	int (*can_send)(void);
++	int (*ready)(void);
++	/* a turn for GEM while waiting (may be NULL), and the clock (ms) */
++	void (*idle)(void);
++	unsigned long (*ms)(void);
++} DSPMX_PORT;
++
++/* the program the DSP's bootstrap loads (dsp/rsa_prog.h's, 512 words) */
++extern const unsigned long *dspmx_prog;
++
++/* x = x^e mod n (big-endian bytes; x xlen bytes, x < n, n odd, 64 to 4094
++   bits). The program loaded and started through the port. 1 when done, 0
++   when the numbers can't be (n even or too big, e 0) or the DSP didn't
++   answer in time */
++int dspmx_run(const DSPMX_PORT *p, unsigned char *x, size_t xlen, const unsigned char *n, size_t nlen,
++	      const unsigned char *e, size_t elen);
++
++#endif
+diff --git a/common/src/tlscrypto.c b/common/src/tlscrypto.c
+index 688f194..2dc6615 100644
+--- a/common/src/tlscrypto.c
++++ b/common/src/tlscrypto.c
+@@ -22,6 +22,11 @@ uint32_t br_i31_modpow_opt(uint32_t *x, const unsigned char *e, size_t elen, con
+ #ifdef TLS_030
+ #include "rsa030.h"
+ #endif
++#if defined(TLSOVL_BUILD) && defined(TLS_030) && !defined(__mcoldfire__)
++#define HAVE_DSP_MODEXP
++#include "dsprsa.h"
++int falcon_dsp_trusted(void);		/* ui/dsp.c */
++#endif
+ 
+ #ifndef TLSOVL_BUILD
+ int tlsc_have(void)
+@@ -123,6 +128,14 @@ int tlsc_modexp(unsigned char *out, const unsigned char *x, const unsigned char
+ 		modexp_by = "DSP";
+ 		return 0;
+ 	}
++#ifdef HAVE_DSP_MODEXP
++	/* a longer exponent (tls_rsa_accel takes 23 bits): rsa.a56's streamed one */
++	memcpy(out, x, mlen);
++	if (elen > 3 && falcon_dsp_trusted() && dsp_modexp(out, mlen, m, mlen, e, elen)) {
++		modexp_by = "DSP";
++		return 0;
++	}
++#endif
+ #ifdef TLS_030
+ 	memcpy(out, x, mlen);
+ 	if (rsa030_public(out, mlen, m, mlen, e, elen)) {
+diff --git a/common/tests/dspmodexp/Makefile b/common/tests/dspmodexp/Makefile
+new file mode 100644
+index 0000000..7552e3a
+--- /dev/null
++++ b/common/tests/dspmodexp/Makefile
+@@ -0,0 +1,30 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Copyright (C) 2026 AERA | Erez Yaary
++# src/dspmodexp.c and dsp/rsa.a56's streamed exponents on Hatari's DSP core
++# (./fetch-hatari.sh first), against BearSSL's modexp; and today's one-word
++# exponents bit for bit: the words dsp_rsa_public makes, and the answers of
++# the program before this change and after it.
++#   ./fetch-hatari.sh && make test
++BSSL   := ../../third_party/bearssl
++B      := build
++OLD    := $(B)/rsa_prog_old.h
++SRC    := test_dspmodexp.c ../../src/dspmodexp.c
++
++$(B)/libbearssl.a: | $(B)
++	cd $(B) && for f in ../$(BSSL)/src/*/*.c; do cc -O2 -w -I../$(BSSL)/inc -I../$(BSSL)/src -c $$f; done && ar rcs libbearssl.a *.o
++# the program as it was before the streamed exponents: the newest commit whose
++# rsa.a56 hasn't them (OLD_REV= to name one)
++$(OLD): | $(B)
++	rev=$${OLD_REV:-$$(for c in $$(git log --format=%H -- ../../dsp/rsa.a56); do \
++		git show $$c:common/dsp/rsa.a56 | grep -q 'ECC' || { echo $$c; break; }; done)}; \
++	git show $$rev:common/dsp/rsa_prog.h | sed 's/dsp_rsa_prog\[/dsp_rsa_prog_old[/' > $@
++$(B)/test_dspmodexp: $(SRC) ../../dsp/rsa_prog.h ../../atari/dsprsa.c $(OLD) $(B)/libbearssl.a $(B)/hatari
++	cc -O2 -Wall -Istub -I../../src -I../../atari -I$(BSSL)/inc -I$(BSSL)/src -I$(B) -I$(B)/hatari -I$(B)/hatari/stub \
++		-o $@ $(SRC) $(B)/hatari/dsp_core.c $(B)/hatari/dsp_cpu.c $(B)/libbearssl.a -Wno-unused-function
++$(B):
++	mkdir -p $@
++test: $(B)/test_dspmodexp
++	./$(B)/test_dspmodexp
++clean:
++	rm -rf build
++.PHONY: test clean
+diff --git a/common/tests/dspmodexp/fetch-hatari.sh b/common/tests/dspmodexp/fetch-hatari.sh
+new file mode 100755
+index 0000000..6fa5301
+--- /dev/null
++++ b/common/tests/dspmodexp/fetch-hatari.sh
+@@ -0,0 +1,40 @@
++#!/bin/sh
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Copyright (C) 2026 AERA | Erez Yaary
++# Hatari's DSP56001 core (GPL-2.0-or-later), for make sim: the core alone,
++# with the few headers of the emulator around it stubbed out.
++set -e
++cd "$(dirname "$0")"
++REV=6c80daaf18ebd54f5940a86fac1b4124df29798d
++rm -rf build/hatari build/hatari-src
++mkdir -p build/hatari/stub
++git init -q build/hatari-src
++git -C build/hatari-src fetch -q --depth 1 https://github.com/hatari/hatari "$REV"
++git -C build/hatari-src checkout -q FETCH_HEAD
++for f in dsp_core.c dsp_cpu.c dsp_core.h dsp_cpu.h dsp_disasm.h; do
++	cp build/hatari-src/src/falcon/$f build/hatari/
++done
++cat > build/hatari/stub/log.h <<'H'
++#include <stdio.h>
++#include <stdint.h>
++#include <stdbool.h>
++#define LOG_TRACE(l, ...) do {} while (0)
++#define LOG_TRACE_LEVEL(l) 0
++#define LOG_TRACE_PRINT(...) do {} while (0)
++#define Log_Printf(l, ...) fprintf(stderr, __VA_ARGS__)
++#define LOG_WARN 0
++#define LOG_ERROR 0
++#define LOG_DEBUG 0
++#define TraceFile stderr
++#define ExceptionDebugMask 0
++#define EXCEPT_DSP 1
++#define REASON_DSP_EXCEPTION 0
++#define DebugUI(x) do {} while (0)
++#define SDL_GetTicks() 0
++#define Uint32 uint32_t
++H
++for f in config.h ioMem.h dsp.h main.h debugui.h SDL_timer.h; do
++	echo '#include "log.h"' > build/hatari/stub/$f
++done
++rm -rf build/hatari-src
++echo "Hatari's DSP core is in build/hatari"
+diff --git a/common/tests/dspmodexp/stub/plat.h b/common/tests/dspmodexp/stub/plat.h
+new file mode 100644
+index 0000000..f6d7d85
+--- /dev/null
++++ b/common/tests/dspmodexp/stub/plat.h
+@@ -0,0 +1,7 @@
++/* tests/dspmodexp's plat.h: the clock and the turn dsprsa.c names */
++#ifndef PLAT_H
++#define PLAT_H
++#include <stddef.h>
++unsigned long pf_ms(void);
++extern void (*pf_idle)(void);
++#endif
+diff --git a/common/tests/dspmodexp/stub/tos.h b/common/tests/dspmodexp/stub/tos.h
+new file mode 100644
+index 0000000..4e58cc5
+--- /dev/null
++++ b/common/tests/dspmodexp/stub/tos.h
+@@ -0,0 +1,10 @@
++/* tests/dspmodexp's stand-in for tos.h: dsprsa.c compiled on the build
++   machine to read the words dsp_rsa_public makes. Dsp_Lock answers -1, so it
++   stops there, its io_words filled, before touching any hardware. */
++#ifndef TOS_H
++#define TOS_H
++static long trap14_w(short f) { (void)f; return -1; }
++static long trap14_ww(short f, short a) { (void)f; (void)a; return 0; }
++static long tos_supexec(void *f) { (void)f; return 0; }
++#define Supexec(f) tos_supexec((void *)(f))
++#endif
+diff --git a/common/tests/dspmodexp/test_dspmodexp.c b/common/tests/dspmodexp/test_dspmodexp.c
+new file mode 100644
+index 0000000..8057062
+--- /dev/null
++++ b/common/tests/dspmodexp/test_dspmodexp.c
+@@ -0,0 +1,325 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * test_dspmodexp.c - dsp/rsa.a56's streamed exponents (src/dspmodexp.c) on
++ * Hatari's DSP56001 core, and today's one-word exponents unchanged:
++ *   A. the words: for short exponents dspmodexp.c sends exactly the words
++ *      dsp_rsa_public makes (atari/dsprsa.c itself, compiled here with
++ *      Dsp_Lock refusing, so it stops with its words made);
++ *   B. short exponents (3 to 23 bits) on the program before this change and
++ *      after it: the same answers, bit for bit, and BearSSL's;
++ *   C. long exponents (24 to 2048 bits, every chunk boundary, Telegram's DH
++ *      prime and random moduli of 512 to 4094 bits) against BearSSL;
++ *   D. the DSP's time (Hatari's cycle count at 32 MHz) for a DH.
++ */
++#include <stdio.h>
++#include <stdint.h>
++#include <string.h>
++#include "dsp_core.h"
++#include "dsp_cpu.h"
++#include "inner.h"
++#include "dspmodexp.h"
++#include "rsa_prog_old.h"
++
++/* ---- atari/dsprsa.c itself, for the words dsp_rsa_public makes ---- */
++void (*pf_idle)(void);
++unsigned long tls_turn_ms;
++static unsigned long fake_ms;
++unsigned long pf_ms(void)
++{
++	return fake_ms++;
++}
++long get_cookie(long id)
++{
++	(void)id;
++	return 8;
++}
++void conn_log(const char *who, const char *dir, const char *text, long n)
++{
++	(void)who;
++	(void)dir;
++	(void)text;
++	(void)n;
++}
++#include "dsprsa.c"
++
++static int fails, checks;
++static void check(int ok, const char *what, int i)
++{
++	checks++;
++	if (!ok) {
++		if (fails < 30)
++			printf("FAIL %s (%d)\n", what, i);
++		fails++;
++	}
++}
++
++static uint32_t rs = 2463534242U;
++static unsigned rnd(void)
++{
++	rs ^= rs << 13;
++	rs ^= rs >> 17;
++	rs ^= rs << 5;
++	return rs;
++}
++static void fill(unsigned char *b, size_t n)
++{
++	while (n--)
++		*b++ = (unsigned char)rnd();
++}
++
++/* ---- BearSSL's x^e mod n ---- */
++static void bear_pow(unsigned char *out, const unsigned char *x, const unsigned char *e, size_t elen,
++		     const unsigned char *n, size_t nlen)
++{
++	static uint32_t mm[2 + 4096 / 31], xx[2 + 4096 / 31], tmp[8 * (2 + 4096 / 31)];
++	uint32_t m0i;
++	br_i31_decode(mm, n, nlen);
++	m0i = br_i31_ninv31(mm[1]);
++	br_i31_zero(xx, mm[0]);
++	br_i31_decode_mod(xx, x, nlen, mm);
++	br_i31_modpow_opt(xx, e, elen, mm, m0i, tmp, sizeof tmp / sizeof tmp[0]);
++	br_i31_encode(out, nlen, xx);
++}
++
++/* ---- Hatari's DSP core behind the host port ---- */
++void DSP_SsiTransmit_SC1(uint32_t v) { (void)v; }
++void DSP_SsiTransmit_SC2(uint32_t v) { (void)v; }
++void dsp56k_disasm_init(void) {}
++uint16_t dsp56k_disasm(int mode, FILE *f) { (void)mode; (void)f; return 0; }
++const char *dsp56k_getInstructionText(void) { return ""; }
++static void hint(int s) { (void)s; }
++
++static unsigned long long cycles;
++static int steps(long n)
++{
++	while (n-- > 0) {
++		if (!dsp_core.running)
++			return 0;
++		dsp56k_execute_instruction();
++		cycles += dsp_core.instr_cycle;
++	}
++	return 1;
++}
++static int sim_send(const unsigned long *w, int n)
++{
++	int i;
++	for (i = 0; i < n; i++) {
++		long k = 0;
++		while (!(dsp_core_read_host(CPU_HOST_ISR) & 2))
++			if ((dsp_core.running && !steps(1)) || ++k > 50000000L)
++				return 0;
++		dsp_core_write_host(CPU_HOST_TRXH, (w[i] >> 16) & 255);
++		dsp_core_write_host(CPU_HOST_TRXM, (w[i] >> 8) & 255);
++		dsp_core_write_host(CPU_HOST_TRXL, w[i] & 255);
++	}
++	return 1;
++}
++static int sim_take(unsigned long *w, int n)
++{
++	int i;
++	for (i = 0; i < n; i++) {
++		long k = 0;
++		while (!(dsp_core_read_host(CPU_HOST_ISR) & 1))
++			if (!steps(1) || ++k > 50000000L)
++				return 0;
++		w[i] = (unsigned long)dsp_core_read_host(CPU_HOST_RXH) << 16;
++		w[i] |= (unsigned long)dsp_core_read_host(CPU_HOST_RXM) << 8;
++		w[i] |= dsp_core_read_host(CPU_HOST_RXL);
++	}
++	return 1;
++}
++static int sim_can_send(void)
++{
++	steps(64);
++	return (dsp_core_read_host(CPU_HOST_ISR) & 2) != 0;
++}
++static int sim_ready(void)
++{
++	steps(64);
++	return (dsp_core_read_host(CPU_HOST_ISR) & 1) != 0;
++}
++static unsigned long sim_ms(void)
++{
++	return (unsigned long)(cycles / 32000);		/* the Falcon's DSP clock, 32 MHz */
++}
++static const DSPMX_PORT sim = { sim_send, sim_take, sim_can_send, sim_ready, 0, sim_ms };
++
++static void boot(void)
++{
++	static int inited;
++	if (!inited) {
++		dsp_core_init(hint);
++		dsp56k_init_cpu();
++		inited = 1;
++	}
++	dsp_core_reset();
++}
++
++/* ---- a port that only records the words (part A) ---- */
++static unsigned long rec[1024];
++static int nrec;
++static int rec_send(const unsigned long *w, int n)
++{
++	int i;
++	for (i = 0; i < n && nrec < 1024; i++)
++		rec[nrec++] = w[i];
++	return 1;
++}
++static int rec_take(unsigned long *w, int n)
++{
++	(void)w;
++	(void)n;
++	return 0;
++}
++static int yes(void)
++{
++	return 1;
++}
++static unsigned long zero_ms(void)
++{
++	return 0;
++}
++static const DSPMX_PORT recorder = { rec_send, rec_take, yes, yes, 0, zero_ms };
++
++static const unsigned char dh_prime[256] = {
++	0xc7, 0x1c, 0xae, 0xb9, 0xc6, 0xb1, 0xc9, 0x04, 0x8e, 0x6c, 0x52, 0x2f, 0x70, 0xf1, 0x3f, 0x73,
++	0x98, 0x0d, 0x40, 0x23, 0x8e, 0x3e, 0x21, 0xc1, 0x49, 0x34, 0xd0, 0x37, 0x56, 0x3d, 0x93, 0x0f,
++	0x48, 0x19, 0x8a, 0x0a, 0xa7, 0xc1, 0x40, 0x58, 0x22, 0x94, 0x93, 0xd2, 0x25, 0x30, 0xf4, 0xdb,
++	0xfa, 0x33, 0x6f, 0x6e, 0x0a, 0xc9, 0x25, 0x13, 0x95, 0x43, 0xae, 0xd4, 0x4c, 0xce, 0x7c, 0x37,
++	0x20, 0xfd, 0x51, 0xf6, 0x94, 0x58, 0x70, 0x5a, 0xc6, 0x8c, 0xd4, 0xfe, 0x6b, 0x6b, 0x13, 0xab,
++	0xdc, 0x97, 0x46, 0x51, 0x29, 0x69, 0x32, 0x84, 0x54, 0xf1, 0x8f, 0xaf, 0x8c, 0x59, 0x5f, 0x64,
++	0x24, 0x77, 0xfe, 0x96, 0xbb, 0x2a, 0x94, 0x1d, 0x5b, 0xcd, 0x1d, 0x4a, 0xc8, 0xcc, 0x49, 0x88,
++	0x07, 0x08, 0xfa, 0x9b, 0x37, 0x8e, 0x3c, 0x4f, 0x3a, 0x90, 0x60, 0xbe, 0xe6, 0x7c, 0xf9, 0xa4,
++	0xa4, 0xa6, 0x95, 0x81, 0x10, 0x51, 0x90, 0x7e, 0x16, 0x27, 0x53, 0xb5, 0x6b, 0x0f, 0x6b, 0x41,
++	0x0d, 0xba, 0x74, 0xd8, 0xa8, 0x4b, 0x2a, 0x14, 0xb3, 0x14, 0x4e, 0x0e, 0xf1, 0x28, 0x47, 0x54,
++	0xfd, 0x17, 0xed, 0x95, 0x0d, 0x59, 0x65, 0xb4, 0xb9, 0xdd, 0x46, 0x58, 0x2d, 0xb1, 0x17, 0x8d,
++	0x16, 0x9c, 0x6b, 0xc4, 0x65, 0xb0, 0xd6, 0xff, 0x9c, 0xa3, 0x92, 0x8f, 0xef, 0x5b, 0x9a, 0xe4,
++	0xe4, 0x18, 0xfc, 0x15, 0xe8, 0x3e, 0xbe, 0xa0, 0xf8, 0x7f, 0xa9, 0xff, 0x5e, 0xed, 0x70, 0x05,
++	0x0d, 0xed, 0x28, 0x49, 0xf4, 0x7b, 0xf9, 0x59, 0xd9, 0x56, 0x85, 0x0c, 0xe9, 0x29, 0x85, 0x1f,
++	0x0d, 0x81, 0x15, 0xf6, 0x35, 0xb1, 0x05, 0xee, 0x2e, 0x4e, 0x15, 0xd0, 0x4b, 0x24, 0x54, 0xbf,
++	0x6f, 0x4f, 0xad, 0xf0, 0x34, 0xb1, 0x04, 0x03, 0x11, 0x9c, 0xd8, 0xe3, 0xb9, 0x2f, 0xcc, 0x5b
++};
++
++/* a random odd modulus of `bits` bits, and x below it */
++static size_t make_mod(unsigned char *n, unsigned char *x, int bits)
++{
++	size_t len = (size_t)(bits + 7) / 8;
++	fill(n, len);
++	n[0] &= (unsigned char)(0xff >> ((8 - bits % 8) % 8));
++	n[0] |= (unsigned char)(0x80 >> ((8 - bits % 8) % 8));
++	n[len - 1] |= 1;
++	fill(x, len);
++	x[0] = 0;
++	return len;
++}
++
++/* an exponent of exactly `bits` bits */
++static size_t make_exp(unsigned char *e, int bits)
++{
++	size_t len = (size_t)(bits + 7) / 8;
++	fill(e, len);
++	e[0] &= (unsigned char)(0xff >> ((8 - bits % 8) % 8));
++	e[0] |= (unsigned char)(0x80 >> ((8 - bits % 8) % 8));
++	return len;
++}
++
++static int dsp_pow(const unsigned long *prog, unsigned char *out, const unsigned char *x, size_t xlen,
++		   const unsigned char *n, size_t nlen, const unsigned char *e, size_t elen)
++{
++	memcpy(out, x, xlen);
++	dspmx_prog = prog;
++	boot();
++	return dspmx_run(&sim, out, xlen, n, nlen, e, elen);
++}
++
++int main(void)
++{
++	static unsigned char n[512], x[512], e[512], want[512], got[512], got_old[512];
++	int i;
++
++	/* A: the words, short exponents */
++	for (i = 0; i < 300; i++) {
++		int bits = 64 + (int)(rnd() % (4094 - 64)), eb = 2 + (int)(rnd() % 22);
++		size_t len = make_mod(n, x, bits), el = make_exp(e, eb);
++		unsigned long ev = 0;
++		size_t k;
++		for (k = 0; k < el; k++)
++			ev = ev << 8 | e[k];
++		if (ev < 3)
++			continue;
++		io_n = 0;
++		dsp_rsa_public(x, len, n, len, e, el);	/* Dsp_Lock -1: stops with io_words made */
++		nrec = 0;
++		dspmx_prog = dsp_rsa_prog;
++		memcpy(got, x, len);
++		dspmx_run(&recorder, got, len, n, len, e, el);
++		check(io_n > 0 && nrec == 512 + io_n, "the same number of words as dsp_rsa_public", i);
++		for (k = 0; k < (size_t)io_n && 512 + k < (size_t)nrec; k++)
++			if (rec[512 + k] != (io_words[k] & 0xffffffUL)) {
++				check(0, "the same words as dsp_rsa_public", i);
++				break;
++			}
++		checks++;
++	}
++	printf("A. the words: %d checks so far, %d failures\n", checks, fails);
++
++	/* B: short exponents, the program before and after */
++	for (i = 0; i < 40; i++) {
++		static const unsigned long fixed[] = { 3, 17, 65537, 0x7fffff };
++		int bits = i < 20 ? 2048 : 512 + (int)(rnd() % 3500);
++		size_t len = make_mod(n, x, bits), el;
++		unsigned long ev = i < 4 ? fixed[i] : 3 + rnd() % 0x7ffffd;
++		el = 3;
++		e[0] = (unsigned char)(ev >> 16);
++		e[1] = (unsigned char)(ev >> 8);
++		e[2] = (unsigned char)ev;
++		bear_pow(want, x, e, el, n, len);
++		check(dsp_pow(dsp_rsa_prog, got, x, len, n, len, e, el) == 1 && !memcmp(got, want, len),
++		      "short exponent, the new program, as BearSSL", i);
++		check(dsp_pow(dsp_rsa_prog_old, got_old, x, len, n, len, e, el) == 1 && !memcmp(got_old, got, len),
++		      "short exponent, the old program, bit for bit", i);
++	}
++	printf("B. short exponents, old and new program: %d checks so far, %d failures\n", checks, fails);
++
++	/* C: long exponents, every chunk boundary, against BearSSL */
++	{
++		static const int lens[] = { 24, 25, 46, 47, 48, 69, 70, 71, 320, 1024, 2047, 2048 };
++		for (i = 0; i < (int)(sizeof lens / sizeof lens[0]); i++) {
++			int k;
++			for (k = 0; k < 3; k++) {
++				size_t len, el = make_exp(e, lens[i]);
++				if (k == 0) {
++					len = 256;
++					memcpy(n, dh_prime, 256);
++					fill(x, 256);
++					x[0] = 0;
++				} else
++					len = make_mod(n, x, k == 1 ? 2048 : 512 + (int)(rnd() % 3500));
++				bear_pow(want, x, e, el, n, len);
++				check(dsp_pow(dsp_rsa_prog, got, x, len, n, len, e, el) == 1 && !memcmp(got, want, len),
++				      "long exponent, as BearSSL", lens[i] * 10 + k);
++			}
++		}
++	}
++	printf("C. long exponents: %d checks so far, %d failures\n", checks, fails);
++
++	/* D: a DH on the DSP: Telegram's prime, a 320-bit and a 2048-bit exponent */
++	{
++		static const int lens[] = { 320, 2048 };
++		for (i = 0; i < 2; i++) {
++			unsigned long long c0;
++			size_t el = make_exp(e, lens[i]);
++			memcpy(n, dh_prime, 256);
++			fill(x, 256);
++			x[0] = 0;
++			c0 = cycles;
++			dsp_pow(dsp_rsa_prog, got, x, 256, n, 256, e, el);
++			printf("D. one exponentiation, %4d-bit exponent, 2048-bit modulus: %.2f s of the DSP at 32 MHz "
++			       "(Hatari's cycles); a DH's two: %.2f s\n",
++			       lens[i], (double)(cycles - c0) / 32e6, 2 * (double)(cycles - c0) / 32e6);
++		}
++	}
++	printf("test_dspmodexp: %d checks, %d failures\n", checks, fails);
++	return fails != 0;
++}
+diff --git a/common/tlsovl/Makefile b/common/tlsovl/Makefile
+index 5739a1b..192bbc5 100644
+--- a/common/tlsovl/Makefile
++++ b/common/tlsovl/Makefile
+@@ -30,7 +30,7 @@ B       := build-060
+ OUT     := tls060.ovl
+ MCPU    := -m68060
+ LIBGCC  := $(B)/ll64.o
+-DSPSRC  := $(C)/src/ecdsp.c $(C)/ui/dsp.c $(C)/ui/dsp_ec.c $(C)/atari/dsprsa.c $(C)/atari/dspec.c \
++DSPSRC  := $(C)/src/ecdsp.c $(C)/src/dspmodexp.c $(C)/ui/dsp.c $(C)/ui/dsp_ec.c $(C)/atari/dsprsa.c $(C)/atari/dspec.c \
+            $(C)/src/polydsp.c $(C)/atari/dsppoly.c
+ GCMOBJ  := $(B)/gcm030.o
+ else ifeq ($(CPU),5475)
+@@ -45,7 +45,7 @@ B       := build
+ OUT     := tls.ovl
+ MCPU    := -m68030
+ LIBGCC  := -lgcc
+-DSPSRC  := $(C)/src/ecdsp.c $(C)/ui/dsp.c $(C)/ui/dsp_ec.c $(C)/atari/dsprsa.c $(C)/atari/dspec.c \
++DSPSRC  := $(C)/src/ecdsp.c $(C)/src/dspmodexp.c $(C)/ui/dsp.c $(C)/ui/dsp_ec.c $(C)/atari/dsprsa.c $(C)/atari/dspec.c \
+            $(C)/src/polydsp.c $(C)/atari/dsppoly.c
+ # AES-GCM's AES rounds in 68030 assembly (src/gcmfast.c's; the ColdFire
+ # build takes gcmfast.c's C)
+diff --git a/common/ui/dsp.c b/common/ui/dsp.c
+index 98ad5f0..4e4c36e 100644
+--- a/common/ui/dsp.c
++++ b/common/ui/dsp.c
+@@ -115,3 +115,18 @@ const char *falcon_dsp_state(void)
+ {
+ 	return have_dsp && !tls_dsp_bad && (!checked || trusted) ? "DSP" : "68030";
+ }
++
++/* the DSP may be used for other numbers than signatures (tlscrypto.c's
++   modexp): in use, checked once against its self-test, never wrong since */
++int falcon_dsp_trusted(void)
++{
++	if (!have_dsp || tls_dsp_bad)
++		return 0;
++	if (!checked) {
++		checked = 1;
++		trusted = self_test();
++		conn_log("TLS", " -- ", trusted ? "the DSP passed its self-test" :
++			 "the DSP failed its self-test: RSA on the 68030", trusted ? 28 : 46);
++	}
++	return trusted;
++}
+-- 
+2.43.0
+

@@ -1,0 +1,68 @@
+# The calls EChat makes in phase 1 (tools/tlgen.py). Every type their answers
+# hold, and every constructor of those types, goes into the tables.
+
+# MTProto: the key exchange and the service layer
+req_pq_multi
+req_DH_params
+set_client_DH_params
+ping_delay_disconnect
+get_future_salts
+http_wait
+type P_Q_inner_data
+type Server_DH_inner_data
+type Client_DH_Inner_Data
+type MsgsAck
+type BadMsgNotification
+type NewSession
+type GzipPacked
+type MsgResendReq
+type MsgsStateReq
+type MsgsStateInfo
+type MsgsAllInfo
+type MsgDetailedInfo
+type RpcError
+
+# the connection
+invokeWithLayer
+initConnection
+help.getConfig
+help.getNearestDc
+help.getCdnConfig
+
+# sign-in
+auth.sendCode
+auth.resendCode
+auth.signIn
+auth.checkPassword
+auth.exportLoginToken
+auth.importLoginToken
+auth.logOut
+auth.exportAuthorization
+auth.importAuthorization
+account.getPassword
+account.updateStatus
+
+# chats and messages
+messages.getDialogs
+messages.getPinnedDialogs
+messages.getHistory
+messages.getMessages
+messages.readHistory
+channels.readHistory
+channels.getMessages
+messages.sendMessage
+messages.sendMedia
+users.getUsers
+
+# updates
+updates.getState
+updates.getDifference
+updates.getChannelDifference
+type Updates
+
+# photos
+upload.getFile
+upload.saveFilePart
+upload.getCdnFile
+upload.getCdnFileHashes
+upload.reuploadCdnFile

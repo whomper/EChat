@@ -1,0 +1,96 @@
+# TDLib's libtdjson.so for the Gateway's `chat` service: a job for AERA-Gateway's
+# release workflow (the Gateway session's to adopt). Proposed by EChat's phase 0
+# (docs/PHASE0.md), with the steps tried by hand in a container first.
+#
+# - Built in Debian bullseye (from archive.debian.org: past its LTS), the oldest
+#   system the Gateway supports, so the
+#   library needs no newer glibc than 2.31 (one built on Ubuntu 24.04 needs 2.38
+#   or 2.39, and won't load on Raspberry Pi OS bullseye or bookworm).
+# - OpenSSL and zlib built static into it: one file per architecture for every
+#   Pi OS (libssl 1.1 on bullseye, 3 on bookworm and trixie).
+# - TDLib at the commit in EChat's src/net/telegram/schema/PIN, so the Atari's Direct schema and the
+#   Gateway's TDLib speak one layer.
+name: tdlib
+on:
+  workflow_call:
+  workflow_dispatch:
+env:
+  TDLIB_COMMIT: 13dc0eb1222c037858df722cb0141ec436bb23b2   # TDLib 1.8.72, layer 236
+  OPENSSL: "3.0.15"
+  ZLIB: "1.3.1"
+jobs:
+  tdjson:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: arm64          # Pi 3, 4, 5 and Zero 2 on 64-bit Pi OS: natively
+            runner: ubuntu-24.04-arm
+            triple: ""
+            ossl: linux-aarch64
+          - arch: armhf          # 32-bit Pi OS: cross-built
+            runner: ubuntu-24.04
+            triple: arm-linux-gnueabihf
+            ossl: linux-armv4
+          - arch: amd64          # the Docker image on a NAS or PC
+            runner: ubuntu-24.04
+            triple: ""
+            ossl: linux-x86_64
+    runs-on: ${{ matrix.runner }}
+    container: debian:bullseye
+    steps:
+      - name: Tools
+        run: |
+          # bullseye's LTS ended in Aug 2026: its packages are on archive.debian.org now
+          # (deb.debian.org's security pool answers 404 for files its index still lists)
+          sed -i 's|http://deb.debian.org|http://archive.debian.org|g' /etc/apt/sources.list
+          echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive
+          apt-get update -q
+          apt-get install -y -q git cmake gperf php-cli make perl curl ca-certificates file clang g++
+          if [ -n "${{ matrix.triple }}" ]; then apt-get install -y -q g++-${{ matrix.triple }}; fi
+      - name: TDLib's sources and its generated files (on the build machine itself)
+        run: |
+          git clone -q https://github.com/tdlib/td.git td
+          git -C td checkout -q $TDLIB_COMMIT
+          mkdir native && cd native
+          cmake -DCMAKE_BUILD_TYPE=Release ../td > /dev/null
+          cmake --build . --target prepare_cross_compiling -j4
+      - name: zlib and OpenSSL, static, for the target
+        run: |
+          T=${{ matrix.triple }}; P=$PWD/prefix
+          CC=${T:+$T-}gcc
+          curl -sL https://github.com/madler/zlib/releases/download/v$ZLIB/zlib-$ZLIB.tar.gz | tar xz
+          (cd zlib-$ZLIB && CC=$CC CFLAGS="-O2 -fPIC" ./configure --static --prefix=$P && make -j4 && make install)
+          curl -sL https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL/openssl-$OPENSSL.tar.gz | tar xz
+          (cd openssl-$OPENSSL && ./Configure ${{ matrix.ossl }} no-shared no-tests -fPIC --prefix=$P --libdir=lib \
+             ${T:+--cross-compile-prefix=$T-} && make -j4 build_libs && make install_dev)
+      - name: tdjson
+        run: |
+          T=${{ matrix.triple }}; P=$PWD/prefix
+          mkdir build && cd build
+          if [ -n "$T" ]; then
+            X="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=armv7l -DCMAKE_C_COMPILER=$T-gcc
+               -DCMAKE_CXX_COMPILER=$T-g++ -DCMAKE_FIND_ROOT_PATH=$P -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER
+               -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY"
+          else
+            X="-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
+          fi
+          cmake -DCMAKE_BUILD_TYPE=Release $X -DOPENSSL_ROOT_DIR=$P -DOPENSSL_USE_STATIC_LIBS=TRUE \
+                -DZLIB_ROOT=$P -DZLIB_USE_STATIC_LIBS=ON \
+                -DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc" ../td
+          cmake --build . --target tdjson -j4
+          ${T:+$T-}strip -o ../libtdjson-${{ matrix.arch }}.so $(ls libtdjson.so.* | head -1)
+      - name: Check what it needs
+        run: |
+          T=${{ matrix.triple }}
+          file libtdjson-${{ matrix.arch }}.so
+          ${T:+$T-}readelf -d libtdjson-${{ matrix.arch }}.so | grep NEEDED
+          G=$(${T:+$T-}readelf -V libtdjson-${{ matrix.arch }}.so | grep -o "GLIBC_[0-9.]*" | sort -uV | tail -1)
+          echo "needs $G"
+          case $G in GLIBC_2.[0-9]|GLIBC_2.[12][0-9]|GLIBC_2.3[01]) ;; *) echo "too new a glibc for bullseye"; exit 1;; esac
+          ${T:+$T-}readelf -d libtdjson-${{ matrix.arch }}.so | grep -E "libssl|libcrypto|libz" && exit 1 || true
+          sha256sum libtdjson-${{ matrix.arch }}.so > libtdjson-${{ matrix.arch }}.so.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libtdjson-${{ matrix.arch }}
+          path: libtdjson-${{ matrix.arch }}.so*

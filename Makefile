@@ -1,0 +1,72 @@
+# EChat: the host build and tests. The Atari build comes in phase 1a.
+#   src/net/net.h          the networks' interface (EChat's core knows only it)
+#   src/net/telegram/      the Telegram network: MTProto, TL, its schema
+CC ?= gcc
+SAN = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
+B = build
+TG = src/net/telegram
+TGT = tools/telegram
+COMMON ?= /home/user/src/AERA-Atari/common
+
+all: $(TG)/tl_gen.c
+
+# ---- Telegram: the TL tables from the pinned schema ----
+$(TG)/tl_gen.c $(TG)/tl_gen.h: $(TGT)/tlgen.py $(TGT)/tl-subset.txt $(TG)/schema/PIN $(TG)/schema/telegram_api.tl $(TG)/schema/mtproto_api.tl
+	python3 $(TGT)/tlgen.py $(TG)/schema $(TGT)/tl-subset.txt $(TG)
+
+$(B):
+	mkdir -p $(B)
+
+$(B)/test_tl: tests/telegram/tl/test_tl.c $(TG)/tl.c $(TG)/tl_gen.c $(TG)/tl.h $(TG)/tl_gen.h | $(B)
+	$(CC) $(SAN) -DTL_NAMES -o $@ tests/telegram/tl/test_tl.c $(TG)/tl.c $(TG)/tl_gen.c
+
+test-tl: $(B)/test_tl
+	python3 tests/telegram/tl/test_tlgen.py
+	for s in 1 2 3 4 5; do python3 tests/telegram/tl/mkobjects.py $(TG)/schema $(TG)/tl_gen.h 4000 $$s $(B)/objs.bin && $(B)/test_tl $(B)/objs.bin || exit 1; done
+
+# ---- Telegram: MTProto on the build machine, with common's BearSSL (TLS.OVL's) ----
+BEAR = $(COMMON)/third_party/bearssl
+BEAR_SRC = $(shell find $(BEAR)/src -name '*.c')
+BEAR_OBJ = $(patsubst $(BEAR)/src/%.c,$(B)/bear/%.o,$(BEAR_SRC))
+HOSTINC = -I$(BEAR)/inc -I$(BEAR)/src -I$(TG) -Isrc/net
+MTP_CORE = $(TG)/mtp.c $(TG)/mtp_pq.c $(TG)/mtp_keys.c $(TG)/tl.c $(TG)/tl_gen.c
+MTP_SRC = $(MTP_CORE) host/telegram/crypto_bearssl.c
+
+$(B)/bear/%.o: $(BEAR)/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -I$(BEAR)/inc -I$(BEAR)/src -c $< -o $@
+
+$(B)/libbear.a: $(BEAR_OBJ)
+	ar rcs $@ $^
+
+$(B)/test_mtp: tests/telegram/mtp/test_mtp.c $(MTP_SRC) $(TG)/mtp.h $(TG)/mtp_crypto.h $(B)/libbear.a | $(B)
+	$(CC) $(SAN) $(HOSTINC) -o $@ tests/telegram/mtp/test_mtp.c $(MTP_SRC) $(B)/libbear.a
+
+# the same tests through common's tlscrypto.c (TLS.OVL 1.26's entries: patches/0001)
+TLSC_SRC = $(MTP_CORE) host/telegram/crypto_tlsc.c $(COMMON)/src/tlscrypto.c
+$(B)/test_mtp_tlsc: tests/telegram/mtp/test_mtp.c $(TLSC_SRC) $(TG)/mtp.h $(TG)/mtp_crypto.h $(B)/libbear.a | $(B)
+	$(CC) $(SAN) $(HOSTINC) -I$(COMMON)/src -o $@ tests/telegram/mtp/test_mtp.c $(TLSC_SRC) $(B)/libbear.a
+
+$(B)/dhprime.hex: $(TG)/mtp_keys.c | $(B)
+	python3 -c "import re;s=open('$(TG)/mtp_keys.c').read().split('mtp_dh_prime')[1];print(''.join('%02x'%int(x,16) for x in re.findall(r'0x([0-9a-f]{2})',s)))" > $@
+
+test-mtp: $(B)/test_mtp $(B)/test_mtp_tlsc $(B)/dhprime.hex
+	for s in 1 2 3; do python3 tests/telegram/mtp/ref.py $$s $(B)/dhprime.hex > $(B)/vectors.txt && $(B)/test_mtp $(B)/vectors.txt && $(B)/test_mtp_tlsc $(B)/vectors.txt || exit 1; done
+
+# the live check on Telegram's test DCs (MTProto over HTTP: this container passes only HTTP)
+$(B)/mtplive: host/telegram/mtplive.c $(MTP_SRC) $(TG)/mtp.h $(B)/libbear.a | $(B)
+	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/mtplive.c $(MTP_SRC) $(B)/libbear.a
+
+# ---- the networks' interface ----
+$(B)/test_net: tests/net/test_net.c src/net/net.h src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a | $(B)
+	$(CC) $(SAN) $(HOSTINC) -DTG_TEST_DC=1 -o $@ tests/net/test_net.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
+
+test-net: $(B)/test_net
+	$(B)/test_net
+
+test: test-net test-tl test-mtp
+
+clean:
+	rm -rf $(B)
+
+.PHONY: all test test-tl test-mtp test-net clean

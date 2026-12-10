@@ -1,0 +1,483 @@
+From 3ec4bfe46ab5c366faa9211a0f16eda2d324cddf Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Thu, 10 Dec 2026 06:40:42 +0000
+Subject: [PATCH 1/2] common: TLS.OVL's cryptography on its own (tlscrypto), for
+ EChat's MTProto
+
+TLS.OVL's table grows at its end (TLSOVL_HAS) by nine entries, reached in a
+program through common's new tlscrypto.h (tlsc_*), and linked as they are in
+the build machine's builds (src/tlscrypto.c, as src/tls.c is):
+
+- tlsc_sha1, tlsc_sha256 (up to three pieces), tlsc_sha512: BearSSL's.
+- tlsc_aes_ige: AES-256-IGE (MTProto 2.0), BearSSL's aes_big a block at a
+  time; the 68030 T-tables of gcm030.S, with inverse tables, can follow.
+- tlsc_modexp: x^e mod m for any exponent, through TLS.OVL's RSA chain: the
+  DSP (tls_rsa_accel, trusted after its check), else rsa030.c, else
+  BearSSL's i31. tlsc_modexp_by says which. The DH's exponent is secret and
+  this code is not constant-time; only a program on the same Atari could
+  time it, the stance gcmfast.c takes for AES's tables.
+- tlsc_pbkdf2_begin/step/end: PBKDF2-HMAC-SHA512 as a job in steps
+  (Telegram's 2FA: 100,000 iterations, minutes on a 68030).
+
+With an older TLS.OVL, tlsc_have() is 0 and the calls do nothing or give -1.
+TLS.OVL: 150,933 to 152,580 bytes (68030), 155,743 to 157,390 (68060),
+192,931 to 194,634 (ColdFire); all three build. Checked on the build machine
+against Python's hashlib, cryptography and pow (EChat's tests/mtp: SHA-256,
+AES-IGE both ways, modexp with 320- and 2048-bit exponents on Telegram's
+prime, PBKDF2-SHA512 with 1 to 1,000 iterations, stepped 7 at a time).
+
+VERSION and the committed .ovl files are left for the release step (make
+release: 1.26). No standard changes; no app changes until one uses tlsc_*.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/atari/tls_ovl.c |  82 ++++++++++++++++
+ common/src/tlscrypto.c | 214 +++++++++++++++++++++++++++++++++++++++++
+ common/src/tlscrypto.h |  49 ++++++++++
+ common/src/tlsovl.h    |  15 +++
+ common/tlsovl/Makefile |   2 +-
+ common/tlsovl/head.c   |   7 +-
+ 6 files changed, 367 insertions(+), 2 deletions(-)
+ create mode 100644 common/src/tlscrypto.c
+ create mode 100644 common/src/tlscrypto.h
+
+diff --git a/common/atari/tls_ovl.c b/common/atari/tls_ovl.c
+index 2eab5c9..5e5b2b1 100644
+--- a/common/atari/tls_ovl.c
++++ b/common/atari/tls_ovl.c
+@@ -17,6 +17,7 @@
+ #include "conn.h"
+ #include "tls.h"
+ #include "tlsovl.h"
++#include "tlscrypto.h"
+ #include "ovl.h"
+ 
+ /* the program can make a Direct connection: with TLS.OVL next to it */
+@@ -288,3 +289,84 @@ long tls_waiting(TLS *t)
+ 		return -1;
+ 	return ov->waiting(t);
+ }
++
++/* ---- TLS.OVL 1.26's cryptography on its own (tlscrypto.h) ----
++   An older TLS.OVL hasn't them: tlsc_have() is 0, the hashes give zeros and
++   tlsc_modexp -1, and the program says what is missing (EChat: "TLS.OVL 1.26
++   or later is needed"). */
++
++int tlsc_have(void)
++{
++	char err[80];
++	if (!ov && !tls_ovl_load(err, sizeof err))
++		return 0;
++	return TLSOVL_HAS(ov, pbkdf2_end);
++}
++
++void tlsc_sha1(const void *a, size_t alen, const void *b, size_t blen, unsigned char out[20])
++{
++	if (tlsc_have())
++		ov->sha1(a, alen, b, blen, out);
++	else
++		memset(out, 0, 20);
++}
++
++void tlsc_sha256(const void *a, size_t alen, const void *b, size_t blen, const void *c, size_t clen,
++		 unsigned char out[32])
++{
++	if (tlsc_have())
++		ov->sha256(a, alen, b, blen, c, clen, out);
++	else
++		memset(out, 0, 32);
++}
++
++void tlsc_sha512(const void *d, size_t n, unsigned char out[64])
++{
++	if (tlsc_have())
++		ov->sha512(d, n, out);
++	else
++		memset(out, 0, 64);
++}
++
++void tlsc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsigned char *data, size_t n,
++		  int encrypt)
++{
++	if (tlsc_have())
++		ov->aes_ige(key, iv, data, n, encrypt);
++}
++
++int tlsc_modexp(unsigned char *out, const unsigned char *x, const unsigned char *e, size_t elen,
++		const unsigned char *m, size_t mlen)
++{
++	if (!tlsc_have())
++		return -1;
++	sync(0);
++	return ov->modexp(out, x, e, elen, m, mlen);
++}
++
++const char *tlsc_modexp_by(void)
++{
++	return tlsc_have() ? ov->modexp_by() : "";
++}
++
++void tlsc_pbkdf2_begin(TLSC_PBKDF2 *j, const void *pass, size_t plen, const void *salt, size_t slen,
++		       unsigned long iterations)
++{
++	if (tlsc_have())
++		ov->pbkdf2_begin(j, pass, plen, salt, slen, iterations);
++	else
++		memset(j, 0, sizeof *j);
++}
++
++unsigned long tlsc_pbkdf2_step(TLSC_PBKDF2 *j, unsigned long iterations)
++{
++	return tlsc_have() ? ov->pbkdf2_step(j, iterations) : 0;
++}
++
++void tlsc_pbkdf2_end(TLSC_PBKDF2 *j, unsigned char out[64])
++{
++	if (tlsc_have())
++		ov->pbkdf2_end(j, out);
++	else
++		memset(out, 0, 64);
++}
+diff --git a/common/src/tlscrypto.c b/common/src/tlscrypto.c
+new file mode 100644
+index 0000000..688f194
+--- /dev/null
++++ b/common/src/tlscrypto.c
+@@ -0,0 +1,214 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * tlscrypto.c - tlscrypto.h: BearSSL's hashes and AES, TLS.OVL's RSA chain
++ * (the DSP through tls_rsa_accel, rsa030.c on a 68020 or later, BearSSL's
++ * i31 elsewhere) for any exponent, and PBKDF2-HMAC-SHA512 in steps. In
++ * TLS.OVL (tlsovl/head.c's table) and in the build machine's builds.
++ */
++#include <string.h>
++#include <stdint.h>
++#include "bearssl.h"
++#include "tlscrypto.h"
++
++/* BearSSL's i31 integers (its src/inner.h, which TLS.OVL's build doesn't include) */
++void br_i31_decode(uint32_t *x, const void *src, size_t len);
++uint32_t br_i31_decode_mod(uint32_t *x, const void *src, size_t len, const uint32_t *m);
++void br_i31_encode(void *dst, size_t len, const uint32_t *x);
++uint32_t br_i31_ninv31(uint32_t x);
++uint32_t br_i31_modpow_opt(uint32_t *x, const unsigned char *e, size_t elen, const uint32_t *m, uint32_t m0i,
++			   uint32_t *tmp, size_t twlen);
++#include "tls.h"
++#ifdef TLS_030
++#include "rsa030.h"
++#endif
++
++#ifndef TLSOVL_BUILD
++int tlsc_have(void)
++{
++	return 1;
++}
++#endif
++
++void tlsc_sha1(const void *a, size_t alen, const void *b, size_t blen, unsigned char out[20])
++{
++	br_sha1_context c;
++	br_sha1_init(&c);
++	br_sha1_update(&c, a, alen);
++	if (b)
++		br_sha1_update(&c, b, blen);
++	br_sha1_out(&c, out);
++}
++
++void tlsc_sha256(const void *a, size_t alen, const void *b, size_t blen, const void *c, size_t clen,
++		 unsigned char out[32])
++{
++	br_sha256_context x;
++	br_sha256_init(&x);
++	br_sha256_update(&x, a, alen);
++	if (b)
++		br_sha256_update(&x, b, blen);
++	if (c)
++		br_sha256_update(&x, c, clen);
++	br_sha256_out(&x, out);
++}
++
++void tlsc_sha512(const void *d, size_t n, unsigned char out[64])
++{
++	br_sha512_context c;
++	br_sha512_init(&c);
++	br_sha512_update(&c, d, n);
++	br_sha512_out(&c, out);
++}
++
++/* ---- AES-256-IGE: BearSSL's aes_big a block at a time ----
++   (c_i = E(p_i ^ c_{i-1}) ^ p_{i-1}; c_0 = iv[0..15], p_0 = iv[16..31]) */
++void tlsc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsigned char *data, size_t n,
++		  int encrypt)
++{
++	union {
++		br_aes_big_cbcenc_keys e;
++		br_aes_big_cbcdec_keys d;
++	} k;
++	unsigned char x[16], y[16], t[16], keep[16], zero[16];
++	size_t i, j;
++	memcpy(x, iv, 16);
++	memcpy(y, iv + 16, 16);
++	if (encrypt)
++		br_aes_big_cbcenc_init(&k.e, key, 32);
++	else
++		br_aes_big_cbcdec_init(&k.d, key, 32);
++	for (i = 0; i + 16 <= n; i += 16) {
++		unsigned char *b = data + i;
++		memcpy(keep, b, 16);
++		memset(zero, 0, 16);
++		if (encrypt) {
++			for (j = 0; j < 16; j++)
++				t[j] = b[j] ^ x[j];
++			br_aes_big_cbcenc_run(&k.e, zero, t, 16);
++			for (j = 0; j < 16; j++)
++				b[j] = t[j] ^ y[j];
++			memcpy(y, keep, 16);
++			memcpy(x, b, 16);
++		} else {
++			for (j = 0; j < 16; j++)
++				t[j] = b[j] ^ y[j];
++			br_aes_big_cbcdec_run(&k.d, zero, t, 16);
++			for (j = 0; j < 16; j++)
++				b[j] = t[j] ^ x[j];
++			memcpy(x, keep, 16);
++			memcpy(y, b, 16);
++		}
++	}
++}
++
++/* ---- the exponentiation ---- */
++
++static const char *modexp_by = "";
++
++const char *tlsc_modexp_by(void)
++{
++	return modexp_by;
++}
++
++int tlsc_modexp(unsigned char *out, const unsigned char *x, const unsigned char *e, size_t elen,
++		const unsigned char *m, size_t mlen)
++{
++	static uint32_t mm[2 + 4096 / 31], xx[2 + 4096 / 31], tmp[6 * (2 + 4096 / 31)];
++	uint32_t m0i;
++	if (mlen == 0 || mlen > 512 || !(m[mlen - 1] & 1) || memcmp(x, m, mlen) >= 0)
++		return -1;
++	memcpy(out, x, mlen);
++	if (tls_rsa_accel && tls_rsa_accel(out, mlen, m, mlen, e, elen)) {
++		modexp_by = "DSP";
++		return 0;
++	}
++#ifdef TLS_030
++	memcpy(out, x, mlen);
++	if (rsa030_public(out, mlen, m, mlen, e, elen)) {
++		modexp_by = "68030";
++		return 0;
++	}
++#endif
++	br_i31_decode(mm, m, mlen);
++	m0i = br_i31_ninv31(mm[1]);
++	memset(xx, 0, sizeof xx);
++	xx[0] = mm[0];			/* br_i31_zero: the size word kept */
++	if (!br_i31_decode_mod(xx, x, mlen, mm))
++		return -1;
++	if (!br_i31_modpow_opt(xx, e, elen, mm, m0i, tmp, sizeof tmp / sizeof tmp[0]))
++		return -1;
++	br_i31_encode(out, mlen, xx);
++	modexp_by = "C";
++	return 0;
++}
++
++/* ---- PBKDF2-HMAC-SHA512 in steps (one output block: dkLen 64) ---- */
++
++typedef struct {
++	br_sha512_context in, out;	/* HMAC's two states, the key absorbed */
++	unsigned char u[64], t[64];
++	unsigned long left;
++} PB;
++
++typedef char pb_fits[sizeof(PB) <= sizeof(TLSC_PBKDF2) ? 1 : -1];
++
++static void hmac(const PB *p, const void *d, size_t n, const void *d2, size_t n2, unsigned char mac[64])
++{
++	br_sha512_context c = p->in;
++	unsigned char h[64];
++	br_sha512_update(&c, d, n);
++	if (d2)
++		br_sha512_update(&c, d2, n2);
++	br_sha512_out(&c, h);
++	c = p->out;
++	br_sha512_update(&c, h, 64);
++	br_sha512_out(&c, mac);
++}
++
++void tlsc_pbkdf2_begin(TLSC_PBKDF2 *j, const void *pass, size_t plen, const void *salt, size_t slen,
++		       unsigned long iterations)
++{
++	PB *p = (PB *)j;
++	unsigned char key[128], pad[128];
++	static const unsigned char one[4] = { 0, 0, 0, 1 };
++	int i;
++	memset(key, 0, sizeof key);
++	if (plen > 128)
++		tlsc_sha512(pass, plen, key);
++	else
++		memcpy(key, pass, plen);
++	for (i = 0; i < 128; i++)
++		pad[i] = key[i] ^ 0x36;
++	br_sha512_init(&p->in);
++	br_sha512_update(&p->in, pad, 128);
++	for (i = 0; i < 128; i++)
++		pad[i] = key[i] ^ 0x5c;
++	br_sha512_init(&p->out);
++	br_sha512_update(&p->out, pad, 128);
++	hmac(p, salt, slen, one, 4, p->u);	/* U1 = HMAC(P, S || INT(1)) */
++	memcpy(p->t, p->u, 64);
++	p->left = iterations ? iterations - 1 : 0;
++	memset(key, 0, sizeof key);
++	memset(pad, 0, sizeof pad);
++}
++
++unsigned long tlsc_pbkdf2_step(TLSC_PBKDF2 *j, unsigned long iterations)
++{
++	PB *p = (PB *)j;
++	int i;
++	while (iterations-- && p->left) {
++		hmac(p, p->u, 64, 0, 0, p->u);
++		for (i = 0; i < 64; i++)
++			p->t[i] ^= p->u[i];
++		p->left--;
++	}
++	return p->left;
++}
++
++void tlsc_pbkdf2_end(TLSC_PBKDF2 *j, unsigned char out[64])
++{
++	PB *p = (PB *)j;
++	memcpy(out, p->t, 64);
++	memset(p, 0, sizeof *p);
++}
+diff --git a/common/src/tlscrypto.h b/common/src/tlscrypto.h
+new file mode 100644
+index 0000000..c1f68fd
+--- /dev/null
++++ b/common/src/tlscrypto.h
+@@ -0,0 +1,49 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * tlscrypto.h - the cryptography under TLS, offered on its own (TLS.OVL 1.26):
++ * hashes, AES-256-IGE, a modular exponentiation (the DSP's where it is free
++ * and trusted, else the 68030's), and PBKDF2-HMAC-SHA512 in steps. EChat's
++ * Direct connection (MTProto 2.0) is the first user.
++ *
++ * In a program these go through TLS.OVL (atari/tls_ovl.c: tlsc_* answer -1
++ * or do nothing with an older TLS.OVL, tlsc_have() says which); on the
++ * build machine src/tlscrypto.c is linked as it is, as src/tls.c is.
++ */
++#ifndef TLSCRYPTO_H
++#define TLSCRYPTO_H
++#include <stddef.h>
++
++/* 1 when these calls are there (a TLS.OVL of 1.26 or later loaded) */
++int tlsc_have(void);
++
++void tlsc_sha1(const void *a, size_t alen, const void *b, size_t blen, unsigned char out[20]);
++/* up to three pieces in a row; b and c may be NULL */
++void tlsc_sha256(const void *a, size_t alen, const void *b, size_t blen, const void *c, size_t clen,
++		 unsigned char out[32]);
++void tlsc_sha512(const void *d, size_t n, unsigned char out[64]);
++/* AES-256 in IGE mode over n bytes (a multiple of 16), in place */
++void tlsc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsigned char *data, size_t n,
++		  int encrypt);
++/* out = x^e mod m (big-endian; out and x mlen bytes, x < m, m odd, mlen <= 512);
++   0 on success. The DSP where it is free and trusted, else the 68030.
++   Not constant-time: e may be secret (a DH exponent), and its timing could
++   be seen only by a program on the same Atari */
++int tlsc_modexp(unsigned char *out, const unsigned char *x, const unsigned char *e, size_t elen,
++		const unsigned char *m, size_t mlen);
++/* what did the last tlsc_modexp: "DSP", "68030", "C" */
++const char *tlsc_modexp_by(void);
++
++/* PBKDF2-HMAC-SHA512 as a job (Telegram's 2FA: 100,000 iterations, minutes
++   on a 68030): begin, then step until it answers 0, a GEM turn between
++   steps; then the 64-byte key. The state is the caller's memory. */
++typedef struct {
++	unsigned long w[200];		/* opaque: tlscrypto.c's, checked by size there */
++} TLSC_PBKDF2;
++void tlsc_pbkdf2_begin(TLSC_PBKDF2 *j, const void *pass, size_t plen, const void *salt, size_t slen,
++		       unsigned long iterations);
++/* up to `iterations` more; answers how many are left */
++unsigned long tlsc_pbkdf2_step(TLSC_PBKDF2 *j, unsigned long iterations);
++void tlsc_pbkdf2_end(TLSC_PBKDF2 *j, unsigned char out[64]);
++
++#endif
+diff --git a/common/src/tlsovl.h b/common/src/tlsovl.h
+index e8bf4c7..f11c5e5 100644
+--- a/common/src/tlsovl.h
++++ b/common/src/tlsovl.h
+@@ -98,6 +98,21 @@ typedef struct {
+ 	const char *(*dsp_ec_state)(void);
+ 	/* since 1.24 (size tells): the bytes come and not yet read */
+ 	long (*waiting)(struct TLS *t);
++	/* since 1.26 (size tells): the cryptography on its own (tlscrypto.h),
++	   for EChat's MTProto; the program's tlsc_* reach them */
++	void (*sha1)(const void *a, size_t alen, const void *b, size_t blen, unsigned char *out);
++	void (*sha256)(const void *a, size_t alen, const void *b, size_t blen, const void *c, size_t clen,
++		       unsigned char *out);
++	void (*sha512)(const void *d, size_t n, unsigned char *out);
++	void (*aes_ige)(const unsigned char *key, const unsigned char *iv, unsigned char *data, size_t n,
++			int encrypt);
++	int (*modexp)(unsigned char *out, const unsigned char *x, const unsigned char *e, size_t elen,
++		      const unsigned char *m, size_t mlen);
++	const char *(*modexp_by)(void);
++	void (*pbkdf2_begin)(void *j, const void *pass, size_t plen, const void *salt, size_t slen,
++			     unsigned long iterations);
++	unsigned long (*pbkdf2_step)(void *j, unsigned long iterations);
++	void (*pbkdf2_end)(void *j, unsigned char *out);
+ } TLS_OVL;
+ 
+ /* the table as the first TLS.OVLs of this major had it, up to dsp_ec_state:
+diff --git a/common/tlsovl/Makefile b/common/tlsovl/Makefile
+index 6c0af14..5739a1b 100644
+--- a/common/tlsovl/Makefile
++++ b/common/tlsovl/Makefile
+@@ -74,7 +74,7 @@ CFLAGS  += $(TRAILFLAG)
+ LDFLAGS := $(MCPU) -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,ovl.ld \
+            -Wl,--build-id=none -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments
+ 
+-SRC     := head.c $(C)/src/tls.c $(C)/src/util.c $(DSPSRC) $(C)/atari/libc.c $(C)/src/rsa030.c
++SRC     := head.c $(C)/src/tls.c $(C)/src/tlscrypto.c $(C)/src/util.c $(DSPSRC) $(C)/atari/libc.c $(C)/src/rsa030.c
+ OBJS    := $(addprefix $(B)/,$(notdir $(SRC:.c=.o))) $(B)/mont030.o $(B)/i31_montmul_030.o $(B)/mont31_030.o $(GCMOBJ)
+ BSSLOBJ := $(patsubst $(BSSL)/src/%.c,$(B)/bssl/%.o,$(BSSLSRC))
+ HDRS    := $(wildcard src/*.h $(C)/src/*.h $(C)/atari/*.h $(C)/atari/include/*.h $(C)/dsp/*.h)
+diff --git a/common/tlsovl/head.c b/common/tlsovl/head.c
+index c15a127..486ae7a 100644
+--- a/common/tlsovl/head.c
++++ b/common/tlsovl/head.c
+@@ -13,6 +13,7 @@
+ #include "plat.h"
+ #include "tls.h"
+ #include "tlsovl.h"
++#include "tlscrypto.h"
+ 
+ #ifndef TLSOVL_VERSION
+ #define TLSOVL_VERSION "0.0"
+@@ -64,7 +65,11 @@ const TLS_OVL tlsovl = {
+ 	tls_forget_sessions, tls_load_anchors, tls_anchor_count, tls_free_anchors,
+ 	tls_start, tls_read, tls_write, tls_close, tls_describe, tls_ec_fast,
+ 	falcon_dsp_use, falcon_dsp_state, falcon_dsp_ec_use, falcon_dsp_ec_state,
+-	tls_waiting
++	tls_waiting,
++	tlsc_sha1, tlsc_sha256, tlsc_sha512, tlsc_aes_ige, tlsc_modexp, tlsc_modexp_by,
++	(void (*)(void *, const void *, size_t, const void *, size_t, unsigned long))tlsc_pbkdf2_begin,
++	(unsigned long (*)(void *, unsigned long))tlsc_pbkdf2_step,
++	(void (*)(void *, unsigned char *))tlsc_pbkdf2_end
+ };
+ 
+ /* ---- the program's, through TLS_HOST ---- */
+-- 
+2.43.0
+
