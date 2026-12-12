@@ -200,6 +200,8 @@ C = dict(
     initConnection=0xc1cd5ea9, auth_sendCode=0xa677244f, auth_signIn=0x8d52a951, auth_signUp=0xaac7b717,
     codeSettings=0xad253d78, auth_sentCode=0x5e002502, auth_sentCodeTypeApp=0x3dbb5986,
     auth_authorization=0x2ea2c0d4, auth_authorizationSignUpRequired=0x44747e9a, user=0xb1b8cc83,
+    auth_exportLoginToken=0xb7e085fe, auth_loginToken=0x629f1980, auth_loginTokenSuccess=0x390d5c5e,
+    updateShort=0x78d4dec1, updateLoginToken=0x564fe691,
     messages_readHistory=0x0e306d3a, messages_affectedMessages=0x84d19185, boolTrue=0x997275b5,
     messages_getHistory=0x4423e6c5, messages_messages=0x1d73e7ea, messages_sendMessage=0xfef48f62,
     updateShortSentMessage=0x9015e101, updateShortMessage=0x313bc7f8, messages_getDialogs=0xa0f4cb4f, messages_dialogs=0x2dfdd993, dialog=0xfc89f7f3, message=0x7600b9d3,
@@ -560,6 +562,29 @@ class Session:
                         i32(int(time.time())))
             if kind == "u":             # a second later the other side answers: a pushed update
                 threading.Timer(1.0, self.answer, (pid, text)).start()
+        elif cid == C["auth_exportLoginToken"]:
+            api_id, api_hash = r.int(), r.bytes()
+            if not api_id or len(api_hash) != 32:
+                self.error(mid, 400, "API_ID_INVALID")
+                return
+            if getattr(self, "qr_scanned", False):
+                # the phone took it: this key is the QR account's
+                phone = "99966qr"
+                self.dc.accounts.setdefault(phone, dict(id=1999, first="Grace", last="Hopper"))
+                a = self.dc.accounts[phone]
+                self.dc.signed[self.kid] = phone
+                self.dc.calls.append(("signed_in", phone))
+                user = (i32(C["user"]) + i32(1 << 0 | 1 << 1 | 1 << 2 | 1 << 10) + i32(0) + i64(a["id"]) +
+                        i64(0x5eed) + tlbytes(a["first"].encode()) + tlbytes(a["last"].encode()))
+                self.result(mid, i32(C["auth_loginTokenSuccess"]) + i32(C["auth_authorization"]) + i32(0) + user)
+                return
+            token = os.urandom(32)
+            self.dc.calls.append(("qr_token",))
+            self.result(mid, i32(C["auth_loginToken"]) + i32(int(time.time()) + 30) + tlbytes(token))
+            if not getattr(self, "qr_timer", None):
+                # two seconds later "the phone" scans it: updateLoginToken pushed
+                self.qr_timer = threading.Timer(2.0, self.qr_scan)
+                self.qr_timer.start()
         elif cid == C["messages_readHistory"]:
             kind, pid = read_input_peer(r)
             upto = r.int()
@@ -574,6 +599,12 @@ class Session:
             self.result(mid, dialogs(self.dc.accounts[phone]))
         else:
             self.error(mid, 400, "METHOD_NOT_IN_STANDIN")
+
+    def qr_scan(self):
+        with self.dc.lock:
+            self.qr_scanned = True
+            self.out.append((False, i32(C["updateShort"]) + i32(C["updateLoginToken"]) + i32(int(time.time()))))
+        log("-> pushed: the QR code was scanned")
 
     def answer(self, pid, text):
         with self.dc.lock:

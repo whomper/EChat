@@ -44,7 +44,9 @@ enum {
 	ECN_ASK_PHONE,			/* a phone number, international */
 	ECN_ASK_CODE,			/* a code sent elsewhere (hint: where, its length) */
 	ECN_ASK_PASSWORD,		/* a password (hint: the account's own hint) */
-	ECN_ASK_QR,			/* show text as a QR code (hint: the text), wait */
+	ECN_ASK_QR,			/* show the event's text as a QR code (hint: the seconds it lasts),
+					   wait; a new one may follow. sign_in(ECN_ASK_QR, "") asks for one
+					   in place of the phone number */
 	ECN_ASK_USER,			/* a user name and a password, together */
 	ECN_ASK_SERVER,			/* a server address (networks with many servers) */
 	ECN_ASK_NAME			/* a new account's name: "First Last" (Telegram's sign-up) */

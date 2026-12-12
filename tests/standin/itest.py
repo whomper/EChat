@@ -24,9 +24,18 @@ for kind, port in (("tcp", tcp), ("http", http)):
     if not ok:
         print(r.stdout + r.stderr)
     bad += not ok
+# signing in by a QR code instead (TCP): the token shown, "the phone" scans it, signed in
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_QR="1")
+env.pop("TG_API_ID", None)
+r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % tcp], env=env, capture_output=True, text=True, timeout=120)
+ok = r.returncode == 0
+print("itest qr: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(r.stdout + r.stderr)
+bad += not ok
 keys = [c for c in standin.DCS.calls if c[0] == "auth_key"]
 reads = [c for c in standin.DCS.calls if c[0] == "read" and c[1:] == ("u", 2001, 11)]
 print("itest: Ann's chat marked read up to 11: %s" % ("yes" if reads else "NO"))
 bad += not reads
-print("itest: %d auth keys made (one a transport), %s" % (len(keys), "PASS" if not bad and len(keys) == 2 else "FAIL"))
-sys.exit(1 if bad or len(keys) != 2 else 0)
+print("itest: %d auth keys made (one a run), %s" % (len(keys), "PASS" if not bad and len(keys) == 3 else "FAIL"))
+sys.exit(1 if bad or len(keys) != 3 else 0)

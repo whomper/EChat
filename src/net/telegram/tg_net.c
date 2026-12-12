@@ -57,7 +57,7 @@ typedef struct {
 	char *text;
 } SENT;
 #define SENTS 8
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_OTHER };
 
 struct ECN {
 	const ECN_HOST *h;
@@ -72,6 +72,8 @@ struct ECN {
 	uint64_t ack[ACKS];
 	int nack;
 	int got_salts, got_pong, said_online;
+	int qr_on;			/* signing in by a QR code: the token asked again when it ends */
+	unsigned long qr_next;
 	int inited;			/* initConnection went with a call this session */
 	int signed_in;			/* the key is an account's (kept with it) */
 	char phone[24], code_hash[80];
@@ -347,9 +349,15 @@ static void signed_in(ECN *n, const char *name)
 }
 
 /* auth.sentCode, or auth.authorization (signed in, or a new account's name wanted) */
+static void qr_token(ECN *n, TLR *r);
+
 static void sign_in_answer(ECN *n, int kind, uint32_t id, TLR *r)
 {
 	TLOBJ o;
+	if (kind == R_QR) {
+		qr_token(n, r);
+		return;
+	}
 	if (kind == R_SENDCODE && id == (uint32_t)TL_auth_sentCode) {
 		char hint[ECN_NAME];
 		TLR t;
@@ -394,6 +402,86 @@ static void sign_in_answer(ECN *n, int kind, uint32_t id, TLR *r)
 	event_text(n, ECN_EV_ERROR, "Telegram: an answer to signing in that EChat doesn't know.");
 }
 
+/* QR sign-in (DESIGN 5.4): auth.exportLoginToken's token shown as a QR code
+   ("tg://login?token=" and the token in base64url), asked again when it
+   ends or when Telegram says it was scanned (updateLoginToken) */
+static void qr_export(ECN *n)
+{
+	unsigned char b[96];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_auth_exportLoginToken);
+	tlw_int(&w, (uint32_t)atol(setting(n, "api_id")));
+	tlw_string(&w, setting(n, "api_hash"));
+	tlw_int(&w, 0x1cb5c415UL);		/* except_ids: none */
+	tlw_int(&w, 0);
+	n->qr_next = n->h->ms() + 30000UL;	/* at the latest; the token's own end sets it */
+	api_call(n, R_QR, b, tlw_len(&w));
+}
+
+static void qr_token(ECN *n, TLR *r)
+{
+	static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+	TLOBJ o;
+	if (tl_open(&o, r, TLT_auth_LoginToken)) {
+		event_text(n, ECN_EV_ERROR, "Telegram: an answer EChat can't read.");
+		return;
+	}
+	if (o.ctor == TLC_auth_loginToken) {
+		ECN_EVENT ev;
+		const uint8_t *t;
+		uint32_t tl, i, k = 0, expires;
+		int64_t left;
+		char *out;
+		tl_field(&o, TLF_auth_loginToken_expires);
+		expires = tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_auth_loginToken_token);
+		t = tlr_bytes(r, &tl);
+		tl_took(&o);
+		if (!t || r->err) {
+			event_text(n, ECN_EV_ERROR, "Telegram: an answer EChat can't read.");
+			return;
+		}
+		memset(&ev, 0, sizeof ev);
+		ev.type = ECN_EV_SIGNIN;
+		ev.ask = ECN_ASK_QR;
+		out = ev.text;
+		k = (uint32_t)snprintf(out, sizeof ev.text, "tg://login?token=");
+		for (i = 0; i < tl && k + 4 < sizeof ev.text; i += 3) {	/* base64url, no padding */
+			uint32_t v = (uint32_t)t[i] << 16 | (i + 1 < tl ? (uint32_t)t[i + 1] << 8 : 0) |
+				     (i + 2 < tl ? t[i + 2] : 0);
+			out[k++] = b64[v >> 18 & 63];
+			out[k++] = b64[v >> 12 & 63];
+			if (i + 1 < tl)
+				out[k++] = b64[v >> 6 & 63];
+			if (i + 2 < tl)
+				out[k++] = b64[v & 63];
+		}
+		out[k] = 0;
+		left = (int64_t)expires - (n->h->now() + n->m.time_offset);
+		if (left < 5)
+			left = 5;
+		if (left > 30)
+			left = 30;
+		n->qr_next = n->h->ms() + (unsigned long)left * 1000UL;
+		snprintf(ev.hint, sizeof ev.hint, "%ld", (long)left);
+		push(n, &ev);
+	} else if (o.ctor == TLC_auth_loginTokenSuccess) {
+		tl_field(&o, TLF_auth_loginTokenSuccess_authorization);
+		uint32_t aid;
+		n->qr_on = 0;
+		aid = tlr_int(r);
+		r->p -= 4;
+		sign_in_answer(n, R_SIGNIN, aid, r);
+	} else {
+		n->qr_on = 0;
+		event_text(n, ECN_EV_ERROR, "Telegram: this account belongs to another data centre, which EChat "
+					    "can't reach yet. Sign in with the phone number.");
+		ask(n, ECN_ASK_PHONE, "");
+	}
+}
+
 static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 {
 	char t[160];
@@ -428,7 +516,9 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 		 !strcmp(msg, "API_ID_INVALID") ? "this EChat's api_id isn't accepted" : msg);
 	event_text(n, ECN_EV_ERROR, t);
 	(void)code;
-	ask(n, kind == R_SENDCODE || !strcmp(msg, "PHONE_CODE_EXPIRED") ? ECN_ASK_PHONE :
+	if (kind == R_QR)
+		n->qr_on = 0;
+	ask(n, kind == R_SENDCODE || kind == R_QR || !strcmp(msg, "PHONE_CODE_EXPIRED") ? ECN_ASK_PHONE :
 	    kind == R_SIGNUP ? ECN_ASK_NAME : ECN_ASK_CODE, "");
 }
 
@@ -525,6 +615,9 @@ static void update_one(ECN *n, TLR *r)
 			emit_msg(n, &m);
 		}
 		tl_took(&o);
+	} else if (o.ctor == TLC_updateLoginToken) {
+		if (n->qr_on)		/* scanned: asked again, the answer is the authorization */
+			qr_export(n);
 	} else if (o.ctor == TLC_updateMessageID) {
 		tl_field(&o, TLF_updateMessageID_id);
 		tlr_int(r);
@@ -690,7 +783,7 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 						event_text(n, ECN_EV_ERROR, "Telegram: messages EChat can't read.");
 				} else if (kind == R_SEND) {
 					updates(n, &u, sent_find(n, q->random_id));
-				} else if (kind >= R_SENDCODE && kind <= R_SIGNUP) {
+				} else if (kind >= R_SENDCODE && kind <= R_QR) {
 					sign_in_answer(n, kind, id2, &u);
 				}
 			} else {
@@ -715,7 +808,7 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 					sign_in_error(n, kind, (int)code, msg);
 			} else if (kind == R_SALTS && inner == (uint32_t)TL_future_salts) {
 				n->got_salts = 1;
-			} else if (kind == R_SENDCODE || kind == R_SIGNIN || kind == R_SIGNUP) {
+			} else if (kind >= R_SENDCODE && kind <= R_QR) {
 				r->p -= 4;
 				sign_in_answer(n, kind, inner, r);
 			} else if (kind == R_DIALOGS) {
@@ -918,6 +1011,8 @@ static void session_slices(ECN *n)
 			ask(n, ECN_ASK_PHONE, "");
 		}
 	}
+	if (n->qr_on && !n->signed_in && (long)(n->h->ms() - n->qr_next) >= 0)
+		qr_export(n);		/* the token's end: a new one, a new code on the screen */
 	if (n->kind == LINK_HTTP && tg_link_idle(&n->l))
 		http_wait(n);
 }
@@ -989,7 +1084,12 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 		return ECN_E_STATE;
 	tlw_init(&w, b, sizeof b);
 	switch (what) {
+	case ECN_ASK_QR:			/* a QR code instead of the number and code */
+		n->qr_on = 1;
+		qr_export(n);
+		return ECN_OK;
 	case ECN_ASK_PHONE: {
+		n->qr_on = 0;
 		int i, k = 0;
 		for (i = 0; text[i] && k < (int)sizeof n->phone - 1; i++)	/* digits only: "+44 7700 900123" */
 			if (text[i] >= '0' && text[i] <= '9')

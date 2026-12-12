@@ -145,7 +145,8 @@ static const char *h_setting(const char *name)
 }
 
 static char phone[16];
-static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered;
+static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
+static int by_qr;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
 
@@ -217,7 +218,17 @@ static int run(const char *what, unsigned long limit_ms)
 				const char *give = 0;
 				switch (ev.ask) {
 				case ECN_ASK_PHONE:
+					if (by_qr && !qr_seen) {
+						printf("  sign-in asks for the phone number: a QR code asked for instead\n");
+						if (t->sign_in(n, ECN_ASK_QR, "") != ECN_OK)
+							printf("  sign_in refused\n");
+						break;
+					}
 					give = phone;
+					break;
+				case ECN_ASK_QR:
+					printf("  a QR code to show (%s s): %.24s...\n", ev.hint, ev.text);
+					qr_seen += !strncmp(ev.text, "tg://login?token=", 17) && strlen(ev.text) > 40;
 					break;
 				case ECN_ASK_CODE:	/* a wrong code first: refused, asked again */
 					give = wrong_given++ ? "22222" : "11111";
@@ -244,7 +255,9 @@ static int run(const char *what, unsigned long limit_ms)
 		}
 		/* the stand-in's account: Ann's chat opened, a reply sent, its answer waited for */
 		if (listed && ms_now() - listed > quiet) {
-			if (getenv("MTPLIVE_STANDIN") && phase == 0) {
+			if (by_qr) {
+				done = 1;
+			} else if (getenv("MTPLIVE_STANDIN") && phase == 0) {
 				printf("  Ann's chat opened, and marked read\n");
 				t->open(n, "u2001", "", 20);
 				t->mark_read(n, "u2001", "11");
@@ -270,6 +283,7 @@ int main(int argc, char **argv)
 	int bad = 0;
 	server = argc > 1 ? argv[1] : "149.154.167.40";
 	snprintf(phone, sizeof phone, "999662%04d", (int)(time(0) % 10000));
+	by_qr = getenv("MTPLIVE_QR") && getenv("MTPLIVE_QR")[0] == '1';
 	printf("mtplive: EChat's Telegram adapter against %s at %s\n",
 	       getenv("MTPLIVE_STANDIN") ? "the stand-in DC" : "the test DC", server);
 	bad |= run("1. a fresh start: the key made, then the session", 120000);
@@ -278,7 +292,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	bad |= run("2. again with the kept key", 60000);
-	if (h_setting("api_id")[0]) {
+	if (by_qr) {
+		printf("signing in by a QR code: %s, the code's text %s\n", signed_in == 2 ? "both starts" : "NOT",
+		       qr_seen ? "right" : "NOT seen");
+		bad |= signed_in != 2 || !qr_seen || rows < 3;
+	} else if (h_setting("api_id")[0]) {
 		printf("signing in: %s, a wrong code refused %s, a new account's name %s\n",
 		       signed_in == 2 ? "both starts" : signed_in ? "the first start only" : "NOT",
 		       wrong_given >= 2 ? "yes" : "NO", asked_name ? "asked" : "not asked (an old account)");
