@@ -43,7 +43,7 @@ OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI
 UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox iconify clip dd fontsel panebar \
            text notify aboutline offdraw click hebkey arrowed theme tooltip dlgbuild field eye settings filepick \
            dirlist fsel dirread gem_emu charset tz country qr qrdraw \
-           pic jpegdc tjpgd scrfmt scrpens pic_ovl
+           pic jpegdc tjpgd scrfmt scrpens pic_ovl dspjpeg
 PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version.o \
            $(addsuffix .o,$(NET) $(ATARI) $(UI)) coro_s.o)
 HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
@@ -110,8 +110,11 @@ $(O)/%.o: $(COMMON)/src/%.c $(HDRS) | $(O)
 $(O)/%.o: $(COMMON)/ui/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 # the photos (DESIGN 3.5): common's pic.c with TJpgDec alone (no PNG, no GIF)
-PICFLAGS := -DPIC_NO_PNG -DPIC_NO_GIF -I$(COMMON)/third_party/tjpgd -I$(COMMON)/third_party/nsgif/include
-$(O)/pic.o $(O)/jpegdc.o $(O)/tjpgd.o: CFLAGS += $(PICFLAGS)
+# and the Falcon's DSP for baseline JPEGs (PIC_TJPGD_DSP, common's dspjpeg.c
+# with dsp/jpeg.a56; EPDF's way); the dither stays PIC.OVL's or the CPU's
+PICFLAGS := -DPIC_NO_PNG -DPIC_NO_GIF -DPIC_TJPGD_DSP -I$(COMMON)/third_party/tjpgd \
+            -I$(COMMON)/third_party/nsgif/include
+$(O)/pic.o $(O)/jpegdc.o $(O)/tjpgd.o $(O)/dspjpeg.o: CFLAGS += $(PICFLAGS)
 $(O)/%.o: $(COMMON)/third_party/tjpgd/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/crt0.o: $(COMMON)/atari/crt0.S | $(O)
