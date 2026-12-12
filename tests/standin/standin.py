@@ -228,6 +228,7 @@ HISTORY = {
     ("c", 4001): [(14, 0, False, 900, "The new accelerator ships in spring", 0)],
 }
 NEXT_ID = [100]
+QR_HOME = [2]           # the QR account's DC (itest sets 3: the sign-in moves there)
 # photos, by message: Dana's picture of the stand (STANDIN_PROG=1: its 'm' progressive too, as
 # Telegram's often is). Its sizes as Telegram gives them: a stripped
 # thumbnail (no file), 's', 'm', and 'x' as a progressive JPEG with its scans' lengths
@@ -400,6 +401,7 @@ class DC:
         self.srp = {}               # auth_key_id -> the SRP check under way
         self.pts = {}               # phone -> the account's pts
         self.events = {}            # phone -> [(pts, kind, peer, message)] since the start
+        self.qr_moves = {}          # a moved QR sign-in's token -> the DC it is to be imported at
         self.exports = {}           # exportAuthorization's id -> (bytes, phone, the DC it is for)
         self.imported = set()       # keys signed in by importAuthorization (file connections)
 
@@ -746,6 +748,13 @@ class Session:
             if not api_id or len(api_hash) != 32:
                 self.error(mid, 400, "API_ID_INVALID")
                 return
+            if getattr(self, "qr_scanned", False) and QR_HOME[0] != self.dc.dc_of.get(self.kid, 2):
+                # the phone took it, but the account lives at another DC: the client moves there
+                t = os.urandom(32)
+                self.dc.qr_moves[t] = QR_HOME[0]
+                self.dc.calls.append(("qr_migrate", QR_HOME[0]))
+                self.result(mid, i32(0x068e9916) + i32(QR_HOME[0]) + tlbytes(t))
+                return
             if getattr(self, "qr_scanned", False):
                 # the phone took it: this key is the QR account's
                 phone = "99966qr"
@@ -764,6 +773,19 @@ class Session:
                 # two seconds later "the phone" scans it: updateLoginToken pushed
                 self.qr_timer = threading.Timer(2.0, self.qr_scan)
                 self.qr_timer.start()
+        elif cid == 0x95ac5ce4:         # auth.importLoginToken: a moved QR sign-in, finished here
+            t = r.bytes()
+            if self.dc.qr_moves.pop(t, None) != self.dc.dc_of.get(self.kid, 2):
+                self.error(mid, 400, "AUTH_TOKEN_INVALID")
+                return
+            phone = "99966qr"
+            self.dc.accounts.setdefault(phone, dict(id=1999, first="Grace", last="Hopper"))
+            a = self.dc.accounts[phone]
+            self.dc.signed[self.kid] = phone
+            self.dc.calls.append(("signed_in", phone))
+            user = (i32(C["user"]) + i32(1 << 0 | 1 << 1 | 1 << 2 | 1 << 10) + i32(0) + i64(a["id"]) +
+                    i64(0x5eed) + tlbytes(a["first"].encode()) + tlbytes(a["last"].encode()))
+            self.result(mid, i32(C["auth_loginTokenSuccess"]) + i32(C["auth_authorization"]) + i32(0) + user)
         elif cid in (C["updates_getState"], C["updates_getDifference"]):
             phone = self.dc.signed.get(self.kid)
             if not phone:

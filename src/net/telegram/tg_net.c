@@ -108,6 +108,8 @@ struct ECN {
 	int kind;			/* the transport, both connections' */
 	int said_online;
 	int resend_code;
+	unsigned char qr_mig[256];	/* a QR token to import at the account's DC, once there */
+	size_t qr_miglen;
 	/* the account's update state (updates.State), kept, so that after a gap
 	   updates.getDifference gives what came meanwhile */
 	int32_t pts, qts, date, seq;
@@ -706,6 +708,8 @@ static void qr_export(ECN *n)
 	api_call(n, R_QR, b, tlw_len(&w));
 }
 
+static void migrate(ECN *n, int dc);
+
 static void qr_token(ECN *n, TLR *r)
 {
 	static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -762,12 +766,46 @@ static void qr_token(ECN *n, TLR *r)
 		aid = tlr_int(r);
 		r->p -= 4;
 		sign_in_answer(n, R_SIGNIN, aid, r);
+	} else if (o.ctor == TLC_auth_loginTokenMigrateTo) {
+		/* the account is at another DC: moved there, the token imported (auth.importLoginToken) */
+		const uint8_t *t;
+		uint32_t tl;
+		int dc;
+		tl_field(&o, TLF_auth_loginTokenMigrateTo_dc_id);
+		dc = (int)tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_auth_loginTokenMigrateTo_token);
+		t = tlr_bytes(r, &tl);
+		tl_took(&o);
+		n->qr_on = 0;
+		if (!t || r->err || tl > sizeof n->qr_mig || dc < 1 || dc > 5 || dc == n->home.m.dc) {
+			event_text(n, ECN_EV_ERROR, "Telegram: an answer EChat can't read.");
+			ask(n, ECN_ASK_PHONE, "");
+			return;
+		}
+		memcpy(n->qr_mig, t, tl);
+		n->qr_miglen = tl;
+		migrate(n, dc);
+		n->resend_code = 0;
 	} else {
 		n->qr_on = 0;
-		event_text(n, ECN_EV_ERROR, "Telegram: this account belongs to another data centre, which EChat "
-					    "can't reach yet. Sign in with the phone number.");
+		event_text(n, ECN_EV_ERROR, "Telegram: an answer to signing in that EChat doesn't know.");
 		ask(n, ECN_ASK_PHONE, "");
 	}
+}
+
+/* at the account's DC after a QR code's move: the token imported there */
+static void qr_import(ECN *n)
+{
+	unsigned char b[300];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_auth_importLoginToken);
+	tlw_bytes(&w, n->qr_mig, n->qr_miglen);
+	memset(n->qr_mig, 0, sizeof n->qr_mig);
+	n->qr_miglen = 0;
+	if (!w.err)
+		api_call(n, R_QR, b, tlw_len(&w));
 }
 
 /* the number belongs to another DC: that DC's key (kept, or made now), a
@@ -1900,6 +1938,8 @@ static void session_slices(ECN *n)
 			status(n, "Signed in");
 			ask(n, ECN_ASK_NONE, "");
 			catch_up(n);
+		} else if (n->qr_miglen) {
+			qr_import(n);
 		} else if (n->resend_code && n->phone[0]) {
 			n->resend_code = 0;	/* moved: the code asked for here, the number as given */
 			send_code(n);

@@ -87,6 +87,9 @@ $(B)/mtplive: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $
 	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
 
 # the same against tests/standin's stand-in DC, which a -DTG_STANDIN build knows the key of
+$(B)/tgsurvey: host/telegram/tgsurvey.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(TG)/mtp.h $(TG)/tg_link.h src/net/net.h $(B)/libbear.a | $(B)
+	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/tgsurvey.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
+
 $(B)/itest_live: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(TG)/mtp.h $(TG)/tg_link.h src/net/net.h tests/standin/standin_key.h $(B)/libbear.a | $(B)
 	$(CC) $(SAN) -DTG_STANDIN $(HOSTINC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
 
