@@ -7,7 +7,8 @@
  * ClaudeST's: a header line holds its words (the sender and the time),
  * where ClaudeST's header was a role letter alone; and a paragraph may
  * start with MK_ROLE and its role (a message's, with no header line over
- * it) and MK_CENTRE (centred: a day's heading, a service line). */
+ * it) and MK_CENTRE (centred: a day's heading, a service line); MK_PHOTO
+ * makes a row of a photo's box (its number, 0x20 on, the line's text). */
 
 static void add_line(long off, short len, u8 kind, u8 role)
 {
@@ -101,6 +102,9 @@ static void wrap_from(long p, u8 role)
 				s++;
 			} else if (tb[s] == MK_CODE) {
 				kind |= L_CODE;
+				s++;
+			} else if (tb[s] == MK_PHOTO) {	/* a row of a photo's box: its number follows */
+				kind |= L_PHOTO;
 				s++;
 			}
 			/* the paragraph's direction comes from its first strong letter */

@@ -58,6 +58,10 @@
 #include "country.h"
 #include "qr.h"
 #include "qrdraw.h"
+#include "pic.h"
+#include "scrfmt.h"
+#include "scrpens.h"
+#include "pic_ovl.h"
 /* fontsel.h brings ui/ui.h's names for the shared blocks' drawing calls;
    echat.c's own fill(), frame() and so on take other arguments */
 #undef fill
@@ -184,6 +188,7 @@ static short status_y;
 #define MK_INL    0x14		/* starts or ends inline code, in red */
 #define MK_CENTRE 0x15		/* a centred paragraph: a day's heading, a service line */
 #define MK_ROLE   0x16		/* a message's paragraph: its role ('A' theirs, 'U' yours) follows */
+#define MK_PHOTO  0x17		/* a row of a photo's box: the row's number + 0x20 follows */
 #define TIMEW     9		/* a message's time at its last line's end: "10:42 \x08\x08" */
 
 static char *tb;
@@ -201,6 +206,7 @@ typedef struct {
 #define L_BOLD   2
 #define L_GREY   3
 #define L_CODE   4
+#define L_PHOTO  5		/* a row of a photo's box (MK_PHOTO) */
 #define L_TYPE   0x0f
 #define L_INL    0x20		/* the line starts inside inline code */
 #define L_RTL    0x40		/* line of a right-to-left (Hebrew) paragraph */
@@ -261,6 +267,7 @@ typedef struct {
 	char from[ECN_NAME];		/* the sender, Atari characters; "" yours */
 	int64_t time;
 	unsigned flags;			/* ECN_MSG_... */
+	short pw, ph;			/* ECN_KIND_PHOTO: the photo's size as sent ('m') */
 	short kind;			/* ECN_KIND_... */
 	char *text;			/* Atari characters (malloc), 0 none */
 	long beg, end;			/* its paragraphs in tb, as last made */
@@ -1401,6 +1408,8 @@ static int id_cmp(const char *a, const char *b);
 
 /* a message's last line: its time at the right in grey (5.1), and yours
    ticked: \x08 (the Atari's check mark) sent, two read */
+static void draw_photo_row(short li, short y);
+
 static void draw_time(short li, short y)
 {
 	short m = msg_at(lines[li].off), n;
@@ -1462,6 +1471,11 @@ static void draw_row(short r, short li, short y, short col)
 		if (n > cols)
 			n = cols;
 		text_bidi(x, y, name, n, ncolors >= 16 ? 1 : 1 | 8, sender_pen(name, n), 0);
+		return;
+	}
+	if ((l->kind & L_TYPE) == L_PHOTO) {
+		draw_photo_row(li, y);
+		draw_time(li, y);
 		return;
 	}
 	if (l->kind & L_CENTRE) {
@@ -2227,9 +2241,508 @@ static short find_msg(const char *id)
 	return -1;
 }
 
+/* ---- photos in the chat (DESIGN 3.5, 5.1): each in a box of its own
+   rows, a one-pixel frame, at most 240 pixels wide (half as high where
+   the pixels are twice as tall: ST medium's 240 x 90); a grey ground until
+   its bytes come. Asked for (get_photo, the 'm' size) when its box is
+   drawn, not for every photo of the history; decoded once at the size
+   shown (common's pic.c: TJpgDec at 1/2, 1/4 or 1/8 where it can) and
+   made into the screen's own form as the media library's window makes its
+   pictures (libgem.c's lp_make: dithered to the pens and blitted a pen at
+   a time, or the true colour screen's format); a cache of 8 (DESIGN's
+   memory table), let go when the chat is left ---- */
+
+#define PH_N 8
+enum { PH_FREE, PH_WANT, PH_ASKED, PH_GOT, PH_READY, PH_FAILED };
+typedef struct {
+	char id[ECN_ID];		/* the message's, in the open chat */
+	short st;			/* PH_... */
+	short w, h, wpl;		/* its size shown, words a row of its form */
+	void *form;			/* the screen's own form (PH_READY) */
+	unsigned char *jpg;		/* its bytes, PH_GOT: decoded at the event loop's turn */
+	long jlen;
+	long used;
+	short told;			/* its rig line printed */
+} PHOTO;
+static PHOTO photos[PH_N];
+static long ph_turn;
+static short ph_due;			/* photos wanted: asked for at the turn's end */
+static PIC_PAL ph_pal;
+static short ph_pal_made;
+static SCRFMT ph_sf;
+static short ph_sf_made, ph_sf_ok;
+
+static const SCRFMT *ph_fmt(void)
+{
+	if (!ph_sf_made) {
+		static short info[272];
+		int has = planes > 8 && vq_scrninfo(vh, info);
+		ph_sf_made = 1;
+		ph_sf_ok = scrfmt_set(&ph_sf, planes, has ? info : 0);
+	}
+	return ph_sf_ok ? &ph_sf : 0;
+}
+
+/* the screen's colours by register (common's scrpens.c, EPDF's way): the
+   dither's pens are then the registers, written straight into the planes.
+   Made once and kept (its table of nearest pens with it: NEAR.DAT through
+   PIC.OVL between starts) */
+static void ph_pal_make(void)
+{
+	static unsigned char rgb[256][3];
+	int n = scr_pens(vh, planes, rgb);
+	pic_pal_init(&ph_pal, n > 1 ? n : 2, (const unsigned char (*)[3])rgb);
+	ph_pal_made = 1;
+}
+
+/* a photo's box (frame inside) for message m: w x h pixels */
+static void photo_size(const MSG *m, short *w, short *h)
+{
+	long pw = m->pw > 0 ? m->pw : 320, ph = m->ph > 0 ? m->ph : 240;
+	short maxw = 240, room = (cols - TIMEW - 1) * cw - 4;
+	if (maxw > room)
+		maxw = room;
+	if (maxw < 16)
+		maxw = 16;
+	if (pw > maxw) {
+		ph = ph * maxw / pw;
+		pw = maxw;
+	}
+	if (sys_ch < 16)		/* pixels twice as tall: ST medium */
+		ph /= 2;
+	*w = (short)pw;
+	*h = (short)(ph < 8 ? 8 : ph);
+}
+
+/* the rows of the chat a photo's box takes, its frame included */
+static short photo_rows(const MSG *m)
+{
+	short w, h;
+	photo_size(m, &w, &h);
+	return (short)((h + 2 + ch - 1) / ch);
+}
+
+static void ph_drop(PHOTO *p)
+{
+	free(p->form);
+	free(p->jpg);
+	memset(p, 0, sizeof(*p));
+}
+
+static short ph_busy;			/* a photo is being decoded (ph_work) */
+static short ph_stop;			/* ...and is to stop: the chat left, Esc, the quit */
+
+static void ph_free_all(void)
+{
+	short i;
+	if (ph_busy)
+		ph_stop = 1;
+	for (i = 0; i < PH_N; i++)
+		ph_drop(&photos[i]);
+	ph_due = 0;
+}
+
+/* message id's photo at w x h: found (wanted again at another size), or,
+   with want, a place made for it (the one drawn longest ago goes) */
+static PHOTO *ph_find(const char *id, short w, short h, short want)
+{
+	short i, old = 0;
+	PHOTO *p;
+	for (i = 0; i < PH_N; i++)
+		if (photos[i].st != PH_FREE && !strcmp(photos[i].id, id)) {
+			p = &photos[i];
+			if (want && (p->w != w || p->h != h)) {	/* another size: made again */
+				free(p->form);
+				p->form = 0;
+				free(p->jpg);
+				p->jpg = 0;
+				p->w = w;
+				p->h = h;
+				p->st = PH_WANT;
+				ph_due = 1;
+			}
+			p->used = ++ph_turn;
+			return p;
+		}
+	if (!want)
+		return 0;
+	for (i = 0; i < PH_N; i++) {
+		if (photos[i].st == PH_FREE) {
+			old = i;
+			break;
+		}
+		if (photos[i].used < photos[old].used)
+			old = i;
+	}
+	p = &photos[old];
+	ph_drop(p);
+	strlcpy_(p->id, id, sizeof(p->id));
+	p->w = w;
+	p->h = h;
+	p->st = PH_WANT;
+	p->used = ++ph_turn;
+	ph_due = 1;
+	return p;
+}
+
+/* the decoded picture into the photo's form, the screen's own: in true
+   colour each pixel in its format (scrfmt.c, as libgem.c's lp_make); with
+   a palette dithered to the screen's registers (scrpens.c) and written
+   into the planes, 16 pixels a word, then into the screen's form by the
+   VDI (vr_trnfm, once): no pass a pen */
+static short ph_make(const char *id, short w, short h, const PIC *p, const unsigned char *pens)
+{
+	short wpl = (short)((w + 15) / 16), x, y, b, ok = 1;
+	long bits = planes <= 8 ? planes : ph_fmt() ? ph_fmt()->bytes * 8 : 16;
+	long n = (long)wpl * 2 * h * bits, plane = (long)wpl * h;	/* words a plane */
+	unsigned short *std = 0;
+	PHOTO *e;
+	if (planes > 8 && !ph_fmt())
+		return 0;
+	if (planes <= 8) {
+		/* the planes, 16 pixels a word, a turn every 16 rows (pic_poll's:
+		   the entry may go meanwhile, so its form is had after) */
+		if (!pens || !(std = malloc((size_t)n)))
+			return 0;
+		for (y = 0; y < h && ok; y++) {
+			const unsigned char *r = pens + (long)y * w;
+			unsigned short *row = std + (long)y * wpl;
+			if ((y & 15) == 15 && pic_poll && !pic_poll())
+				ok = 0;
+			for (x = 0; ok && x < w; x += 16) {
+				unsigned short word[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, bit = 0x8000;
+				short k, end = w - x < 16 ? w - x : 16;
+				for (k = 0; k < end; k++, bit >>= 1) {
+					unsigned char v = r[x + k];
+					for (b = 0; v; b++, v >>= 1)
+						if (v & 1)
+							word[b] |= bit;
+				}
+				for (b = 0; b < planes; b++)
+					row[(long)b * plane + (x >> 4)] = word[b];
+			}
+		}
+	}
+	e = ok ? ph_find(id, 0, 0, 0) : 0;	/* still wanted? */
+	if (!e || e->w != w || e->h != h || !(e->form = calloc(1, (size_t)n))) {
+		free(std);
+		return 0;
+	}
+	e->wpl = wpl;
+	if (planes > 8) {
+		const SCRFMT *f = ph_fmt();
+		for (y = 0; y < h; y++)
+			scrfmt_row(f, p->px + (long)y * w, w, (unsigned char *)e->form + (long)y * wpl * 16 * f->bytes);
+		return 1;
+	}
+	{
+		MFDB src, dst;
+		memset(&src, 0, sizeof(src));
+		memset(&dst, 0, sizeof(dst));
+		src.fd_addr = std;
+		dst.fd_addr = e->form;
+		src.fd_w = dst.fd_w = (short)(wpl * 16);
+		src.fd_h = dst.fd_h = h;
+		src.fd_wdwidth = dst.fd_wdwidth = wpl;
+		src.fd_nplanes = dst.fd_nplanes = planes;
+		src.fd_stand = 1;
+		vr_trnfm(vh, &src, &dst);	/* into the screen's own form, once */
+	}
+	free(std);
+	return 1;
+}
+
+/* a photo's bytes came (ECN_EV_PHOTO): kept (valid only until the next
+   poll) until the event loop's turn decodes them (ph_work) */
+static void ph_take(const ECN_EVENT *ev)
+{
+	PHOTO *e = ph_find(ev->msg.id, 0, 0, 0);
+	if (!e || ev->code)		/* not wanted, or the big one (the viewer's: later) */
+		return;
+	free(e->jpg);
+	e->jpg = 0;
+	if (!ev->data || ev->len <= 0 || !(e->jpg = malloc((size_t)ev->len))) {
+		e->st = PH_FAILED;
+		NF_LINE("ECHAT photo %s %s failed %s\n", cur_id, e->id, ev->data ? "no memory" : ev->text);
+		return;
+	}
+	memcpy(e->jpg, ev->data, (size_t)ev->len);
+	e->jlen = ev->len;
+	e->st = PH_GOT;
+}
+
+/* the photo's rows in view, and only they, drawn again */
+static void ph_rows_dirty(const char *id)
+{
+	short r, first = -1;
+	for (r = 0; r < rows && top_line + r < nlines; r++) {
+		LINE *l = &lines[top_line + r];
+		short k = msg_at(l->off);
+		if ((l->kind & L_TYPE) == L_PHOTO && k >= 0 && !strcmp(msgs[k].id, id)) {
+			if (r < SHOWN_MAX)
+				shown[r].off = -1;
+			if (first < 0)
+				first = r;
+		}
+	}
+	if (first >= 0) {
+		if (first < text_dirty_row)
+			text_dirty_row = first;
+		dirty |= D_TEXT;
+	}
+}
+
+/* ---- the decode in slices: pic.c calls pic_poll after every block of
+   its JPEG and every 16 rows of its scaler and dither; ph_poll gives the
+   window a turn of its own there (ui_turn: keys, clicks, menus, redraws,
+   the services) once PH_SLICE ms have gone, and stops the work when the
+   chat is left, Esc or the quit. The longest stretch without an event
+   call while a photo is in work is kept for the rigs' line (the
+   guidelines' Speed: AESGAP) ---- */
+#define PH_SLICE 30
+static void ui_turn(unsigned long timer);
+static unsigned long ph_last, ph_gap;
+
+static void ph_gap_now(void)
+{
+	unsigned long now = pf_ms();
+	if (now - ph_last > ph_gap)
+		ph_gap = now - ph_last;
+}
+
+static int ph_poll(void)
+{
+	if (pf_ms() - ph_last >= PH_SLICE && !ph_stop && !quit) {
+		ph_gap_now();
+		ui_turn(0);
+		ph_last = pf_ms();
+		aes_profile_tag("photo");
+	}
+	return !ph_stop && !quit;
+}
+
+/* PIC.OVL (common's atari/pic_ovl.c): loaded, its table of nearest pens
+   read from NEAR.DAT beside ECHAT.PRG and the DSP checked, a step a turn,
+   once the first photo is to be dithered; 1 the DSP dithers, 0 the CPU
+   (no PIC.OVL, an ST, no DSP), -1 not settled yet */
+static short ph_ovl = -1;
+static char ph_near[160];
+static long ph_key;
+
+static void ph_pal_ready(void)
+{
+	short i;
+	if (ph_pal_made)
+		return;
+	ph_pal_make();
+	for (ph_key = 0, i = 0; i < ph_pal.n; i++)	/* the palette's sum: its table's key */
+		ph_key = ph_key * 31 + ((long)ph_pal.rgb[i][0] << 16 | ph_pal.rgb[i][1] << 8 | ph_pal.rgb[i][2]);
+	inf_path(ph_near, sizeof(ph_near), "NEAR.DAT");
+}
+
+/* the DSP's dither (PIC.OVL's dither_cells, the picture as cells shown at
+   its own size) a band of PH_BAND rows a call, the window's turn between
+   them: the whole photo was one stretch of 1.5 s in 256 colours on
+   Hatari's Falcon. Each band's dither starts afresh (its first row carries
+   no error from the band above): 0 when PIC.OVL didn't, or the work
+   stopped (the CPU's then, or nothing) */
+#define PH_BAND 8
+static short ph_dsp_bands(const PIC *p, unsigned char *pens)
+{
+	short y, n;
+	for (y = 0; y < p->h; y += n) {
+		/* (a short last band with the one before: the DSP takes no
+		   picture under 1024 pixels) */
+		n = p->h - y < 2 * PH_BAND ? p->h - y : PH_BAND;
+		if (!pic_ovl_cells(p->px + (long)y * p->w, p->w, n, p->w, n, p->w / 2, 0, &ph_pal,
+				   pens + (long)y * p->w, 0)) {
+			NF_LINE("ECHAT photo the DSP's dither refused rows %d to %d\n", y, y + n - 1);
+			return 0;
+		}
+		if (!ph_poll())
+			return 0;
+	}
+	return 1;
+}
+
+/* one photo decoded, dithered and made into the screen's form, in turns
+   (pic_poll), from the event loop: the one drawn last of those whose bytes
+   came. A step of PIC.OVL's first */
+static void ph_work(void)
+{
+	PHOTO *e = 0;
+	PIC *p = 0;
+	unsigned char *jpg, *pens = 0;
+	long jlen;
+	char id[ECN_ID];
+	short i, w, h, ok = 0, dsp = 0;
+	int why = 0;
+	unsigned long t0, t1, t2;
+	for (i = 0; i < PH_N; i++)
+		if (photos[i].st == PH_GOT && (!e || photos[i].used > e->used))
+			e = &photos[i];
+	if (!e)
+		return;
+	if (planes <= 8) {
+		ph_pal_ready();
+		if (ph_ovl < 0) {
+			aes_profile_tag("photo PIC.OVL");
+			ph_ovl = (short)pic_ovl_step(&ph_pal, ph_near, ph_key);
+			if (ph_ovl < 0)
+				return;		/* (a step a turn: the next turn goes on) */
+			NF_LINE("ECHAT photo dither by %s\n", ph_ovl ? "PIC.OVL (the DSP)" : "the CPU");
+		}
+	}
+	/* the bytes are the work's now: the entry may go meanwhile */
+	jpg = e->jpg;
+	jlen = e->jlen;
+	e->jpg = 0;
+	strcpy(id, e->id);
+	w = e->w;
+	h = e->h;
+	ph_busy = 1;
+	ph_stop = 0;
+	ph_gap = 0;
+	t0 = ph_last = pf_ms();
+	aes_profile_tag("photo");
+	pic_poll = ph_poll;
+	pic_scale_poll_rows = 1;
+	p = pic_decode(jpg, jlen, w, h, 4000000L, &why);
+	free(jpg);
+	t1 = pf_ms();
+	if (p && planes <= 8 && !ph_stop && (pens = malloc((size_t)w * h)) != 0) {
+		/* the pens: the DSP's (PIC.OVL, the picture as cells shown at its
+		   own size), else the CPU's dither in turns */
+		dsp = ph_ovl == 1 && ph_dsp_bands(p, pens);
+		if (!dsp && !pic_dither(p, &ph_pal, pens)) {
+			free(pens);
+			pens = 0;
+		}
+	}
+	t2 = pf_ms();
+	if (!ph_stop && p && (planes > 8 || pens))
+		ok = ph_make(id, w, h, p, pens);
+	pic_poll = 0;
+	e = ph_find(id, 0, 0, 0);	/* (a turn may have let it go) */
+	ph_gap_now();
+	if (e) {
+		e->st = ok ? PH_READY : PH_FAILED;
+		if (!ok) {
+			free(e->form);
+			e->form = 0;
+		}
+	}
+	NF_LINE("ECHAT photo time %s %ld bytes: decoded in %lu ms, %s in %lu ms, made in %lu ms; the longest "
+		"stretch without an event call %lu ms%s\n", id, jlen, t1 - t0, dsp ? "the DSP's dither" : "the dither",
+		t2 - t1, pf_ms() - t2, ph_gap, ph_stop ? " (stopped)" : "");
+	if (!ok)
+		NF_LINE("ECHAT photo %s %s failed %s\n", cur_id, id, ph_stop ? "stopped" : !p ? pic_why_text(why) :
+			"no memory");
+	if (p)
+		pic_free(p);
+	free(pens);
+	ph_busy = ph_stop = 0;
+	if (ok)
+		ph_rows_dirty(id);
+}
+
+/* the photos wanted since the last turn asked for (at most PH_N: the
+   service keeps the newest wishes) */
+static void ph_ask(void)
+{
+	short i;
+	ph_due = 0;
+	if (cur_svc < 0 || !svc[cur_svc].acct || !cur_id[0])
+		return;
+	for (i = 0; i < PH_N; i++)
+		if (photos[i].st == PH_WANT)
+			photos[i].st = svc[cur_svc].net->get_photo(svc[cur_svc].acct, cur_id, photos[i].id, 0) == ECN_OK ?
+				       PH_ASKED : PH_FAILED;
+}
+
+/* a row of a photo's box (line li at y): its frame's part, and the
+   picture's rows there, or the grey ground until it comes. The VDI's
+   copy isn't clipped: cut to the clip here */
+static void draw_photo_row(short li, short y)
+{
+	LINE *l = &lines[li];
+	short k = (short)((u8)tb[l->off] - 0x20), m = msg_at(l->off), w, h, x, top, y1, y2, iy1, iy2;
+	PHOTO *p;
+	if (m < 0)
+		return;
+	photo_size(&msgs[m], &w, &h);
+	x = msgs[m].flags & ECN_MSG_OUT ? tx + (cols - TIMEW - 1) * cw - (w + 2) : tx;
+	top = y - k * ch;		/* the box's top */
+	y1 = y;
+	y2 = y + ch - 1;
+	if (y2 > top + h + 1)
+		y2 = top + h + 1;
+	if (y1 > y2)
+		return;
+	line(x, y1, x, y2, 1);
+	line(x + w + 1, y1, x + w + 1, y2, 1);
+	if (top >= y1)
+		line(x, top, x + w + 1, top, 1);
+	if (top + h + 1 <= y2)
+		line(x, top + h + 1, x + w + 1, top + h + 1, 1);
+	iy1 = y1 > top + 1 ? y1 : top + 1;
+	iy2 = y2 < top + h ? y2 : top + h;
+	if (iy1 > iy2)
+		return;
+	p = ph_find(msgs[m].id, w, h, 1);
+	if (p->st == PH_READY && p->form) {
+		MFDB src, dst;
+		short pxy[8], cx1 = x + 1, cx2 = x + w, cy1 = iy1, cy2 = iy2;
+		if (cx1 < clip[0])
+			cx1 = clip[0];
+		if (cx2 > clip[2])
+			cx2 = clip[2];
+		if (cy1 < clip[1])
+			cy1 = clip[1];
+		if (cy2 > clip[3])
+			cy2 = clip[3];
+		if (cx1 > cx2 || cy1 > cy2)
+			return;
+		memset(&src, 0, sizeof(src));
+		memset(&dst, 0, sizeof(dst));
+		src.fd_addr = p->form;
+		src.fd_w = (short)(p->wpl * 16);
+		src.fd_h = h;
+		src.fd_wdwidth = p->wpl;
+		src.fd_nplanes = planes;
+		pxy[0] = cx1 - (x + 1);
+		pxy[1] = cy1 - (top + 1);
+		pxy[2] = cx2 - (x + 1);
+		pxy[3] = cy2 - (top + 1);
+		pxy[4] = cx1;
+		pxy[5] = cy1;
+		pxy[6] = cx2;
+		pxy[7] = cy2;
+		vro_cpyfm(vh, 3, pxy, &src, &dst);	/* S_ONLY */
+		if (!p->told) {
+			p->told = 1;
+			NF_LINE("ECHAT photo %s %s %dx%d\n", cur_id, p->id, w, h);
+		}
+	} else if (ncolors >= 16)
+		fill(x + 1, iy1, x + w, iy2, tos_pen[8]);	/* light grey */
+	else {
+		short pxy[4];
+		pxy[0] = x + 1;
+		pxy[1] = iy1;
+		pxy[2] = x + w;
+		pxy[3] = iy2;
+		vsf_interior(vh, 2);	/* a grey of dots */
+		vsf_style(vh, 4);
+		vsf_color(vh, 1);
+		vr_recfl(vh, pxy);
+		vsf_interior(vh, 1);
+	}
+}
+
 static void free_msgs(void)
 {
 	short i;
+	ph_free_all();
 	for (i = 0; i < nmsg; i++)
 		free(msgs[i].text);
 	nmsg = 0;
@@ -2280,6 +2793,8 @@ static void store_msg(const ECN_MSG *m)
 	g->time = m->time;
 	g->flags = m->flags;
 	g->kind = m->kind;
+	g->pw = (short)m->photo_w;
+	g->ph = (short)m->photo_h;
 	g->text = copy;
 	g->beg = g->end = -1;
 	pane_due = new_in = 1;
@@ -2401,8 +2916,17 @@ static void render_pane(void)
 				n = cols - TIMEW - 4;
 			para(mk, 3, q, n);
 		}
-		if (m->kind == ECN_KIND_PHOTO)		/* its place, for now */
-			para(mk, 3, "[Photo]", 7);
+		if (m->kind == ECN_KIND_PHOTO) {	/* its box: rows of its own */
+			short n = photo_rows(m), j;
+			char pm[4];
+			pm[0] = MK_ROLE;
+			pm[1] = role;
+			pm[2] = MK_PHOTO;
+			for (j = 0; j < n; j++) {
+				pm[3] = (char)(0x20 + j);
+				para(pm, 4, "", 0);
+			}
+		}
 		if (m->text && m->kind == ECN_KIND_OTHER) {	/* "Sticker", "Voice message 0:12" */
 			para(mk, 3, m->text, strlen(m->text));
 		} else if (m->text) {
@@ -2514,6 +3038,10 @@ static void net_event(short i, const ECN_EVENT *ev)
 			dirty |= D_TEXT;
 		}
 		break;
+	case ECN_EV_PHOTO:		/* a photo's bytes: the open chat's, decoded at once */
+		if (open)
+			ph_take(ev);
+		break;
 	case ECN_EV_WAIT:		/* a pause asked for: its words, for its seconds */
 		to_atari(ev->text, wait_text, sizeof(wait_text), 0);
 		wait_until = tos_ms() + (unsigned long)(ev->seconds > 0 ? ev->seconds : 1) * 1000UL;
@@ -2560,7 +3088,8 @@ static short signin_band(DLGB *b, short w, const char *title)
 /* the dialog shown, run and put away: the object it ended on. c: the
    phone number's country button (country.c), its list opened over the
    dialog when it is pressed, the pick's code put in num (size bytes) */
-static short signin_qrb;	/* the phone dialog's "Use a QR code instead", for the rigs' line */
+static short signin_qrb;
+static char ask_say[48];	/* "ECHAT ask code telegram": printed when the dialog shows */	/* the phone dialog's "Use a QR code instead", for the rigs' line */
 
 static short signin_run(DLGB *b, const char *name, short field, short cancel, COUNTRY *c, char *num, short size)
 {
@@ -2570,6 +3099,10 @@ static short signin_run(DLGB *b, const char *name, short field, short cancel, CO
 	dlg_band(b->band);
 	flush_dirty();
 	dlg_open(b->tree, &x, &y, &w, &h);
+	if (ask_say[0]) {
+		NF_LINE("%s", ask_say);
+		ask_say[0] = 0;
+	}
 	if (c) {
 		objc_offset(b->tree, c->obj, &x, &y);
 		NF_LINE("ECHAT country button %d %d %d %d %s\n", x, y, b->tree[c->obj].ob_width,
@@ -2775,7 +3308,9 @@ static void ask_sign_in(void)
 		qr_dialog(i, title);
 		return;
 	}
-	NF_LINE("ECHAT ask %s %s\n", ask < 8 ? ask_word[ask] : "?", n->name);
+	/* the rigs' line once the dialog shows (signin_run): what they type
+	   then goes into it, not into the window under it */
+	snprintf(ask_say, sizeof(ask_say), "ECHAT ask %s %s\n", ask < 8 ? ask_word[ask] : "?", n->name);
 again_phone:
 	if (!db_alloc(&b, 24, 14, 0, 3, 0))
 		return;
@@ -2843,6 +3378,7 @@ again_phone:
 		break;
 	default:			/* a QR code, a user name, a server: not yet */
 		db_free(&b);
+		ask_say[0] = 0;
 		NF_LINE("ECHAT asked\n");
 		set_status("Can't sign in here yet");
 		return;
@@ -2932,6 +3468,8 @@ static void net_turn(void)
 	}
 	if (pane_due)
 		render_pane();
+	if (ph_due)
+		ph_ask();
 	/* the open chat read, up to its newest message, a turn after the
 	   last of them came */
 	if (!got && !new_in && cur_id[0] && nmsg && cur_svc >= 0 && svc[cur_svc].acct &&
@@ -5018,6 +5556,8 @@ static void set_sidebar(short hide);
    (5.1); it lets go of the chat picked in the list */
 static void esc_key(void)
 {
+	if (ph_busy)
+		ph_stop = 1;	/* the photo being decoded: stopped, left grey */
 	if (!inlen && reply_id[0])
 		set_reply(-1);
 	if (lcur >= 0) {
@@ -5140,7 +5680,10 @@ static void on_resize(void)
 	wind_get(win, WF_WORKXYWH, &wx, &wy, &ww, &wh);
 	at_end = at_bottom();
 	layout();
-	rewrap_all();
+	if (nmsg)
+		render_pane();	/* a photo's rows follow the font's height */
+	else
+		rewrap_all();
 	if (at_end)
 		top_line = nlines - rows;
 	clamp_top();
@@ -5487,13 +6030,99 @@ const char cpu_alert[] = "[3][EChat cannot run on|this machine.][ Quit ]";	/* ne
 const char cpu_cf_alert[] = "[3][ECHAT.PRG is for the ST,|TT and Falcon. On the FireBee,|install EChat's FireBee|package.][ Quit ]";
 #endif
 
-int app_main(void)
+static char about_ready;
+static long last_user;
+
+/* a turn of the event loop: an event (a key, a click, a message, or the
+   timer after `timer` ms), what it asks, the services' slice, the drawing.
+   The main loop's, and pic_poll's while a photo is decoded (ph_poll, a
+   timer of 0) */
+static void ui_turn(unsigned long timer)
 {
-	static char about_ready;
-	static long last_user;
-	short work_out[57], dx, dy, dw, dh, wbox, hbox;
 	short msg[8];
 	AEVENT ev;
+	/* 0x101/3/0: wake on any button press, left or right */
+	evnt_multi_(MU_KEYBD | MU_BUTTON | MU_MESAG | MU_TIMER | (win_icon ? 0 : MU_M1),
+		    0x101, 3, 0, timer, msg, &ev);
+	if (win_icon)	/* an icon takes no keys or clicks */
+		ev.which &= ~(MU_KEYBD | MU_BUTTON);
+	ticks++;
+	if (ev.which & (MU_KEYBD | MU_BUTTON | MU_MESAG))
+		last_user = ticks;
+	if ((ev.which & MU_TIMER) && !about_ready && net_started && !dirty && ticks - last_user > 75) {
+		/* the About box's 256-colour icon map, made while idle
+		   (common a769b86): its first opening finds it made. Not
+		   on the first timer event, which is still the start's (20
+		   ms slower on Falcon-4:256 with NVDI), nor soon after a key
+		   or click (the next one waited 30 ms): online, nothing to
+		   draw, and 3 s with nothing from the user */
+		ABOUT a;
+		memset(&a, 0, sizeof(a));
+		a.icon256 = icon256_px;
+		a.icon256_rgb = icon256_rgb;
+		about_prepare(&a);
+		about_ready = 1;
+	}
+	heap_trim();	/* what a dialog or a copy let go, back to GEMDOS */
+	tip_poll(ev.which);
+	if (ev.which & MU_MESAG)
+		handle_msg(msg);
+	if (ev.which & MU_KEYBD)
+		handle_key(ev.kstate, ev.kreturn);
+	if (ev.which & MU_M1) {
+		/* hand cursor over the divider */
+		over_divider = !over_divider;
+		graf_mouse(over_divider ? FLAT_HAND : ARROW, 0);
+		set_divider_watch();
+	}
+	if (ev.which & MU_BUTTON) {
+		if (ev.mbutton & 2)
+			handle_rclick(ev.mx, ev.my);
+		else
+			handle_click(ev.mx, ev.my);
+		/* act on the press: keep drawing and receiving while the
+		 * button is still down, so one press acts only once */
+		for (;;) {
+			short bx, by, bb, bk, m2[8];
+			AEVENT e2;
+			flush_dirty();
+			graf_mkstate(&bx, &by, &bb, &bk);
+			if (!(bb & 3))
+				break;
+			evnt_multi_(MU_TIMER, 0, 0, 0, 20, m2, &e2);
+			net_turn();
+		}
+	}
+	if (ph_due && !dirty)
+		ph_ask();	/* the photos the last drawing wanted */
+	if (!net_started && !dirty)
+		net_begin();	/* once the window is drawn */
+	net_turn();
+	if (resort_due && !list_hold)
+		resort();
+	if (ask_pending)
+		ask_sign_in();
+	if (notice[0] && ticks > notice_until) {
+		notice[0] = 0;
+		dirty |= D_TITLE;
+	}
+	if (dirty && tip_on)
+		hide_tip();	/* keep the tip from being drawn over */
+	{
+		short drew = dirty || pending_scroll;
+		flush_dirty();
+		/* the AES redraws the slider (45 ms on an ST): not in the
+		   pass that scrolled or drew, nor while a key is in */
+		if (slider_due && !drew && !(ev.which & (MU_KEYBD | MU_BUTTON))) {
+			slider_due = 0;
+			update_slider();
+		}
+	}
+}
+
+int app_main(void)
+{
+	short work_out[57], dx, dy, dw, dh, wbox, hbox;
 
 	/* the heap holds what EChat uses (its menu, a few KB), not a
 	   quarter of what is free: the rest is GEM's, NVDI's and the
@@ -5633,81 +6262,9 @@ int app_main(void)
 	}
 
 	while (!quit) {
-		/* 0x101/3/0: wake on any button press, left or right */
-		evnt_multi_(MU_KEYBD | MU_BUTTON | MU_MESAG | MU_TIMER | (win_icon ? 0 : MU_M1),
-			    0x101, 3, 0, 40, msg, &ev);
-		if (win_icon)	/* an icon takes no keys or clicks */
-			ev.which &= ~(MU_KEYBD | MU_BUTTON);
-		ticks++;
-		if (ev.which & (MU_KEYBD | MU_BUTTON | MU_MESAG))
-			last_user = ticks;
-		if ((ev.which & MU_TIMER) && !about_ready && net_started && !dirty && ticks - last_user > 75) {
-			/* the About box's 256-colour icon map, made while idle
-			   (common a769b86): its first opening finds it made. Not
-			   on the first timer event, which is still the start's (20
-			   ms slower on Falcon-4:256 with NVDI), nor soon after a key
-			   or click (the next one waited 30 ms): online, nothing to
-			   draw, and 3 s with nothing from the user */
-			ABOUT a;
-			memset(&a, 0, sizeof(a));
-			a.icon256 = icon256_px;
-			a.icon256_rgb = icon256_rgb;
-			about_prepare(&a);
-			about_ready = 1;
-		}
-		heap_trim();	/* what a dialog or a copy let go, back to GEMDOS */
-		tip_poll(ev.which);
-		if (ev.which & MU_MESAG)
-			handle_msg(msg);
-		if (ev.which & MU_KEYBD)
-			handle_key(ev.kstate, ev.kreturn);
-		if (ev.which & MU_M1) {
-			/* hand cursor over the divider */
-			over_divider = !over_divider;
-			graf_mouse(over_divider ? FLAT_HAND : ARROW, 0);
-			set_divider_watch();
-		}
-		if (ev.which & MU_BUTTON) {
-			if (ev.mbutton & 2)
-				handle_rclick(ev.mx, ev.my);
-			else
-				handle_click(ev.mx, ev.my);
-			/* act on the press: keep drawing and receiving while the
-			 * button is still down, so one press acts only once */
-			for (;;) {
-				short bx, by, bb, bk, m2[8];
-				AEVENT e2;
-				flush_dirty();
-				graf_mkstate(&bx, &by, &bb, &bk);
-				if (!(bb & 3))
-					break;
-				evnt_multi_(MU_TIMER, 0, 0, 0, 20, m2, &e2);
-				net_turn();
-			}
-		}
-		if (!net_started && !dirty)
-			net_begin();	/* once the window is drawn */
-		net_turn();
-		if (resort_due && !list_hold)
-			resort();
-		if (ask_pending)
-			ask_sign_in();
-		if (notice[0] && ticks > notice_until) {
-			notice[0] = 0;
-			dirty |= D_TITLE;
-		}
-		if (dirty && tip_on)
-			hide_tip();	/* keep the tip from being drawn over */
-		{
-			short drew = dirty || pending_scroll;
-			flush_dirty();
-			/* the AES redraws the slider (45 ms on an ST): not in the
-			   pass that scrolled or drew, nor while a key is in */
-			if (slider_due && !drew && !(ev.which & (MU_KEYBD | MU_BUTTON))) {
-				slider_due = 0;
-				update_slider();
-			}
-		}
+		ui_turn(40);
+		if (!ph_busy && !quit)
+			ph_work();	/* a photo whose bytes came: decoded in turns */
 	}
 
 	quit_step(0);
@@ -5749,6 +6306,12 @@ int app_main(void)
 	menu_bar(mb.tree, 0);
 	av_exit();
 	theme_exit();
+	if (ph_pal_made) {
+		if (ph_ovl >= 0)
+			pic_ovl_near_save(&ph_pal, ph_near, ph_key);	/* its table, if it learnt more */
+		pic_ovl_unload();
+		pic_pal_free(&ph_pal);
+	}
 	quit_step("colours, menu bar and AV given back");
 	v_clsvwk(vh);
 	quit_step("VDI given back");

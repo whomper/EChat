@@ -42,7 +42,8 @@ OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI
 # list; plat_tos.c is EChat's), and charset.c for the network's UTF-8
 UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox iconify clip dd fontsel panebar \
            text notify aboutline offdraw click hebkey arrowed theme tooltip dlgbuild field eye settings filepick \
-           dirlist fsel dirread gem_emu charset tz country qr qrdraw
+           dirlist fsel dirread gem_emu charset tz country qr qrdraw \
+           pic jpegdc tjpgd scrfmt scrpens pic_ovl
 PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version.o \
            $(addsuffix .o,$(NET) $(ATARI) $(UI)))
 HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
@@ -107,6 +108,11 @@ $(O)/%.o: $(COMMON)/atari/%.c $(HDRS) | $(O)
 $(O)/%.o: $(COMMON)/src/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/%.o: $(COMMON)/ui/%.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
+# the photos (DESIGN 3.5): common's pic.c with TJpgDec alone (no PNG, no GIF)
+PICFLAGS := -DPIC_NO_PNG -DPIC_NO_GIF -I$(COMMON)/third_party/tjpgd -I$(COMMON)/third_party/nsgif/include
+$(O)/pic.o $(O)/jpegdc.o $(O)/tjpgd.o: CFLAGS += $(PICFLAGS)
+$(O)/%.o: $(COMMON)/third_party/tjpgd/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/crt0.o: $(COMMON)/atari/crt0.S | $(O)
 	$(CC) -m68000 -DSTACK_SIZE=16384 -c -o $@ $<

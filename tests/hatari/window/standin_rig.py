@@ -12,6 +12,7 @@ keyboard as a user would:
     channel left out);
   - Ann's chat opened from the list, her messages and ours with the reply
     between them, a reply typed and sent, confirmed, and her answer pushed;
+  - Dana's chat opened, her photo asked for as its box is drawn and shown;
   - a second start finds itself signed in;
   - then a fresh account by its QR code: "Use a QR code instead", the code
     drawn and read back (zbarimg), the stand-in's "phone" scanning it.
@@ -79,6 +80,8 @@ class Rig:
         os.makedirs(self.shots, exist_ok=True)
         shutil.copy(os.path.join(ROOT, "build", "atari", "ECHATT.PRG"), os.path.join(self.hd, "ECHAT.PRG"))
         shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "TLS.OVL"))
+        # PIC.OVL beside it: the photos' dither on the DSP, its table of pens kept
+        shutil.copy(os.path.join(COMMON, "picovl", "pic.ovl"), os.path.join(self.hd, "PIC.OVL"))
         with open(os.path.join(self.hd, "ECHAT.INF"), "w", newline="") as f:
             f.write(INF % (transport, port))
         self.m = machines.Machine(spec, self.hd)
@@ -270,6 +273,19 @@ def run(work, spec, transport):
         r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " in " in l and "Got it: Hello" in l, 30),
                  "her answer, pushed")
         r.shot("5-answered")
+        # 5. Dana's chat: its photo (message 8) asked for when its box is drawn, then shown
+        opened = None
+        for _ in range(len(rows) + 2):
+            r.key(TAB)
+            r.key(RETURN)
+            opened = r.wait(lambda l: l.startswith("ECHAT open"), 20)
+            if opened and "u2003" in opened:
+                break
+        r.expect(opened and "u2003" in opened, "Dana's chat opened")
+        ph = r.wait(lambda l: l.startswith("ECHAT photo u2003 8 "), 90)
+        r.expect(ph and "failed" not in ph, "her photo shown: %s" % ph)
+        time.sleep(1)
+        r.shot("5b-photo")
     finally:
         r.stop()
     # 5. a second start: signed in with the kept key
