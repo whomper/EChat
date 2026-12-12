@@ -126,6 +126,6 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
   Telegram's test DCs over MTProto's HTTP transport, the only way out of the cloud containers (port 80).
 - **Nothing blocks:** the adapter works in slices from `step()` (the transport in `tg_link.c`, the key
   exchange as `mtp_key_step`, pq's factoring by a budget of steps). An exponentiation is one slice (about
-  1.5 s on Hatari's DSP, 3 s on a real one); everything else stays within the slice's time.
+  1.5 s on Hatari's DSP); everything else stays within the slice's time.
 - **The Gateway's TDLib** is built in `debian:bullseye` (`ci/tdlib.yml`, tried with `ci/try.py`): a
   library built on a newer Ubuntu doesn't load on Pi OS.
