@@ -113,6 +113,12 @@ typedef struct {
 			     unsigned long iterations);
 	unsigned long (*pbkdf2_step)(void *j, unsigned long iterations);
 	void (*pbkdf2_end)(void *j, unsigned char *out);
+	/* since 1.27 (size tells): ChaCha20-Poly1305 on its own (tlsc_aead),
+	   for EWeb's saved passwords */
+	int (*aead)(const unsigned char *key, const unsigned char *nonce, const void *aad, size_t alen,
+		    unsigned char *data, size_t n, unsigned char *tag, int seal);
+	/* since 1.28 (size tells): random bytes (tlsc_random), for EChat's MTProto */
+	int (*random_bytes)(void *out, size_t n);
 } TLS_OVL;
 
 /* the table as the first TLS.OVLs of this major had it, up to dsp_ec_state:
