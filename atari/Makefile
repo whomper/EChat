@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 AERA | Erez Yaary
-# EChat's Atari build (make -C atari, or make at the root): the network
-# core as ECHAT.PRG links it, and the rigs' programs:
+# EChat's Atari build (make -C atari, or make at the root): the program
+# and the rigs' programs:
+#   ../build/atari/ECHAT.PRG   EChat: the window (../ui/echat.c, ClaudeST's
+#                              copied) over the network core
+#                              (tests/hatari/window: run.py)
 #   ../build/atari/TGNET.TOS   the Telegram adapter without a window
 #                              (tests/hatari/tgnet: run.py)
 # A stock m68k ELF cross compiler (apt install gcc-m68k-linux-gnu); no
@@ -21,20 +24,48 @@ CFLAGS  := -m68000 -Os -fomit-frame-pointer -ffreestanding -fno-builtin -ffuncti
            -fno-pic -fno-pie -fno-tree-loop-distribute-patterns -fno-store-merging -fdisable-tree-bswap \
            -fno-asynchronous-unwind-tables -Wall -Wno-pointer-sign -DECHAT_TOS \
            -nostdinc -isystem $(GCCINC) -I. -I../src -I../src/net -I$(TG) \
-           -I$(COMMON)/atari/include -I$(COMMON)/atari -I$(COMMON)/src -I$(COMMON)/ui \
+           -I$(COMMON)/atari/include -I$(COMMON)/atari -I$(COMMON)/src -I$(COMMON)/ui -I../ui \
            "-DMTP_MAXPACKET=(64*1024+4096)"
+# the window's dialogs as ClaudeST builds them (its st/Makefile): drawn by
+# the CPU on a 68000 (common dialog.c, DLG_CPU), and one click asked of the
+# AES in a dialog's loop (DLG_CLICK); they change only common/ui's dialogs
+CFLAGS  += -DDLG_CPU -DDLG_CLICK
 LDFLAGS := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(COMMON)/atari/link.ld \
            -Wl,--build-id=none -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments -Wl,--gc-sections
 
 # the network core: the networks, Telegram's adapter and MTProto
-NET     := nets tg_net tg_link tg_chats mtp mtp_keys mtp_pq tl tl_gen
+NET     := nets tg_net tg_chats tg_link mtp mtp_keys mtp_pq tl tl_gen
 # the Atari's: the host for the networks, files, TCP, TLS.OVL
 ATARI   := echat_host plat_tos libc tos net_tos sting tls_ovl ovl conn util secret ctime futil bigbuf inflate
 OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI)))
+# the window: ClaudeST's common/ui and common/atari objects (its st/Makefile's
+# list; plat_tos.c is EChat's), and charset.c for the network's UTF-8
+UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox iconify clip dd fontsel panebar \
+           text notify aboutline offdraw click hebkey arrowed theme tooltip dlgbuild field eye settings filepick \
+           dirlist fsel dirread gem_emu charset
+PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version.o \
+           $(addsuffix .o,$(NET) $(ATARI) $(UI)))
 HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
-           $(COMMON)/src/*.h)
+           $(COMMON)/src/*.h $(COMMON)/ui/*.h ../ui/*.h)
 
-all: $(O)/TGNET.TOS
+all: $(O)/ECHAT.PRG $(O)/TGNET.TOS
+
+# ECHAT.PRG: fast load, program and memory in TT RAM where there is some
+$(O)/ECHAT.PRG: $(O)/echat.elf $(COMMON)/tools/elf2tos.py
+	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
+
+$(O)/echat.elf: $(PRGOBJS) $(COMMON)/atari/link.ld
+	$(CC) $(LDFLAGS) -Wl,-Map,$@.map -o $@ $(PRGOBJS) -lgcc
+
+$(O)/echat.o: ../ui/echat.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+# the version the About box shows: ../VERSION as it is (a release raises
+# it), as AERA-Atari's repo template has it
+$(O)/version.c: ../VERSION mkversion.py | $(O)
+	python3 mkversion.py ../VERSION $@
+$(O)/version.o: $(O)/version.c
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(O)/TGNET.TOS: $(O)/tgnet.elf $(COMMON)/tools/elf2tos.py
 	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
@@ -57,8 +88,16 @@ $(O)/%.o: $(COMMON)/atari/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/%.o: $(COMMON)/src/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
+$(O)/%.o: $(COMMON)/ui/%.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/crt0.o: $(COMMON)/atari/crt0.S | $(O)
 	$(CC) -m68000 -DSTACK_SIZE=16384 -c -o $@ $<
+# ECHAT.PRG's stack: ClaudeST's 24 KB and TGNET's 16 KB, the window's calls
+# and the network's in one program
+$(O)/crt0_prg.o: $(COMMON)/atari/crt0.S | $(O)
+	$(CC) -m68000 -DSTACK_SIZE=32768 -c -o $@ $<
+$(O)/crash_s.o: $(COMMON)/atari/crash.S | $(O)
+	$(CC) -m68000 -c -o $@ $<
 $(O)/nf.o: $(COMMON)/atari/nf.S | $(O)
 	$(CC) -m68000 -c -o $@ $<
 $(O)/sting_s.o: $(COMMON)/atari/sting.S | $(O)
