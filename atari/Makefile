@@ -45,7 +45,7 @@ UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox icon
            dirlist fsel dirread gem_emu charset tz country qr qrdraw \
            pic jpegdc tjpgd scrfmt scrpens pic_ovl
 PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version.o \
-           $(addsuffix .o,$(NET) $(ATARI) $(UI)))
+           $(addsuffix .o,$(NET) $(ATARI) $(UI)) coro_s.o)
 HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
            $(COMMON)/src/*.h $(COMMON)/ui/*.h ../ui/*.h)
 
@@ -125,6 +125,9 @@ $(O)/crash_s.o: $(COMMON)/atari/crash.S | $(O)
 $(O)/nf.o: $(COMMON)/atari/nf.S | $(O)
 	$(CC) -m68000 -c -o $@ $<
 $(O)/sting_s.o: $(COMMON)/atari/sting.S | $(O)
+	$(CC) -m68000 -c -o $@ $<
+# the photos' decode on a stack of its own (common's coro.h)
+$(O)/coro_s.o: $(COMMON)/atari/coro.S | $(O)
 	$(CC) -m68000 -c -o $@ $<
 
 $(O):

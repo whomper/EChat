@@ -228,7 +228,8 @@ HISTORY = {
     ("c", 4001): [(14, 0, False, 900, "The new accelerator ships in spring", 0)],
 }
 NEXT_ID = [100]
-# photos, by message: Dana's picture of the stand. Its sizes as Telegram gives them: a stripped
+# photos, by message: Dana's picture of the stand (STANDIN_PROG=1: its 'm' progressive too, as
+# Telegram's often is). Its sizes as Telegram gives them: a stripped
 # thumbnail (no file), 's', 'm', and 'x' as a progressive JPEG with its scans' lengths
 # and Tom's in the club, kept at DC 1, where no account lives: fetched through a second connection
 PHOTO_MSG = {8: 7001, 6: 7002}
@@ -251,7 +252,7 @@ def photo_files():
             d = ImageDraw.Draw(im)
             d.rectangle((w // 4, h // 4, w * 3 // 4, h * 3 // 4), outline=(255, 255, 255), width=max(1, w // 80))
             b = io.BytesIO()
-            im.save(b, "JPEG", quality=95, progressive=(t == "x"))
+            im.save(b, "JPEG", quality=95, progressive=(t == "x" or os.environ.get("STANDIN_PROG") == "1"))
             _photos[t] = (w, h, b.getvalue())
     return _photos
 
