@@ -62,6 +62,7 @@
 #include "scrfmt.h"
 #include "scrpens.h"
 #include "pic_ovl.h"
+#include "coro.h"
 /* fontsel.h brings ui/ui.h's names for the shared blocks' drawing calls;
    echat.c's own fill(), frame() and so on take other arguments */
 #undef fill
@@ -2331,12 +2332,14 @@ static void ph_drop(PHOTO *p)
 
 static short ph_busy;			/* a photo is being decoded (ph_work) */
 static short ph_stop;			/* ...and is to stop: the chat left, Esc, the quit */
+static short ph_gen;			/* raised as the photos are let go (ph_free_all) */
 
 static void ph_free_all(void)
 {
 	short i;
 	if (ph_busy)
-		ph_stop = 1;
+		ph_stop = 1;	/* (the photo in work ends at the next turns: ph_work) */
+	ph_gen++;
 	for (i = 0; i < PH_N; i++)
 		ph_drop(&photos[i]);
 	ph_due = 0;
@@ -2492,16 +2495,28 @@ static void ph_rows_dirty(const char *id)
 	}
 }
 
-/* ---- the decode in slices: pic.c calls pic_poll after every block of
-   its JPEG and every 16 rows of its scaler and dither; ph_poll gives the
-   window a turn of its own there (ui_turn: keys, clicks, menus, redraws,
-   the services) once PH_SLICE ms have gone, and stops the work when the
-   chat is left, Esc or the quit. The longest stretch without an event
+/* ---- the decode on a stack of its own (common's coro.h): pic.c calls
+   pic_poll after every block of its JPEG and every row of its scaler,
+   PIC.OVL's dither every 4 rows; once PH_SLICE ms have gone ph_poll goes
+   back to the main stack (coro_yield), and the event loop resumes the work
+   from its idle turn (ph_work). The window's turns are the loop's own,
+   never nested in the decode. The chat left, Esc or the quit tell it to
+   stop (ph_stop): it gives back what it holds on its way out, and its
+   stack is freed once it has ended. The longest stretch without an event
    call while a photo is in work is kept for the rigs' line (the
    guidelines' Speed: AESGAP) ---- */
 #define PH_SLICE 30
-static void ui_turn(unsigned long timer);
+#define PH_STACK 8192			/* (a photo's work used 1.5 KB of it: the rigs' "photo stack" line) */
+static char *ph_stack;
 static unsigned long ph_last, ph_gap;
+
+/* the photo in work, the job's: its bytes and size, taken from its entry */
+static struct {
+	char id[ECN_ID];
+	unsigned char *jpg;
+	long jlen;
+	short w, h, gen;
+} ph_in;
 
 static void ph_gap_now(void)
 {
@@ -2512,11 +2527,9 @@ static void ph_gap_now(void)
 
 static int ph_poll(void)
 {
-	if (pf_ms() - ph_last >= PH_SLICE && !ph_stop && !quit) {
+	if (pf_ms() - ph_last >= PH_SLICE) {
 		ph_gap_now();
-		ui_turn(0);
-		ph_last = pf_ms();
-		aes_profile_tag("photo");
+		coro_yield();		/* (ph_resume sets ph_last) */
 	}
 	return !ph_stop && !quit;
 }
@@ -2540,44 +2553,94 @@ static void ph_pal_ready(void)
 	inf_path(ph_near, sizeof(ph_near), "NEAR.DAT");
 }
 
-/* the DSP's dither (PIC.OVL's dither_cells, the picture as cells shown at
-   its own size) a band of PH_BAND rows a call, the window's turn between
-   them: the whole photo was one stretch of 1.5 s in 256 colours on
-   Hatari's Falcon. Each band's dither starts afresh (its first row carries
-   no error from the band above): 0 when PIC.OVL didn't, or the work
-   stopped (the CPU's then, or nothing) */
-#define PH_BAND 8
-static short ph_dsp_bands(const PIC *p, unsigned char *pens)
+/* the photo decoded, dithered and made into the screen's form, on its
+   own stack (ph_work started it). The DSP's dither is PIC.OVL's of the
+   whole picture (pic_ovl_dither), its poll every 4 rows a turn's chance;
+   else the CPU's, in turns */
+static void ph_job(void *arg)
 {
-	short y, n;
-	for (y = 0; y < p->h; y += n) {
-		/* (a short last band with the one before: the DSP takes no
-		   picture under 1024 pixels) */
-		n = p->h - y < 2 * PH_BAND ? p->h - y : PH_BAND;
-		if (!pic_ovl_cells(p->px + (long)y * p->w, p->w, n, p->w, n, p->w / 2, 0, &ph_pal,
-				   pens + (long)y * p->w, 0)) {
-			NF_LINE("ECHAT photo the DSP's dither refused rows %d to %d\n", y, y + n - 1);
-			return 0;
+	PHOTO *e;
+	PIC *p;
+	unsigned char *pens = 0;
+	short ok = 0, dsp = 0, w = ph_in.w, h = ph_in.h;
+	int why = 0;
+	unsigned long t0, t1, t2;
+	(void)arg;
+	t0 = pf_ms();
+	pic_poll = ph_poll;
+	pic_scale_poll_rows = 1;
+	p = pic_decode(ph_in.jpg, ph_in.jlen, w, h, 4000000L, &why);
+	free(ph_in.jpg);
+	ph_in.jpg = 0;
+	t1 = pf_ms();
+	if (p && planes <= 8 && !ph_stop && (pens = malloc((size_t)w * h)) != 0) {
+		dsp = ph_ovl == 1 && pic_ovl_dither(p, &ph_pal, pens);
+		if (!dsp && !pic_dither(p, &ph_pal, pens)) {
+			free(pens);
+			pens = 0;
 		}
-		if (!ph_poll())
-			return 0;
 	}
-	return 1;
+	t2 = pf_ms();
+	if (!ph_stop && !quit && p && (planes > 8 || pens))
+		ok = ph_make(ph_in.id, w, h, p, pens);
+	pic_poll = 0;
+	ph_gap_now();
+	/* (a turn may have let its entry go: the chat left, another made in its place) */
+	e = ph_gen == ph_in.gen ? ph_find(ph_in.id, 0, 0, 0) : 0;
+	if (e) {
+		e->st = ok ? PH_READY : PH_FAILED;
+		if (!ok) {
+			free(e->form);
+			e->form = 0;
+		}
+	}
+	NF_LINE("ECHAT photo time %s %ld bytes: decoded in %lu ms, %s in %lu ms, made in %lu ms; the longest "
+		"stretch without an event call %lu ms%s\n", ph_in.id, ph_in.jlen, t1 - t0,
+		dsp ? "the DSP's dither" : "the dither", t2 - t1, pf_ms() - t2, ph_gap, ph_stop ? " (stopped)" : "");
+	NF_LINE("ECHAT photo stack %ld of %d bytes used\n", coro_used(ph_stack, PH_STACK), PH_STACK);
+	if (!ok)
+		NF_LINE("ECHAT photo %s %s failed %s\n", cur_id, ph_in.id, ph_stop || quit ? "stopped" :
+			!p ? pic_why_text(why) : "no memory");
+	if (p)
+		pic_free(p);
+	free(pens);
+	if (ok && e)
+		ph_rows_dirty(ph_in.id);
 }
 
-/* one photo decoded, dithered and made into the screen's form, in turns
-   (pic_poll), from the event loop: the one drawn last of those whose bytes
-   came. A step of PIC.OVL's first */
+/* the job's next slice, from the event loop's idle turn (ph_work); its
+   stack freed once it has ended */
+static void ph_resume(void)
+{
+	ph_last = pf_ms();
+	aes_profile_tag("photo");
+	if (coro_resume())
+		return;
+	free(ph_stack);
+	ph_stack = 0;
+	ph_busy = ph_stop = 0;
+}
+
+/* the photo in work ended now (the quit): told to stop, then resumed
+   until it has given back what it holds */
+static void ph_end(void)
+{
+	ph_stop = 1;
+	while (ph_busy)
+		ph_resume();
+}
+
+/* the event loop's idle turn: the photo in work a slice further, or the
+   next one started, the one drawn last of those whose bytes came. A step
+   of PIC.OVL's first */
 static void ph_work(void)
 {
 	PHOTO *e = 0;
-	PIC *p = 0;
-	unsigned char *jpg, *pens = 0;
-	long jlen;
-	char id[ECN_ID];
-	short i, w, h, ok = 0, dsp = 0;
-	int why = 0;
-	unsigned long t0, t1, t2;
+	short i;
+	if (ph_busy) {
+		ph_resume();
+		return;
+	}
 	for (i = 0; i < PH_N; i++)
 		if (photos[i].st == PH_GOT && (!e || photos[i].used > e->used))
 			e = &photos[i];
@@ -2593,57 +2656,28 @@ static void ph_work(void)
 			NF_LINE("ECHAT photo dither by %s\n", ph_ovl ? "PIC.OVL (the DSP)" : "the CPU");
 		}
 	}
+	if (!ph_stack && !(ph_stack = malloc(PH_STACK))) {
+		e->st = PH_FAILED;
+		NF_LINE("ECHAT photo %s %s failed no memory\n", cur_id, e->id);
+		return;
+	}
 	/* the bytes are the work's now: the entry may go meanwhile */
-	jpg = e->jpg;
-	jlen = e->jlen;
+	strcpy(ph_in.id, e->id);
+	ph_in.jpg = e->jpg;
+	ph_in.jlen = e->jlen;
+	ph_in.w = e->w;
+	ph_in.h = e->h;
+	ph_in.gen = ph_gen;
 	e->jpg = 0;
-	strcpy(id, e->id);
-	w = e->w;
-	h = e->h;
+	if (!coro_start(ph_job, 0, ph_stack, PH_STACK)) {
+		e->jpg = ph_in.jpg;	/* (never: one job at a time, and this is it) */
+		return;
+	}
 	ph_busy = 1;
 	ph_stop = 0;
 	ph_gap = 0;
-	t0 = ph_last = pf_ms();
-	aes_profile_tag("photo");
-	pic_poll = ph_poll;
-	pic_scale_poll_rows = 1;
-	p = pic_decode(jpg, jlen, w, h, 4000000L, &why);
-	free(jpg);
-	t1 = pf_ms();
-	if (p && planes <= 8 && !ph_stop && (pens = malloc((size_t)w * h)) != 0) {
-		/* the pens: the DSP's (PIC.OVL, the picture as cells shown at its
-		   own size), else the CPU's dither in turns */
-		dsp = ph_ovl == 1 && ph_dsp_bands(p, pens);
-		if (!dsp && !pic_dither(p, &ph_pal, pens)) {
-			free(pens);
-			pens = 0;
-		}
-	}
-	t2 = pf_ms();
-	if (!ph_stop && p && (planes > 8 || pens))
-		ok = ph_make(id, w, h, p, pens);
-	pic_poll = 0;
-	e = ph_find(id, 0, 0, 0);	/* (a turn may have let it go) */
-	ph_gap_now();
-	if (e) {
-		e->st = ok ? PH_READY : PH_FAILED;
-		if (!ok) {
-			free(e->form);
-			e->form = 0;
-		}
-	}
-	NF_LINE("ECHAT photo time %s %ld bytes: decoded in %lu ms, %s in %lu ms, made in %lu ms; the longest "
-		"stretch without an event call %lu ms%s\n", id, jlen, t1 - t0, dsp ? "the DSP's dither" : "the dither",
-		t2 - t1, pf_ms() - t2, ph_gap, ph_stop ? " (stopped)" : "");
-	if (!ok)
-		NF_LINE("ECHAT photo %s %s failed %s\n", cur_id, id, ph_stop ? "stopped" : !p ? pic_why_text(why) :
-			"no memory");
-	if (p)
-		pic_free(p);
-	free(pens);
-	ph_busy = ph_stop = 0;
-	if (ok)
-		ph_rows_dirty(id);
+	NF_LINE("ECHAT photo start %s %s\n", cur_id, ph_in.id);
+	ph_resume();
 }
 
 /* the photos wanted since the last turn asked for (at most PH_N: the
@@ -6035,8 +6069,8 @@ static long last_user;
 
 /* a turn of the event loop: an event (a key, a click, a message, or the
    timer after `timer` ms), what it asks, the services' slice, the drawing.
-   The main loop's, and pic_poll's while a photo is decoded (ph_poll, a
-   timer of 0) */
+   The main loop's only (a timer of 0 while a photo is in work: its job
+   is resumed after each turn, ph_work) */
 static void ui_turn(unsigned long timer)
 {
 	short msg[8];
@@ -6262,10 +6296,11 @@ int app_main(void)
 	}
 
 	while (!quit) {
-		ui_turn(40);
-		if (!ph_busy && !quit)
+		ui_turn(ph_busy ? 0 : 40);	/* (no wait while a photo is in work) */
+		if (!quit)
 			ph_work();	/* a photo whose bytes came: decoded in turns */
 	}
+	ph_end();		/* the photo in work, if any, ended and its stack freed */
 
 	quit_step(0);
 	/* the four longest stretches between event calls (common's gem.c):
