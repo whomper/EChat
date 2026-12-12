@@ -280,6 +280,14 @@ ChaCha20-Poly1305 (`tlsc_aead`) for EWeb's saved passwords, and since 1.28 rando
 BearSSL's HMAC-DRBG seeded as TLS's own randomness, fresh jitter stirred in at every call) for EChat; `tests/tlscrypto` checks the sealing and
 the key derivation against RFC 8439 and Python's hashlib, here and as 68030 code, and
 `tests/coldfire`'s `test_tlsfb` the ColdFire's.
+AES-256-IGE (MTProto's, EChat's photos) is T-table AES in 68030 assembly both ways in the 68030 and
+68060 builds (`atari/ige030.S`, `ige030_enc` and `ige030_dec`: BearSSL's key schedules, gcmfast.c's
+`gcm_te` for encryption, and the inverse tables `ige_td` and `ige_is`, 4.25 KB, made at the first
+call by tlscrypto.c), the ColdFire's and the build machine's BearSSL's aes_big a block at a time;
+`tests/tlscrypto` checks both ways against Python's (`mkige.py`: 3 keys, 16 bytes to 64 KB) and the C
+path, the qemu-m68k run through the assembly (its calls counted). TLSBENCH on Falcon-4 (16 MHz, cycles a
+byte): 299 encrypting and 302 decrypting, against the C's 572 and 673 (`tests/tlsbench`'s `ige`, `iged`,
+`igec`, `igedc`).
 
 ## People from EContact (17 Oct 2026)
 
