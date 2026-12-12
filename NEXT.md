@@ -88,6 +88,25 @@ This page is where to pick the work up.
       Left: signing in on Telegram's DCs with a real account (above); `FILE_REFERENCE_EXPIRED`
       (the message fetched again); the CDN (`upload.fileCdnRedirect`); sending photos.
 
+## Phase 1a: what the window and adapter still lack (found writing the guide, 12 Dec)
+
+The guide (docs/GUIDE.md) describes the program as it is; these bring it to DESIGN section 5:
+
+- **Faults:** a lost connection stays "Offline" (no retry with backoff, 3.6); answering a sign-in dialog
+  during a wait leaves sign-in stuck; Esc doesn't call the service's `stop()` (a photo's download goes
+  on); a failed photo stays grey with no reason; stickers and voice messages show empty
+  (`ECN_KIND_OTHER` is never made); the adapter declares `ECN_CAP_SEND_PHOTOS` and `ECN_CAP_GATEWAY`.
+- **The window against 5.x:** the Chat menu (Mark as read, Mute), older messages on scrolling up, more
+  than 50 chats, the reply line's 4 lines and Send button, Tab between the list and the reply line, Undo,
+  Esc emptying the reply line, the pinned mark, the blurred stripped thumbnail, the photo viewer and
+  Save photo, notifications and the window title's count, Sign out, the two-step password's progress
+  dialog with Stop, the QR dialog's countdown, the wait alert over 300 s.
+- **Words:** "Send it again" against "Send again in 0:59"; two wordings for the password check's
+  failure; "Telegram sent a code in Telegram on another device."; "Telegram: Telegram's data centre..."
+  (the prefix twice); the QR dialog's default button.
+- **A released ECHAT.PRG has no api_id** (only the rigs' build has one): how a release gets one is a
+  decision for the owner.
+
 ## Things to know
 
 - This container's network passes only HTTP on ports 80 and 443. The live tests use MTProto's HTTP
