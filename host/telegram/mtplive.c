@@ -306,6 +306,7 @@ static int run(const char *what, unsigned long limit_ms)
 				t->open(n, "u2001", "", 20);
 				t->mark_read(n, "u2001", "11");
 				t->open(n, "u2003", "", 20);	/* Dana's, with a photo */
+				t->open(n, "g3001", "", 20);	/* the club's, with Tom's photo kept at DC 1 */
 				phase = 1;
 			} else if (getenv("MTPLIVE_STANDIN") && phase == 1 && signed_in == 1) {
 				printf("  a reply sent\n");

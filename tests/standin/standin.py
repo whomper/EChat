@@ -222,7 +222,7 @@ CHANNEL = (4001, "Falcon News")
 HISTORY = {
     ("u", 2001): [(9, 2001, False, 20, "Are you coming tonight?", 0), (10, 0, True, 15, "Yes, what time?", 9),
                   (11, 2001, False, 5, "See you at 8", 10)],
-    ("g", 3001): [(5, 2003, False, 50, "Welcome to the club!", 0),
+    ("g", 3001): [(5, 2003, False, 50, "Welcome to the club!", 0), (6, 2002, False, 45, "My Falcon's new case", 0),
                   (12, 2002, False, 30, "Has anyone got a DSP56001 manual?\nMine is lost.", 0)],
     ("u", 2003): [(8, 2003, False, 700, "Our club's stand at the fair", 0), (13, 0, True, 600, "See you on Monday", 0)],
     ("c", 4001): [(14, 0, False, 900, "The new accelerator ships in spring", 0)],
@@ -230,8 +230,10 @@ HISTORY = {
 NEXT_ID = [100]
 # photos, by message: Dana's picture of the stand. Its sizes as Telegram gives them: a stripped
 # thumbnail (no file), 's', 'm', and 'x' as a progressive JPEG with its scans' lengths
-PHOTO_MSG = {8: 7001}
-PHOTO_ID, PHOTO_REF = 7001, b"\x02stand-in-ref-7001"
+# and Tom's in the club, kept at DC 1, where no account lives: fetched through a second connection
+PHOTO_MSG = {8: 7001, 6: 7002}
+PHOTO_DC = {7001: 0, 7002: 1}         # 0: the account's own DC
+PHOTO_REF = {7001: b"\x02stand-in-ref-7001", 7002: b"\x02stand-in-ref-7002"}
 _photos = {}
 
 
@@ -254,7 +256,8 @@ def photo_files():
     return _photos
 
 
-def photo_obj(dc):
+def photo_obj(pid, home):
+    dc = PHOTO_DC[pid] or home
     f = photo_files()
     sizes = [i32(0xe0b0bc2e) + tlbytes(b"i") + tlbytes(b"\x01\x28\x1e" + bytes(40))]
     for t in ("s", "m"):
@@ -263,8 +266,8 @@ def photo_obj(dc):
     w, h, b = f["x"]
     sizes.append(i32(0xfa3efb95) + tlbytes(b"x") + i32(w) + i32(h) +
                  vec([i32(len(b) // 4), i32(len(b) // 2), i32(len(b))]))
-    return (i32(0xe216eb63) + i32(1) + i32(0xfb197a65) + i32(0) + i64(PHOTO_ID) + i64(PHOTO_ID * 31) +
-            tlbytes(PHOTO_REF) + i32(int(time.time()) - 700 * 60) + vec(sizes) + i32(dc))
+    return (i32(0xe216eb63) + i32(1) + i32(0xfb197a65) + i32(0) + i64(pid) + i64(pid * 31) +
+            tlbytes(PHOTO_REF[pid]) + i32(int(time.time()) - 700 * 60) + vec(sizes) + i32(dc))
 UNREAD = {2001: 2, 3001: 1}
 PINNED = {3001}
 
@@ -285,7 +288,7 @@ def msg_obj(kind, pid, m, dc=2):
     flags = (1 << 1 if out else 0) | (1 << 8 if frm else 0) | (1 << 3 if reply else 0) | (1 << 9 if photo else 0)
     return (i32(C["message"]) + i32(flags) + i32(0) + i32(mid) + (peer_obj("u", frm) if frm else b"") +
             peer_obj(kind, pid) + (i32(0xddb5ab75) + i32(1 << 4) + i32(reply) if reply else b"") +
-            i32(int(time.time()) - ago * 60) + tlbytes(text.encode()) + (photo_obj(dc) if photo else b""))
+            i32(int(time.time()) - ago * 60) + tlbytes(text.encode()) + (photo_obj(PHOTO_MSG[mid], dc) if photo else b""))
 
 
 def vec(items):
@@ -392,6 +395,12 @@ class DC:
         self.srp = {}               # auth_key_id -> the SRP check under way
         self.pts = {}               # phone -> the account's pts
         self.events = {}            # phone -> [(pts, kind, peer, message)] since the start
+        self.exports = {}           # exportAuthorization's id -> (bytes, phone, the DC it is for)
+        self.imported = set()       # keys signed in by importAuthorization (file connections)
+
+    def home_of(self, phone):
+        """the account's DC: its number's (99966 X yyyy belongs to DC X)"""
+        return int(phone[5]) if len(phone) > 5 and phone[5] in "12345" else 2
 
     def new_event(self, phone, kind, pid, m):
         """a message the account has: its pts moves on (the lock held by the caller)"""
@@ -511,7 +520,7 @@ class DC:
         with self.lock:
             s = self.sessions.get((kid, sid))
             if not s:
-                if kid in self.signed and any(k[0] == kid for k in self.sessions):
+                if kid in self.signed and kid not in self.imported and any(k[0] == kid for k in self.sessions):
                     # a signed-in key back after a gap: Ann wrote meanwhile (getDifference's to give)
                     phone = self.signed[kid]
                     NEXT_ID[0] += 1
@@ -646,6 +655,33 @@ class Session:
             home = self.dc.dc_of.get(self.kid, 2)
             self.result(mid, i32(C["messages_messages"]) + vec([msg_obj(kind, pid, m, home) for m in msgs]) +
                         vec([]) + chats_users(self.dc.accounts[phone]))
+        elif cid == 0xe5bfffcd:         # auth.exportAuthorization: for another DC of this account
+            phone = self.dc.signed.get(self.kid)
+            to = r.int()
+            if not phone:
+                self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
+            elif to == self.dc.dc_of.get(self.kid, 2) or not 1 <= to <= 5:
+                self.error(mid, 400, "DC_ID_INVALID")
+            else:
+                eid, eb = int.from_bytes(os.urandom(8), "little"), os.urandom(128)
+                self.dc.exports[eid] = (eb, phone, to)
+                self.dc.calls.append(("export", to))
+                self.result(mid, i32(0xb434e2b8) + i64(eid) + tlbytes(eb))
+        elif cid == 0xa57a7dad:         # auth.importAuthorization: this key becomes the account's here
+            eid, eb = r.long(), r.bytes()
+            e = self.dc.exports.pop(eid, None)
+            if not e or e[0] != eb or e[2] != self.dc.dc_of.get(self.kid, 2):
+                self.error(mid, 400, "AUTH_BYTES_INVALID")
+            else:
+                phone = e[1]
+                a = self.dc.accounts[phone]
+                self.dc.signed[self.kid] = phone
+                self.dc.imported.add(self.kid)
+                self.dc.calls.append(("import", e[2]))
+                user = (i32(C["user"]) + i32(1 << 0 | 1 << 1 | 1 << 2 | 1 << 4 | 1 << 10) + i32(0) + i64(a["id"]) +
+                        i64(0x5eed) + tlbytes(a["first"].encode()) + tlbytes(a["last"].encode()) +
+                        tlbytes(phone.encode()))
+                self.result(mid, i32(C["auth_authorization"]) + i32(0) + user)
         elif cid == 0xbe5335be:         # upload.getFile: a photo's part, by Telegram's rules for parts
             phone = self.dc.signed.get(self.kid)
             if not phone:
@@ -657,9 +693,12 @@ class Session:
             pid, ph, ref, t = r.long(), r.long(), r.bytes(), r.bytes().decode()
             offset, limit = r.long(), r.int()
             f = photo_files()
-            if pid != PHOTO_ID or ph != PHOTO_ID * 31 or t not in f:
+            here = self.dc.dc_of.get(self.kid, 2)
+            if pid not in PHOTO_REF or ph != pid * 31 or t not in f:
                 self.error(mid, 400, "LOCATION_INVALID")
-            elif ref != PHOTO_REF:
+            elif (PHOTO_DC[pid] or self.dc.home_of(phone)) != here:
+                self.error(mid, 303, "FILE_MIGRATE_%d" % (PHOTO_DC[pid] or self.dc.home_of(phone)))
+            elif ref != PHOTO_REF[pid]:
                 self.error(mid, 400, "FILE_REFERENCE_EXPIRED")
             elif limit <= 0 or limit % 4096 or limit > 1048576 or 1048576 % limit:
                 self.error(mid, 400, "LIMIT_INVALID")
@@ -667,7 +706,7 @@ class Session:
                 self.error(mid, 400, "OFFSET_INVALID")
             else:
                 data = f[t][2][offset:offset + limit]
-                self.dc.calls.append(("file", t, offset, len(data)))
+                self.dc.calls.append(("file", t, offset, len(data), pid, here))
                 self.result(mid, i32(0x096a18d5) + i32(0x007efe0e) + i32(int(time.time())) + tlbytes(data), pack=False)
         elif cid == C["messages_sendMessage"]:
             phone = self.dc.signed.get(self.kid)

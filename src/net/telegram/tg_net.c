@@ -76,21 +76,33 @@ typedef struct {
 #define WANTS 8			/* photos asked for and waiting their turn */
 #define PART (64 * 1024L)		/* upload.getFile's part (DESIGN 3.5) */
 #define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_OTHER };
+enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
-struct ECN {
-	const ECN_HOST *h;
+/* a connection to one DC: the account's home, or the one photos kept at
+   another DC come through (DESIGN 3.5) */
+typedef struct {
 	MTP m;
 	TG_LINK l;
 	MTP_KEYJOB job;
-	int state, kind, linked;
+	int state, linked;
 	char server[48];
 	unsigned long budget;		/* pq's steps in one slice, fitted to the slice's time */
 	unsigned long t_key;
 	REQ req[REQS];
 	uint64_t ack[ACKS];
 	int nack;
-	int got_salts, got_pong, said_online;
+	int got_salts, got_pong;
+	int inited;			/* initConnection went with a call this session */
+	int authed;			/* the file connection: the account's authorization imported */
+	unsigned long used;		/* the file connection: its last answer, for closing it when idle */
+} CONN;
+
+struct ECN {
+	const ECN_HOST *h;
+	CONN home, file;
+	int kind;			/* the transport, both connections' */
+	int said_online;
 	int resend_code;
 	/* the account's update state (updates.State), kept, so that after a gap
 	   updates.getDifference gives what came meanwhile */
@@ -99,7 +111,6 @@ struct ECN {
 	unsigned long state_saved;		/* moved to the number's DC: the code asked for again there */
 	int qr_on;			/* signing in by a QR code: the token asked again when it ends */
 	unsigned long qr_next;
-	int inited;			/* initConnection went with a call this session */
 	int signed_in;			/* the key is an account's (kept with it) */
 	char phone[24], code_hash[80];
 	/* two-step verification: the account's SRP parameters, then the job */
@@ -122,7 +133,8 @@ struct ECN {
 	struct { char kind; uint64_t peer; uint32_t msg; int big; } want[WANTS];
 	int nwant;
 	PHOTO dl;
-	int dl_on, dl_big;
+	int dl_on, dl_big, dl_conn;
+	int exporting;			/* auth.exportAuthorization asked for, for the file connection */
 	unsigned char *dl_buf;
 	long dl_len, dl_max;
 };
@@ -162,9 +174,9 @@ static void failed(ECN *n, const char *why)
 {
 	char t[160];
 	snprintf(t, sizeof t, "Telegram: %s.", why);
-	n->state = S_FAILED;
-	if (n->linked)
-		tg_link_close(&n->l);
+	n->home.state = S_FAILED;
+	if (n->home.linked)
+		tg_link_close(&n->home.l);
 	event_text(n, ECN_EV_ERROR, t);
 	status(n, "Offline");
 }
@@ -209,44 +221,48 @@ static const char *const dc_main[6] = { 0, "149.154.175.53", "149.154.167.50", "
 					"149.154.167.91", "91.108.56.130" };
 
 /* the address for a DC: the "server" setting's, where set (a stand-in plays every DC), else the table's */
-static void dc_address(ECN *n, int dc)
+static void dc_address(ECN *n, CONN *c, int dc)
 {
 	const char *v = setting(n, "server");
 	if (v[0])
-		snprintf(n->server, sizeof n->server, "%s", v);
+		snprintf(c->server, sizeof c->server, "%s", v);
 	else
-		snprintf(n->server, sizeof n->server, "%s", n->m.test ? dc_test[dc >= 1 && dc <= 3 ? dc : 2] :
+		snprintf(c->server, sizeof c->server, "%s", c->m.test ? dc_test[dc >= 1 && dc <= 3 ? dc : 2] :
 			 dc_main[dc >= 1 && dc <= 5 ? dc : 2]);
 }
 
-/* "TGK2", the DC, test or not, the key's id, the salt, the key, signed in or not */
-static void key_save(ECN *n)
+/* "TGK2", the DC, test or not, the key's id, the salt, the key, signed in
+   or not (the file connection's: the account's authorization imported) */
+static void key_save(ECN *n, CONN *c)
 {
 	unsigned char b[KEYLEN];
 	memcpy(b, "TGK2", 4);
-	b[4] = (unsigned char)n->m.dc;
-	b[5] = (unsigned char)n->m.test;
-	put64(b + 6, n->m.auth_key_id);
-	put64(b + 14, n->m.salt);
-	memcpy(b + 22, n->m.auth_key, 256);
-	b[278] = (unsigned char)n->signed_in;
+	b[4] = (unsigned char)c->m.dc;
+	b[5] = (unsigned char)c->m.test;
+	put64(b + 6, c->m.auth_key_id);
+	put64(b + 14, c->m.salt);
+	memcpy(b + 22, c->m.auth_key, 256);
+	b[278] = (unsigned char)(c == &n->home ? n->signed_in : c->authed);
 	if (n->h->save)
-		n->h->save(key_file(n->m.dc), b, sizeof b);
+		n->h->save(key_file(c->m.dc), b, sizeof b);
 	memset(b, 0, sizeof b);
 }
 
-static void key_load(ECN *n)
+static void key_load(ECN *n, CONN *c)
 {
 	long len = 0;
-	unsigned char *b = n->h->load ? (unsigned char *)n->h->load(key_file(n->m.dc), &len) : 0;
-	if (!b && n->m.dc == 2 && n->h->load)		/* before keys were kept per DC */
+	unsigned char *b = n->h->load ? (unsigned char *)n->h->load(key_file(c->m.dc), &len) : 0;
+	if (!b && c->m.dc == 2 && c == &n->home && n->h->load)	/* before keys were kept per DC */
 		b = (unsigned char *)n->h->load("TGKEY", &len);
-	if (b && len == KEYLEN && !memcmp(b, "TGK2", 4) && b[4] == n->m.dc && b[5] == n->m.test) {
-		n->m.auth_key_id = get64(b + 6);
-		n->m.salt = get64(b + 14);
-		memcpy(n->m.auth_key, b + 22, 256);
-		n->m.have_key = 1;
-		n->signed_in = b[278] == 1;
+	if (b && len == KEYLEN && !memcmp(b, "TGK2", 4) && b[4] == c->m.dc && b[5] == c->m.test) {
+		c->m.auth_key_id = get64(b + 6);
+		c->m.salt = get64(b + 14);
+		memcpy(c->m.auth_key, b + 22, 256);
+		c->m.have_key = 1;
+		if (c == &n->home)
+			n->signed_in = b[278] == 1;
+		else
+			c->authed = b[278] == 1;
 	}
 	if (b) {
 		memset(b, 0, (size_t)len);
@@ -258,8 +274,7 @@ static void key_load(ECN *n)
 
 static int t_send(void *c, const void *d, size_t len)
 {
-	ECN *n = c;
-	return tg_link_send(&n->l, d, len);
+	return tg_link_send(&((CONN *)c)->l, d, len);
 }
 
 static const ECN_HOST *now_host;
@@ -270,75 +285,75 @@ static int64_t t_now(void)
 
 static REQ *last_req;			/* the request send_req last used */
 
-static int send_req(ECN *n, int kind, const unsigned char *b, size_t len)
+static int send_req(CONN *c, int kind, const unsigned char *b, size_t len)
 {
 	REQ *r = 0;
 	int i;
 	/* a free slot; the service checks take their own kind's again (one of each at a time) */
 	for (i = 0; i < REQS && !r; i++)
-		if (n->req[i].kind == R_NONE || ((kind == R_SALTS || kind == R_PING) && n->req[i].kind == kind))
-			r = &n->req[i];
+		if (c->req[i].kind == R_NONE || ((kind == R_SALTS || kind == R_PING) && c->req[i].kind == kind))
+			r = &c->req[i];
 	if (!r)
-		r = &n->req[0];		/* all waiting: the oldest slot's answer is forgotten */
+		r = &c->req[0];		/* all waiting: the oldest slot's answer is forgotten */
 	r->kind = kind;
 	r->random_id = 0;
 	r->n = len <= sizeof r->body ? len : 0;	/* too big to keep: not sent again */
 	memcpy(r->body, b, r->n);
 	last_req = r;
-	return mtp_send(&n->m, b, len, 1, &r->id);
+	return mtp_send(&c->m, b, len, 1, &r->id);
 }
 
-static void send_again(ECN *n, uint64_t bad)
+static void send_again(CONN *c, uint64_t bad)
 {
 	int i;
 	for (i = 0; i < REQS; i++)
-		if (n->req[i].kind != R_NONE && n->req[i].id == bad && n->req[i].n)
-			mtp_send(&n->m, n->req[i].body, n->req[i].n, 1, &n->req[i].id);
+		if (c->req[i].kind != R_NONE && c->req[i].id == bad && c->req[i].n)
+			mtp_send(&c->m, c->req[i].body, c->req[i].n, 1, &c->req[i].id);
 }
 
-static REQ *answered(ECN *n, uint64_t id)
+static REQ *answered(CONN *c, uint64_t id)
 {
 	int i;
 	for (i = 0; i < REQS; i++)
-		if (n->req[i].kind != R_NONE && n->req[i].id == id)
-			return &n->req[i];
+		if (c->req[i].kind != R_NONE && c->req[i].id == id)
+			return &c->req[i];
 	return 0;
 }
 
-static void check_session(ECN *n)
+static void check_session(CONN *c)
 {
 	unsigned char b[16];
 	TLW w;
 	tlw_init(&w, b, sizeof b);
 	tlw_int(&w, (uint32_t)TL_get_future_salts);
 	tlw_int(&w, 4);
-	send_req(n, R_SALTS, b, tlw_len(&w));
+	send_req(c, R_SALTS, b, tlw_len(&w));
 	tlw_init(&w, b, sizeof b);
 	tlw_int(&w, (uint32_t)TL_ping_delay_disconnect);
 	tlw_long(&w, 0x41455241ULL);		/* "AERA" */
 	tlw_int(&w, 75);
-	send_req(n, R_PING, b, tlw_len(&w));
+	send_req(c, R_PING, b, tlw_len(&w));
 }
 
-static void send_acks(ECN *n)
+static void send_acks(CONN *c)
 {
 	unsigned char b[16 + ACKS * 8];
 	TLW w;
 	int i;
-	if (!n->nack)
+	if (!c->nack)
 		return;
 	tlw_init(&w, b, sizeof b);
 	tlw_int(&w, (uint32_t)TL_msgs_ack);
 	tlw_int(&w, 0x1cb5c415UL);
-	tlw_int(&w, (uint32_t)n->nack);
-	for (i = 0; i < n->nack; i++)
-		tlw_long(&w, n->ack[i]);
-	mtp_send(&n->m, b, tlw_len(&w), 0, 0);
-	n->nack = 0;
+	tlw_int(&w, (uint32_t)c->nack);
+	for (i = 0; i < c->nack; i++)
+		tlw_long(&w, c->ack[i]);
+	mtp_send(&c->m, b, tlw_len(&w), 0, 0);
+	c->nack = 0;
 }
 
 /* the long poll on the HTTP transport: the server answers when it has something */
-static void http_wait(ECN *n)
+static void http_wait(CONN *c)
 {
 	unsigned char b[16];
 	TLW w;
@@ -348,7 +363,7 @@ static void http_wait(ECN *n)
 	tlw_int(&w, 0);
 	tlw_int(&w, 5000);		/* max_wait: a call queued behind it waits at most this long
 					   (one request at a time on this transport; the TCP one has no such wait) */
-	mtp_send(&n->m, b, tlw_len(&w), 0, 0);
+	mtp_send(&c->m, b, tlw_len(&w), 0, 0);
 }
 
 /* ---------------- signing in ---------------- */
@@ -363,8 +378,8 @@ static void ask(ECN *n, int what, const char *hint)
 	push(n, &ev);
 }
 
-/* an API call: the first of a session goes inside invokeWithLayer(initConnection) */
-static int api_call(ECN *n, int kind, const unsigned char *q, size_t qn)
+/* an API call on a connection: the first of a session goes inside invokeWithLayer(initConnection) */
+static int conn_call(ECN *n, CONN *c, int kind, const unsigned char *q, size_t qn)
 {
 	unsigned char *b = malloc(qn + 256);
 	const char *v;
@@ -373,7 +388,7 @@ static int api_call(ECN *n, int kind, const unsigned char *q, size_t qn)
 	if (!b)
 		return -1;
 	tlw_init(&w, b, qn + 256);
-	if (!n->inited) {
+	if (!c->inited) {
 		tlw_int(&w, (uint32_t)TL_invokeWithLayer);
 		tlw_int(&w, TL_LAYER);
 		tlw_int(&w, (uint32_t)TL_initConnection);
@@ -390,9 +405,15 @@ static int api_call(ECN *n, int kind, const unsigned char *q, size_t qn)
 		tlw_string(&w, "en");			/* lang_code */
 	}
 	tlw_raw(&w, q, qn);
-	r = w.err ? -1 : send_req(n, kind, b, tlw_len(&w));
+	r = w.err ? -1 : send_req(c, kind, b, tlw_len(&w));
 	free(b);
 	return r;
+}
+
+/* an API call on the account's home DC */
+static int api_call(ECN *n, int kind, const unsigned char *q, size_t qn)
+{
+	return conn_call(n, &n->home, kind, q, qn);
 }
 
 static void send_code(ECN *n)
@@ -423,7 +444,7 @@ static void catch_up(ECN *n)
 static void signed_in(ECN *n, const char *name)
 {
 	n->signed_in = 1;
-	key_save(n);
+	key_save(n, &n->home);
 	catch_up(n);
 	status(n, "Signed in");
 	ask(n, ECN_ASK_NONE, name);
@@ -669,7 +690,7 @@ static void qr_token(ECN *n, TLR *r)
 				out[k++] = b64[v & 63];
 		}
 		out[k] = 0;
-		left = (int64_t)expires - (n->h->now() + n->m.time_offset);
+		left = (int64_t)expires - (n->h->now() + n->home.m.time_offset);
 		if (left < 5)
 			left = 5;
 		if (left > 30)
@@ -701,23 +722,23 @@ static void migrate(ECN *n, int dc)
 	unsigned char b = (unsigned char)dc;
 	snprintf(t, sizeof t, "the number is at DC %d: moving there", dc);
 	say(n, t);
-	if (n->linked) {
-		tg_link_free(&n->l);
-		n->linked = 0;
+	if (n->home.linked) {
+		tg_link_free(&n->home.l);
+		n->home.linked = 0;
 	}
-	memset(n->m.auth_key, 0, sizeof n->m.auth_key);
-	n->m.have_key = 0;
-	n->m.dc = dc;
+	memset(n->home.m.auth_key, 0, sizeof n->home.m.auth_key);
+	n->home.m.have_key = 0;
+	n->home.m.dc = dc;
 	n->signed_in = 0;
-	n->inited = 0;
-	memset(n->req, 0, sizeof n->req);
-	n->nack = 0;
-	key_load(n);
-	dc_address(n, dc);
+	n->home.inited = 0;
+	memset(n->home.req, 0, sizeof n->home.req);
+	n->home.nack = 0;
+	key_load(n, &n->home);
+	dc_address(n, &n->home, dc);
 	if (n->h->save)
 		n->h->save(HOMEFILE, &b, 1);
 	n->resend_code = 1;
-	n->state = S_CONNECT;
+	n->home.state = S_CONNECT;
 	snprintf(t, sizeof t, "Moving to Telegram's data centre %d...", dc);
 	status(n, t);
 }
@@ -750,7 +771,7 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 	if ((!strncmp(msg, "PHONE_MIGRATE_", 14) || !strncmp(msg, "NETWORK_MIGRATE_", 16) ||
 	     !strncmp(msg, "USER_MIGRATE_", 13)) && kind == R_SENDCODE) {
 		int dc = atoi(strrchr(msg, '_') + 1);
-		if (dc >= 1 && dc <= 5 && dc != n->m.dc) {
+		if (dc >= 1 && dc <= 5 && dc != n->home.m.dc) {
 			migrate(n, dc);
 			return;
 		}
@@ -772,7 +793,86 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 
 /* ---------------- photos (DESIGN 3.5) ---------------- */
 
+static void file_close(ECN *n);
 static void photo_failed(ECN *n, const char *why);
+
+/* the file connection to a DC: opened (its key, if kept, loaded); one at a time */
+static void file_open(ECN *n, int dc)
+{
+	CONN *c = &n->file;
+	char t[48];
+	if (c->state != S_IDLE && c->m.dc == dc)
+		return;
+	file_close(n);
+	mtp_init(&c->m, dc, n->home.m.test);
+#ifdef TG_STANDIN
+	c->m.standin = n->home.m.standin;
+#endif
+	c->m.send = t_send;
+	c->m.ctx = c;
+	c->m.now = t_now;
+	c->m.log = n->h->log;
+	c->budget = 200;
+	c->authed = 0;
+	dc_address(n, c, dc);
+	key_load(n, c);
+	c->used = n->h->ms();
+	c->state = S_CONNECT;
+	snprintf(t, sizeof t, "a file connection to DC %d", dc);
+	say(n, t);
+}
+
+/* auth.exportedAuthorization (home's answer): taken to the file connection */
+static void file_import(ECN *n, TLR *r)
+{
+	TLOBJ o;
+	unsigned char *b;
+	const uint8_t *d;
+	uint32_t len;
+	uint64_t id;
+	TLW w;
+	if (tl_open(&o, r, -1) || o.ctor != TLC_auth_exportedAuthorization) {
+		n->exporting = 0;
+		photo_failed(n, "an answer EChat can't read");
+		return;
+	}
+	tl_field(&o, TLF_auth_exportedAuthorization_id);
+	id = tlr_long(r);
+	tl_took(&o);
+	tl_field(&o, TLF_auth_exportedAuthorization_bytes);
+	d = tlr_bytes(r, &len);
+	tl_took(&o);
+	if (tl_close(&o) || !d || len > 4096 || n->file.state != S_ONLINE) {
+		n->exporting = 0;
+		photo_failed(n, "an answer EChat can't read");
+		return;
+	}
+	b = malloc((size_t)len + 32);
+	if (!b) {
+		n->exporting = 0;
+		photo_failed(n, "there isn't the memory to ask for the photo");
+		return;
+	}
+	tlw_init(&w, b, (size_t)len + 32);
+	tlw_int(&w, (uint32_t)TL_auth_importAuthorization);
+	tlw_long(&w, id);
+	tlw_bytes(&w, d, len);
+	if (w.err || conn_call(n, &n->file, R_IMPORT, b, tlw_len(&w))) {
+		n->exporting = 0;
+		photo_failed(n, "there isn't the memory to ask for the photo");
+	}
+	memset(b, 0, (size_t)len + 32);
+	free(b);
+}
+
+/* auth.authorization on the file connection: its key is the account's there, kept so */
+static void file_imported(ECN *n)
+{
+	n->exporting = 0;
+	n->file.authed = 1;
+	key_save(n, &n->file);
+	say(n, "the file connection is authorized");
+}
 
 static PHOTO *photo_find(ECN *n, char kind, uint64_t peer, uint32_t msg)
 {
@@ -834,6 +934,8 @@ static void photo_event(ECN *n, const PHOTO *p, int big, unsigned char *buf, lon
 	n->qtext[k] = (char *)buf;
 }
 
+static void file_open(ECN *n, int dc);
+
 static void photo_part(ECN *n)
 {
 	unsigned char b[200];
@@ -848,8 +950,21 @@ static void photo_part(ECN *n)
 	tlw_bytes(&w, &n->dl.type[n->dl_big], 1);
 	tlw_long(&w, (uint64_t)n->dl_len);		/* offset */
 	tlw_int(&w, (uint32_t)PART);			/* limit */
-	if (w.err || api_call(n, R_FILE, b, tlw_len(&w)))
+	if (w.err || conn_call(n, n->dl_conn == DL_FILE ? &n->file : &n->home, R_FILE, b, tlw_len(&w)))
 		photo_failed(n, "there isn't the memory to ask for the photo");
+}
+
+/* the photo's parts asked for: at home, or through the file connection
+   to its DC (file_step asks once it is up and authorized) */
+static void photo_start(ECN *n)
+{
+	if (!n->dl.dc || n->dl.dc == n->home.m.dc) {
+		n->dl_conn = DL_HOME;
+		photo_part(n);
+	} else {
+		n->dl_conn = DL_WAIT;
+		file_open(n, n->dl.dc);
+	}
 }
 
 /* the next photo asked for, when none is coming */
@@ -862,10 +977,6 @@ static void photo_next(ECN *n)
 		memmove(n->want, n->want + 1, sizeof n->want[0] * (size_t)n->nwant);
 		if (!p)
 			continue;			/* gone from the ring meanwhile: asked again when shown */
-		if (p->dc && p->dc != n->m.dc) {
-			photo_event(n, p, big, 0, 0, "photos kept at another data centre come in a later EChat");
-			continue;
-		}
 		n->dl = *p;
 		n->dl_big = big;
 		if (!n->dl.type[big])
@@ -882,7 +993,7 @@ static void photo_next(ECN *n)
 		}
 		n->dl_len = 0;
 		n->dl_on = 1;
-		photo_part(n);
+		photo_start(n);
 	}
 }
 
@@ -893,6 +1004,32 @@ static void photo_failed(ECN *n, const char *why)
 	n->dl_on = 0;
 	photo_event(n, &n->dl, n->dl_big, 0, 0, why);
 	photo_next(n);
+}
+
+/* upload.getFile refused: at another DC (FILE_MIGRATE_X), taken there from
+   the start; an authorization the file connection's DC no longer knows,
+   brought again; anything else ends the photo */
+static void photo_error(ECN *n, int code, const char *msg)
+{
+	if (!n->dl_on)
+		return;
+	if (!strncmp(msg, "FILE_MIGRATE_", 13)) {
+		int dc = atoi(msg + 13);
+		if (dc >= 1 && dc <= 5 && dc != n->dl.dc) {
+			n->dl.dc = (unsigned char)dc;
+			n->dl_len = 0;
+			photo_start(n);
+			return;
+		}
+	}
+	if (code == 401 && n->dl_conn == DL_FILE && n->file.authed) {
+		n->file.authed = 0;
+		key_save(n, &n->file);
+		n->dl_len = 0;
+		n->dl_conn = DL_WAIT;
+		return;
+	}
+	photo_failed(n, !strncmp(msg, "FILE_REFERENCE_", 15) ? "that photo has to be asked for again" : msg);
 }
 
 /* upload.file: the part taken; the photo whole when a part comes short */
@@ -1312,21 +1449,21 @@ static void emit_chat(void *u, const ECN_CHAT *c)
 
 /* ---------------- what comes ---------------- */
 
-static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth);
+static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int depth);
 
-static void handle_body(ECN *n, const unsigned char *d, size_t len, uint64_t msg_id, uint32_t seq, int depth)
+static void handle_body(ECN *n, CONN *c, const unsigned char *d, size_t len, uint64_t msg_id, uint32_t seq, int depth)
 {
 	TLR r;
 	tlr_init(&r, d, len);
-	handle(n, &r, msg_id, seq, depth);
+	handle(n, c, &r, msg_id, seq, depth);
 }
 
-static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
+static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 {
 	uint32_t id = tlr_int(r);
 	REQ *q;
-	if ((seq & 1) && n->nack < ACKS)
-		n->ack[n->nack++] = msg_id;
+	if ((seq & 1) && c->nack < ACKS)
+		c->ack[c->nack++] = msg_id;
 	if (id == TL_MSG_CONTAINER && depth == 0) {
 		uint32_t i, count = tlr_int(r);
 		for (i = 0; i < count && !r->err && i < 1024; i++) {
@@ -1336,7 +1473,7 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 				say(n, "a container item that doesn't fit");
 				return;
 			}
-			handle_body(n, r->p, len, mid, sq, depth + 1);
+			handle_body(n, c, r->p, len, mid, sq, depth + 1);
 			r->p += len;
 		}
 		return;
@@ -1344,7 +1481,7 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 	switch (id) {
 	case TL_RPC_RESULT: {
 		uint32_t inner;
-		q = answered(n, tlr_long(r));
+		q = answered(c, tlr_long(r));
 		inner = tlr_int(r);
 		if (!q)
 			break;
@@ -1361,7 +1498,7 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 				id2 = tlr_int(&u);
 				u.p -= 4;		/* the readers take the object from its id */
 				q->kind = R_NONE;
-				n->inited = 1;
+				c->inited = 1;
 				if (kind == R_DIALOGS) {
 					if (tg_read_dialogs(&n->peers, &u, emit_chat, n) < 0)
 						event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
@@ -1374,6 +1511,10 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 					updates(n, &u, sent_find(n, q->random_id));
 				} else if (kind == R_FILE) {
 					photo_answer(n, &u);
+				} else if (kind == R_EXPORT) {
+					file_import(n, &u);
+				} else if (kind == R_IMPORT) {
+					file_imported(n);
 				} else if (kind >= R_SENDCODE && kind <= R_CHECKPW) {
 					sign_in_answer(n, kind, id2, &u);
 				}
@@ -1388,7 +1529,7 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 			int kind = q->kind;
 			q->kind = R_NONE;
 			if (kind >= R_SENDCODE)
-				n->inited = 1;		/* answered: initConnection went through */
+				c->inited = 1;		/* answered: initConnection went through */
 			if (inner == (uint32_t)TL_rpc_error) {
 				char t[120], msg[80];
 				uint32_t code = tlr_int(r);
@@ -1396,11 +1537,14 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 				snprintf(t, sizeof t, "rpc_error %lu %s", (unsigned long)code, msg);
 				say(n, t);
 				if (kind == R_FILE)
-					photo_failed(n, !strncmp(msg, "FILE_REFERENCE_", 15) ? "that photo has to be asked for again" : msg);
-				else if (kind >= R_SENDCODE)
+					photo_error(n, (int)code, msg);
+				else if (kind == R_EXPORT || kind == R_IMPORT) {
+					n->exporting = 0;
+					photo_failed(n, msg);
+				} else if (kind >= R_SENDCODE)
 					sign_in_error(n, kind, (int)code, msg);
 			} else if (kind == R_SALTS && inner == (uint32_t)TL_future_salts) {
-				n->got_salts = 1;
+				c->got_salts = 1;
 			} else if (kind >= R_SENDCODE && kind <= R_CHECKPW) {
 				r->p -= 4;
 				sign_in_answer(n, kind, inner, r);
@@ -1425,29 +1569,34 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 			} else if (kind == R_FILE) {
 				r->p -= 4;
 				photo_answer(n, r);
+			} else if (kind == R_EXPORT) {
+				r->p -= 4;
+				file_import(n, r);
+			} else if (kind == R_IMPORT) {
+				file_imported(n);
 			}
 		}
 		break;
 	}
 	case TL_future_salts:			/* it comes bare too, not in an rpc_result */
-		if ((q = answered(n, tlr_long(r))) != 0) {
+		if ((q = answered(c, tlr_long(r))) != 0) {
 			q->kind = R_NONE;
-			n->got_salts = 1;
+			c->got_salts = 1;
 		}
 		break;
 	case TL_pong:
-		if ((q = answered(n, tlr_long(r))) != 0) {
+		if ((q = answered(c, tlr_long(r))) != 0) {
 			q->kind = R_NONE;
-			n->got_pong = 1;
+			c->got_pong = 1;
 		}
 		break;
 	case TL_bad_server_salt: {
 		uint64_t bad = tlr_long(r);
 		tlr_int(r);
 		tlr_int(r);
-		n->m.salt = tlr_long(r);
+		c->m.salt = tlr_long(r);
 		if (!r->err)
-			send_again(n, bad);
+			send_again(c, bad);
 		break;
 	}
 	case TL_bad_msg_notification: {
@@ -1456,8 +1605,8 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 		tlr_int(r);
 		code = tlr_int(r);
 		if (code == 16 || code == 17) {		/* our clock: the server's, from its msg_id */
-			n->m.time_offset = (int64_t)(msg_id >> 32) - n->h->now();
-			send_again(n, bad);
+			c->m.time_offset = (int64_t)(msg_id >> 32) - n->h->now();
+			send_again(c, bad);
 		} else {
 			char t[60];
 			snprintf(t, sizeof t, "bad_msg_notification %lu", (unsigned long)code);
@@ -1468,10 +1617,10 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 	case TL_new_session_created:
 		tlr_long(r);
 		tlr_long(r);
-		n->m.salt = tlr_long(r);
+		c->m.salt = tlr_long(r);
 		break;
 	default:
-		if (tl_ctor_index(id) >= 0 && tl_ctors[tl_ctor_index(id)].type == TLT_Updates) {
+		if (c == &n->home && tl_ctor_index(id) >= 0 && tl_ctors[tl_ctor_index(id)].type == TLT_Updates) {
 			r->p -= 4;		/* pushed: a new message and the like */
 			updates(n, r, 0);
 		}
@@ -1490,29 +1639,29 @@ static ECN *tg_create(const ECN_HOST *host)
 	n->h = host;
 	now_host = host;
 	v = setting(n, "test");
-	mtp_init(&n->m, 2, v[0] == '1');
+	mtp_init(&n->home.m, 2, v[0] == '1');
 	{	/* the account's DC, where it was moved to; else 2 */
 		long len = 0;
 		unsigned char *b = host->load ? (unsigned char *)host->load(HOMEFILE, &len) : 0;
 		if (b && len == 1 && b[0] >= 1 && b[0] <= 5)
-			n->m.dc = b[0];
+			n->home.m.dc = b[0];
 		free(b);
 	}
 #ifdef TG_STANDIN
-	n->m.standin = setting(n, "standin")[0] == '1';
+	n->home.m.standin = setting(n, "standin")[0] == '1';
 #endif
-	n->m.send = t_send;
-	n->m.ctx = n;
-	n->m.now = t_now;
-	n->m.log = host->log;
+	n->home.m.send = t_send;
+	n->home.m.ctx = &n->home;
+	n->home.m.now = t_now;
+	n->home.m.log = host->log;
 	n->kind = !strcmp(setting(n, "transport"), "http") ? LINK_HTTP : LINK_TCP;
-	dc_address(n, n->m.dc);
-	n->budget = 200;
+	dc_address(n, &n->home, n->home.m.dc);
+	n->home.budget = 200;
 	if (tg_peers_init(&n->peers, 400)) {
 		free(n);
 		return 0;
 	}
-	key_load(n);
+	key_load(n, &n->home);
 	state_load(n);
 	return n;
 }
@@ -1522,8 +1671,10 @@ static void tg_destroy(ECN *n)
 	if (!n)
 		return;
 	state_save(n, 1);
-	if (n->linked)
-		tg_link_free(&n->l);
+	if (n->home.linked)
+		tg_link_free(&n->home.l);
+	file_close(n);
+	memset(&n->file.m, 0, sizeof n->file.m);
 	tg_peers_free(&n->peers);
 	if (n->srp) {
 		tg_srp_wipe(n->srp);
@@ -1537,30 +1688,68 @@ static void tg_destroy(ECN *n)
 			free(n->sent[i].text);
 		free(n->dl_buf);
 	}
-	memset(&n->m, 0, sizeof n->m);
-	memset(&n->job, 0, sizeof n->job);
+	memset(&n->home.m, 0, sizeof n->home.m);
+	memset(&n->home.job, 0, sizeof n->home.job);
 	free(n);
 }
 
 static int tg_start(ECN *n)
 {
-	if (n->state != S_IDLE && n->state != S_FAILED)
+	if (n->home.state != S_IDLE && n->home.state != S_FAILED)
 		return ECN_E_STATE;
-	n->state = S_CONNECT;
+	n->home.state = S_CONNECT;
 	status(n, "Connecting to Telegram...");
 	return ECN_OK;
 }
 
-static void online(ECN *n)
+static void conn_online(CONN *c)
 {
-	n->state = S_ONLINE;
-	n->got_salts = n->got_pong = n->said_online = 0;
-	n->inited = 0;
-	check_session(n);
+	c->state = S_ONLINE;
+	c->got_salts = c->got_pong = 0;
+	c->inited = 0;
+	check_session(c);
 }
 
-/* the key exchange's slices, for at most about ms */
-static void key_slices(ECN *n, unsigned ms)
+static void online(ECN *n)
+{
+	n->said_online = 0;
+	conn_online(&n->home);
+}
+
+/* the file connection closed: its buffers freed, its key kept */
+static void file_close(ECN *n)
+{
+	CONN *c = &n->file;
+	if (c->linked)
+		tg_link_free(&c->l);
+	c->linked = 0;
+	c->state = S_IDLE;
+	memset(c->req, 0, sizeof c->req);
+	c->nack = 0;
+	memset(&c->job, 0, sizeof c->job);
+}
+
+/* the file connection failed: closed, and the photo coming through it with it */
+static void file_failed(ECN *n, const char *why)
+{
+	char t[160];
+	snprintf(t, sizeof t, "the file connection: %s", why ? why : "?");
+	say(n, t);
+	file_close(n);
+	if (n->dl_on)
+		photo_failed(n, "the photo's data centre can't be reached");
+}
+
+static void conn_failed(ECN *n, CONN *c, const char *why)
+{
+	if (c == &n->home)
+		failed(n, why);
+	else
+		file_failed(n, why);
+}
+
+/* a connection's key exchange in slices, for at most about ms */
+static void key_slices(ECN *n, CONN *c, unsigned ms)
 {
 	unsigned long t0 = n->h->ms();
 	for (;;) {
@@ -1568,30 +1757,34 @@ static void key_slices(ECN *n, unsigned ms)
 		size_t len = 0;
 		unsigned long t1, took;
 		int r;
-		if (mtp_key_waits(&n->job) && !tg_link_packet(&n->l, &p, &len))
+		if (mtp_key_waits(&c->job) && !tg_link_packet(&c->l, &p, &len))
 			return;
 		t1 = n->h->ms();
-		r = mtp_key_step(&n->m, &n->job, p, len, n->budget);
+		r = mtp_key_step(&c->m, &c->job, p, len, c->budget);
 		took = n->h->ms() - t1;
 		/* the factoring's steps fitted to the slice */
 		if (!p && r == MTP_K_MORE) {
-			if (took < ms / 2 && n->budget < 1000000)
-				n->budget *= 2;
-			else if (took > ms && n->budget > 50)
-				n->budget /= 2;
+			if (took < ms / 2 && c->budget < 1000000)
+				c->budget *= 2;
+			else if (took > ms && c->budget > 50)
+				c->budget /= 2;
 		}
 		if (p)
-			tg_link_drop(&n->l);
+			tg_link_drop(&c->l);
 		if (r < 0) {
-			failed(n, n->m.err);
+			conn_failed(n, c, c->m.err);
 			return;
 		}
 		if (r == MTP_K_DONE) {
 			char t[80];
-			snprintf(t, sizeof t, "the key took %lu ms", n->h->ms() - n->t_key);
+			snprintf(t, sizeof t, "DC %d's key took %lu ms", c->m.dc, n->h->ms() - c->t_key);
 			say(n, t);
-			key_save(n);
-			online(n);
+			c->authed = 0;		/* a new key: no authorization yet */
+			key_save(n, c);
+			if (c == &n->home)
+				online(n);
+			else
+				conn_online(c);
 			return;
 		}
 		if (n->h->ms() - t0 >= ms)
@@ -1599,22 +1792,30 @@ static void key_slices(ECN *n, unsigned ms)
 	}
 }
 
-static void session_slices(ECN *n)
+/* a connection's packets read and handled; 0, or -1 when it failed */
+static int conn_read(ECN *n, CONN *c)
 {
 	unsigned char *p, *body;
 	size_t len, blen;
-	while (tg_link_packet(&n->l, &p, &len)) {
-		if (mtp_open(&n->m, p, len, &body, &blen)) {
-			tg_link_drop(&n->l);
-			failed(n, n->m.err);
-			return;
+	while (c->state == S_ONLINE && tg_link_packet(&c->l, &p, &len)) {
+		if (mtp_open(&c->m, p, len, &body, &blen)) {
+			tg_link_drop(&c->l);
+			conn_failed(n, c, c->m.err);
+			return -1;
 		}
-		handle_body(n, body, blen, n->m.in_msg_id, n->m.in_seq, 0);
-		tg_link_drop(&n->l);
+		handle_body(n, c, body, blen, c->m.in_msg_id, c->m.in_seq, 0);
+		tg_link_drop(&c->l);
 	}
-	send_acks(n);
+	send_acks(c);
+	return 0;
+}
+
+static void session_slices(ECN *n)
+{
+	if (conn_read(n, &n->home))
+		return;
 	state_save(n, 0);
-	if (n->got_salts && n->got_pong && !n->said_online) {
+	if (n->home.got_salts && n->home.got_pong && !n->said_online) {
 		n->said_online = 1;
 		status(n, "Online");
 		if (!setting(n, "api_id")[0]) {
@@ -1635,55 +1836,115 @@ static void session_slices(ECN *n)
 		srp_slices(n, 20);
 	if (n->qr_on && !n->signed_in && (long)(n->h->ms() - n->qr_next) >= 0)
 		qr_export(n);		/* the token's end: a new one, a new code on the screen */
-	if (n->kind == LINK_HTTP && tg_link_idle(&n->l))
-		http_wait(n);
+	if (n->kind == LINK_HTTP && tg_link_idle(&n->home.l))
+		http_wait(&n->home);
+}
+
+/* a connection's turn: connected, its key made or taken, its packets
+   read; 0, or -1 when it isn't up (yet) */
+static int conn_step(ECN *n, CONN *c, unsigned ms)
+{
+	int home = c == &n->home;
+	if (c->state == S_CONNECT) {
+		if (!c->linked) {
+			if (tg_link_init(&c->l, n->h, n->kind, c->server)) {
+				conn_failed(n, c, "there isn't the memory for the connection");
+				return -1;
+			}
+			c->linked = 1;
+		}
+		if (c->m.have_key) {
+			mtp_new_session(&c->m);
+			if (home)
+				online(n);
+			else
+				conn_online(c);
+		} else {
+			c->t_key = n->h->ms();
+			if (mtp_key_begin(&c->m, &c->job, MTP_DH_EXP_BITS)) {
+				conn_failed(n, c, c->m.err);
+				return -1;
+			}
+			c->state = S_KEY;
+			if (home)
+				status(n, "Making this Atari's key with Telegram (once)...");
+		}
+	}
+	if (c->state != S_KEY && c->state != S_ONLINE)
+		return -1;
+	if (tg_link_step(&c->l)) {
+		/* a kept key Telegram no longer knows (-404): a new one */
+		if (c->l.err == -404 && c->state == S_ONLINE) {
+			say(n, "the kept key was refused: a new one");
+			c->m.have_key = 0;
+			c->authed = 0;
+			c->l.err = 0;
+			tg_link_close(&c->l);
+			c->state = S_CONNECT;
+			return -1;
+		}
+		conn_failed(n, c, c->l.why);
+		return -1;
+	}
+	if (c->state == S_KEY)
+		key_slices(n, c, ms ? ms : 20);
+	else if (home)
+		session_slices(n);
+	else if (conn_read(n, c))
+		return -1;
+	if ((c->state == S_KEY || c->state == S_ONLINE) && tg_link_step(&c->l)) {
+		conn_failed(n, c, c->l.why);
+		return -1;
+	}
+	return c->state == S_ONLINE ? 0 : -1;
+}
+
+/* the file connection's turn: up, the account's authorization brought from
+   home (auth.exportAuthorization there, auth.importAuthorization here, once
+   and kept with the key), the photo's parts asked for; closed after 60 s
+   with nothing to fetch */
+static void file_step(ECN *n, unsigned ms)
+{
+	CONN *c = &n->file;
+	int i, waiting = 0;
+	if (c->state == S_IDLE)
+		return;
+	if (conn_step(n, c, ms))
+		return;
+	for (i = 0; i < REQS; i++)
+		waiting |= c->req[i].kind != R_NONE && c->req[i].kind != R_SALTS && c->req[i].kind != R_PING;
+	if (n->dl_on && n->dl_conn == DL_WAIT && c->got_salts && c->m.dc == n->dl.dc) {
+		if (c->authed) {
+			n->dl_conn = DL_FILE;
+			photo_part(n);
+		} else if (!n->exporting) {
+			unsigned char b[16];
+			TLW w;
+			tlw_init(&w, b, sizeof b);
+			tlw_int(&w, (uint32_t)TL_auth_exportAuthorization);
+			tlw_int(&w, (uint32_t)c->m.dc);
+			n->exporting = 1;
+			if (api_call(n, R_EXPORT, b, tlw_len(&w)))
+				photo_failed(n, "there isn't the memory to ask for the photo");
+		}
+	}
+	if (n->dl_on || waiting)
+		c->used = n->h->ms();
+	else if (n->h->ms() - c->used > 60000UL) {
+		say(n, "the file connection closed: idle");
+		file_close(n);
+		return;
+	}
+	if (n->kind == LINK_HTTP && waiting && tg_link_idle(&c->l))
+		http_wait(c);
 }
 
 static void tg_step(ECN *n, unsigned ms)
 {
 	now_host = n->h;
-	if (n->state == S_CONNECT) {
-		if (!n->linked) {
-			if (tg_link_init(&n->l, n->h, n->kind, n->server)) {
-				failed(n, "there isn't the memory for the connection");
-				return;
-			}
-			n->linked = 1;
-		}
-		if (n->m.have_key) {
-			mtp_new_session(&n->m);
-			online(n);
-		} else {
-			n->t_key = n->h->ms();
-			if (mtp_key_begin(&n->m, &n->job, MTP_DH_EXP_BITS)) {
-				failed(n, n->m.err);
-				return;
-			}
-			n->state = S_KEY;
-			status(n, "Making this Atari's key with Telegram (once)...");
-		}
-	}
-	if (n->state != S_KEY && n->state != S_ONLINE)
+	if (conn_step(n, &n->home, ms))
 		return;
-	if (tg_link_step(&n->l)) {
-		/* a kept key Telegram no longer knows (-404): a new one */
-		if (n->l.err == -404 && n->state == S_ONLINE) {
-			say(n, "the kept key was refused: a new one");
-			n->m.have_key = 0;
-			n->l.err = 0;
-			tg_link_close(&n->l);
-			n->state = S_CONNECT;
-			return;
-		}
-		failed(n, n->l.why);
-		return;
-	}
-	if (n->state == S_KEY)
-		key_slices(n, ms ? ms : 20);
-	else
-		session_slices(n);
-	if ((n->state == S_KEY || n->state == S_ONLINE) && tg_link_step(&n->l))
-		failed(n, n->l.why);
+	file_step(n, ms);
 }
 
 static int tg_poll(ECN *n, ECN_EVENT *ev)
@@ -1702,7 +1963,7 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 {
 	unsigned char b[256];
 	TLW w;
-	if (n->state != S_ONLINE || !n->said_online)
+	if (n->home.state != S_ONLINE || !n->said_online)
 		return ECN_E_STATE;
 	tlw_init(&w, b, sizeof b);
 	switch (what) {
@@ -1772,7 +2033,7 @@ static int tg_list(ECN *n, int off, int cnt)
 {
 	unsigned char b[64];
 	TLW w;
-	if (n->state != S_ONLINE || !n->signed_in)
+	if (n->home.state != S_ONLINE || !n->signed_in)
 		return ECN_E_STATE;
 	if (cnt <= 0 || cnt > 100)
 		cnt = 100;
@@ -1814,7 +2075,7 @@ static int tg_open(ECN *n, const char *chat, const char *before, int cnt)
 	char kind;
 	uint64_t id;
 	TLW w;
-	if (n->state != S_ONLINE || !n->signed_in)
+	if (n->home.state != S_ONLINE || !n->signed_in)
 		return ECN_E_STATE;
 	if (cnt <= 0 || cnt > 100)
 		cnt = 50;
@@ -1839,7 +2100,7 @@ static int tg_mark_read(ECN *n, const char *chat, const char *upto)
 	uint64_t id;
 	TG_PEER *p;
 	TLW w;
-	if (n->state != S_ONLINE || !n->signed_in)
+	if (n->home.state != S_ONLINE || !n->signed_in)
 		return ECN_E_STATE;
 	if (tg_chat_parse(chat, &kind, &id))
 		return ECN_E_STATE;
@@ -1870,7 +2131,7 @@ static int tg_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 	SENT *s = 0;
 	TLW w;
 	int i, r;
-	if (n->state != S_ONLINE || !n->signed_in)
+	if (n->home.state != S_ONLINE || !n->signed_in)
 		return ECN_E_STATE;
 	if (!tl || tl > 4096)
 		return ECN_E_STATE;
@@ -1923,7 +2184,7 @@ static int tg_get_photo(ECN *n, const char *chat, const char *msg, int big)
 	uint64_t peer;
 	uint32_t id = (uint32_t)atol(msg ? msg : "");
 	int i;
-	if (n->state != S_ONLINE || !n->signed_in)
+	if (n->home.state != S_ONLINE || !n->signed_in)
 		return ECN_E_STATE;
 	if (tg_chat_parse(chat, &kind, &peer) || !photo_find(n, kind, peer, id))
 		return ECN_E_STATE;
@@ -1952,9 +2213,13 @@ static void tg_stop(ECN *n)
 	int i;
 	n->nwant = 0;
 	if (n->dl_on) {
-		for (i = 0; i < REQS; i++)
-			if (n->req[i].kind == R_FILE)
-				n->req[i].kind = R_NONE;	/* its answer is let go */
+		for (i = 0; i < REQS; i++) {	/* their answers are let go */
+			if (n->home.req[i].kind == R_FILE || n->home.req[i].kind == R_EXPORT)
+				n->home.req[i].kind = R_NONE;
+			if (n->file.req[i].kind == R_FILE || n->file.req[i].kind == R_IMPORT)
+				n->file.req[i].kind = R_NONE;
+		}
+		n->exporting = 0;
 		free(n->dl_buf);
 		n->dl_buf = 0;
 		n->dl_on = 0;

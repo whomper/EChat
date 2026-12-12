@@ -28,7 +28,14 @@ for kind, port in (("tcp", tcp), ("http", http)):
     f = standin.photo_files()
     same = all(open(os.path.join("build", "mtplive_%s.jpg" % t), "rb").read() == f[t][2] for t in ("m", "x"))
     xs = sorted({c[2] for c in standin.DCS.calls if c[0] == "file" and c[1] == "x"})
-    ok = same and "photos: 4 asked for, 4 came whole" in r.stdout and xs == [0, 65536, 131072]
+    # Tom's, kept at DC 1: through a second connection, its authorization brought once and kept
+    at1 = {c[4] for c in standin.DCS.calls if c[0] == "file" and c[5] == 1}
+    ex = [c for c in standin.DCS.calls if c[0] in ("export", "import")]
+    ok = (same and "photos: 8 asked for, 8 came whole" in r.stdout and xs == [0, 65536, 131072] and
+          at1 == {7002} and ex == [("export", 1), ("import", 1)])
+    if not ok:
+        print("  photos at DC 1: %s; export and import: %s" % (sorted(at1), ex))
+    standin.DCS.calls[:] = [c for c in standin.DCS.calls if c[0] not in ("file", "export", "import")]
     print("itest %s photos: %s" % (kind, "PASS" if ok else "FAIL"))
     bad += not ok
     for t in ("m", "x"):
@@ -63,8 +70,12 @@ if not ok:
     print(r.stdout + r.stderr)
 bad += not ok
 keys = [c for c in standin.DCS.calls if c[0] == "auth_key"]
+files = [c for c in keys if standin.DCS.dc_of.get(c[1]) == 1]
 reads = [c for c in standin.DCS.calls if c[0] == "read" and c[1:] == ("u", 2001, 11)]
 print("itest: Ann's chat marked read up to 11: %s" % ("yes" if reads else "NO"))
 bad += not reads
-print("itest: %d auth keys made (one a run), %s" % (len(keys), "PASS" if not bad and len(keys) == 6 else "FAIL"))
-sys.exit(1 if bad or len(keys) != 6 else 0)
+# one key a run at home, and one at DC 1 for each run that fetched Tom's photo (tcp, http, another DC)
+ok = len(keys) - len(files) == 6 and len(files) == 3
+print("itest: %d auth keys made (one a run), %d of them for photos at DC 1: %s" %
+      (len(keys) - len(files), len(files), "PASS" if not bad and ok else "FAIL"))
+sys.exit(1 if bad or not ok else 0)
