@@ -68,6 +68,10 @@ typedef struct {
 	char *(*load)(const char *name, long *len);
 	int (*save)(const char *name, const void *data, long len);	/* kept encrypted (G 7.2) */
 	void (*log)(const char *line);	/* never a message, a code or a key (G 7.2) */
+	/* the program's settings for this network, by name ("" or NULL when not
+	   set): Telegram's "transport" (tcp, http), "test" (1: the test DCs),
+	   "server" (a stand-in's address, the rigs'), "api_id", "api_hash" */
+	const char *(*setting)(const char *name);
 	void *ctx;
 } ECN_HOST;
 

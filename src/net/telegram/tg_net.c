@@ -4,37 +4,68 @@
  * tg_net.c - Telegram as one of EChat's networks (src/net/net.h): MTProto 2.0
  * on the Atari (mtp.c, tl.c), the Direct connection.
  *
- * Phase 0 (10 Dec 2026): start() connects to the data centre and makes the
- * auth key (the part proven against Telegram's test DCs); sign-in needs the
- * api_id, which comes into the build from outside git (TG_API_ID and
- * TG_API_HASH, docs/DESIGN.md 4.6) and isn't here yet. The chat calls answer
- * ECN_E_NOTYET until phase 1a. Phase 1a also makes the key exchange a job in
- * slices: today it runs whole inside one step().
+ * Everything runs in slices from step(): the transport (tg_link.c) moves what
+ * it can, the key exchange (mtp_key_step) does one piece, pq's factoring as
+ * many steps as fit in the slice's time. The auth key is made once per data
+ * centre and kept (the host's save, encrypted: G 7.2), so later starts go
+ * straight to the encrypted session.
+ *
+ * After the key: MTProto's service messages (containers, rpc_result,
+ * bad_server_salt, bad_msg_notification, new_session_created, msgs_ack,
+ * pong, future_salts), the acks we owe, and on the HTTP transport the long
+ * poll (http_wait). The session is checked with get_future_salts and a ping
+ * before "Online". Signing in (phase 1a, step 6) needs the api_id, which
+ * comes from the host's settings; without it EChat says so.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../net.h"
 #include "mtp.h"
+#include "tl.h"
+#include "tg_link.h"
 
-#ifndef TG_API_ID
-#define TG_API_ID 0			/* given by the build (-DTG_API_ID=...), never in git */
-#endif
-#ifndef TG_TEST_DC
-#define TG_TEST_DC 0			/* 1: Telegram's test DCs (phase 0, the rigs) */
-#endif
+#define TL_MSG_CONTAINER 0x73f1f8dcUL
+#define TL_RPC_RESULT 0xf35c6d01UL
 
-enum { S_IDLE, S_CONNECT, S_KEY, S_SIGNIN, S_READY, S_FAILED };
+enum { S_IDLE, S_CONNECT, S_KEY, S_ONLINE, S_FAILED };
 
 #define QLEN 16
+#define REQS 8
+#define ACKS 64
+#define KEYFILE "TGKEY"
+
+/* a request sent and not answered: kept to send again (bad_server_salt) */
+typedef struct {
+	uint64_t id;
+	int kind;
+	size_t n;
+	unsigned char body[256];
+} REQ;
+enum { R_NONE, R_SALTS, R_PING, R_OTHER };
 
 struct ECN {
 	const ECN_HOST *h;
 	MTP m;
-	int sock, state;
+	TG_LINK l;
+	MTP_KEYJOB job;
+	int state, kind, linked;
+	char server[48];
+	unsigned long budget;		/* pq's steps in one slice, fitted to the slice's time */
+	unsigned long t_key;
+	REQ req[REQS];
+	uint64_t ack[ACKS];
+	int nack;
+	int got_salts, got_pong, said_online;
 	ECN_EVENT q[QLEN];
 	int qhead, qn;
 };
+
+static const char *setting(const ECN *n, const char *name)
+{
+	const char *v = n->h->setting ? n->h->setting(name) : 0;
+	return v ? v : "";
+}
 
 static void push(ECN *n, const ECN_EVENT *ev)
 {
@@ -44,54 +75,94 @@ static void push(ECN *n, const ECN_EVENT *ev)
 	}
 }
 
+static void event_text(ECN *n, int type, const char *text)
+{
+	ECN_EVENT ev;
+	memset(&ev, 0, sizeof ev);
+	ev.type = type;
+	snprintf(ev.text, sizeof ev.text, "%s", text);
+	push(n, &ev);
+}
+
 static void status(ECN *n, const char *text)
 {
-	ECN_EVENT ev;
-	memset(&ev, 0, sizeof ev);
-	ev.type = ECN_EV_STATUS;
-	snprintf(ev.text, sizeof ev.text, "%s", text);
-	push(n, &ev);
+	event_text(n, ECN_EV_STATUS, text);
 }
 
-static void error(ECN *n, const char *text)
+static void failed(ECN *n, const char *why)
 {
-	ECN_EVENT ev;
-	memset(&ev, 0, sizeof ev);
-	ev.type = ECN_EV_ERROR;
-	snprintf(ev.text, sizeof ev.text, "%s", text);
-	push(n, &ev);
+	char t[160];
+	snprintf(t, sizeof t, "Telegram: %s.", why);
+	n->state = S_FAILED;
+	if (n->linked)
+		tg_link_close(&n->l);
+	event_text(n, ECN_EV_ERROR, t);
+	status(n, "Offline");
 }
 
-/* mtp.c's transport hooks over the host's connection (whole reads and writes;
-   phase 1a: a job in slices) */
+static void say(ECN *n, const char *s)
+{
+	if (n->h->log)
+		n->h->log(s);
+}
+
+/* ---------------- the kept key ---------------- */
+
+static void put64(unsigned char *p, uint64_t v)
+{
+	int i;
+	for (i = 0; i < 8; i++)
+		p[i] = (unsigned char)(v >> (8 * i));
+}
+
+static uint64_t get64(const unsigned char *p)
+{
+	uint64_t v = 0;
+	int i;
+	for (i = 7; i >= 0; i--)
+		v = v << 8 | p[i];
+	return v;
+}
+
+#define KEYLEN (4 + 2 + 8 + 8 + 256)
+
+/* "TGK1", the DC, test or not, the key's id, the salt, the key */
+static void key_save(ECN *n)
+{
+	unsigned char b[KEYLEN];
+	memcpy(b, "TGK1", 4);
+	b[4] = (unsigned char)n->m.dc;
+	b[5] = (unsigned char)n->m.test;
+	put64(b + 6, n->m.auth_key_id);
+	put64(b + 14, n->m.salt);
+	memcpy(b + 22, n->m.auth_key, 256);
+	if (n->h->save)
+		n->h->save(KEYFILE, b, sizeof b);
+	memset(b, 0, sizeof b);
+}
+
+static void key_load(ECN *n)
+{
+	long len = 0;
+	unsigned char *b = n->h->load ? (unsigned char *)n->h->load(KEYFILE, &len) : 0;
+	if (b && len == KEYLEN && !memcmp(b, "TGK1", 4) && b[4] == n->m.dc && b[5] == n->m.test) {
+		n->m.auth_key_id = get64(b + 6);
+		n->m.salt = get64(b + 14);
+		memcpy(n->m.auth_key, b + 22, 256);
+		n->m.have_key = 1;
+	}
+	if (b) {
+		memset(b, 0, (size_t)len);
+		free(b);
+	}
+}
+
+/* ---------------- sending ---------------- */
+
 static int t_send(void *c, const void *d, size_t len)
 {
 	ECN *n = c;
-	const char *p = d;
-	unsigned long t0 = n->h->ms();
-	while (len) {
-		long k = n->h->write(n->sock, p, (long)len);
-		if (k < 0 || n->h->ms() - t0 > 60000)
-			return -1;
-		p += k;
-		len -= (size_t)k;
-	}
-	return 0;
-}
-
-static int t_recv(void *c, void *d, size_t len)
-{
-	ECN *n = c;
-	char *p = d;
-	unsigned long t0 = n->h->ms();
-	while (len) {
-		long k = n->h->read(n->sock, p, (long)len);
-		if (k < 0 || n->h->ms() - t0 > 60000)
-			return -1;
-		p += k;
-		len -= (size_t)k;
-	}
-	return 0;
+	return tg_link_send(&n->l, d, len);
 }
 
 static const ECN_HOST *now_host;
@@ -100,19 +171,201 @@ static int64_t t_now(void)
 	return now_host->now();
 }
 
+static int send_req(ECN *n, int kind, const unsigned char *b, size_t len)
+{
+	REQ *r = 0;
+	int i;
+	for (i = 0; i < REQS && !r; i++)
+		if (n->req[i].kind == R_NONE || n->req[i].kind == kind)
+			r = &n->req[i];
+	if (!r)
+		r = &n->req[0];
+	r->kind = kind;
+	r->n = len <= sizeof r->body ? len : 0;	/* too big to keep: not sent again */
+	memcpy(r->body, b, r->n);
+	return mtp_send(&n->m, b, len, 1, &r->id);
+}
+
+static void send_again(ECN *n, uint64_t bad)
+{
+	int i;
+	for (i = 0; i < REQS; i++)
+		if (n->req[i].kind != R_NONE && n->req[i].id == bad && n->req[i].n)
+			mtp_send(&n->m, n->req[i].body, n->req[i].n, 1, &n->req[i].id);
+}
+
+static REQ *answered(ECN *n, uint64_t id)
+{
+	int i;
+	for (i = 0; i < REQS; i++)
+		if (n->req[i].kind != R_NONE && n->req[i].id == id)
+			return &n->req[i];
+	return 0;
+}
+
+static void check_session(ECN *n)
+{
+	unsigned char b[16];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_get_future_salts);
+	tlw_int(&w, 4);
+	send_req(n, R_SALTS, b, tlw_len(&w));
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_ping_delay_disconnect);
+	tlw_long(&w, 0x41455241ULL);		/* "AERA" */
+	tlw_int(&w, 75);
+	send_req(n, R_PING, b, tlw_len(&w));
+}
+
+static void send_acks(ECN *n)
+{
+	unsigned char b[16 + ACKS * 8];
+	TLW w;
+	int i;
+	if (!n->nack)
+		return;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_msgs_ack);
+	tlw_int(&w, 0x1cb5c415UL);
+	tlw_int(&w, (uint32_t)n->nack);
+	for (i = 0; i < n->nack; i++)
+		tlw_long(&w, n->ack[i]);
+	mtp_send(&n->m, b, tlw_len(&w), 0, 0);
+	n->nack = 0;
+}
+
+/* the long poll on the HTTP transport: the server answers when it has something */
+static void http_wait(ECN *n)
+{
+	unsigned char b[16];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_http_wait);
+	tlw_int(&w, 0);
+	tlw_int(&w, 0);
+	tlw_int(&w, 25000);
+	mtp_send(&n->m, b, tlw_len(&w), 0, 0);
+}
+
+/* ---------------- what comes ---------------- */
+
+static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth);
+
+static void handle_body(ECN *n, const unsigned char *d, size_t len, uint64_t msg_id, uint32_t seq, int depth)
+{
+	TLR r;
+	tlr_init(&r, d, len);
+	handle(n, &r, msg_id, seq, depth);
+}
+
+static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
+{
+	uint32_t id = tlr_int(r);
+	REQ *q;
+	if ((seq & 1) && n->nack < ACKS)
+		n->ack[n->nack++] = msg_id;
+	if (id == TL_MSG_CONTAINER && depth == 0) {
+		uint32_t i, count = tlr_int(r);
+		for (i = 0; i < count && !r->err && i < 1024; i++) {
+			uint64_t mid = tlr_long(r);
+			uint32_t sq = tlr_int(r), len = tlr_int(r);
+			if (r->err || len > (uint32_t)(r->end - r->p) || len % 4) {
+				say(n, "a container item that doesn't fit");
+				return;
+			}
+			handle_body(n, r->p, len, mid, sq, depth + 1);
+			r->p += len;
+		}
+		return;
+	}
+	switch (id) {
+	case TL_RPC_RESULT: {
+		uint32_t inner;
+		q = answered(n, tlr_long(r));
+		inner = tlr_int(r);
+		if (!q)
+			break;
+		if (inner == (uint32_t)TL_rpc_error) {
+			char t[120], msg[80];
+			uint32_t code = tlr_int(r);
+			tlr_string(r, msg, sizeof msg);
+			snprintf(t, sizeof t, "rpc_error %lu %s", (unsigned long)code, msg);
+			say(n, t);
+		} else if (q->kind == R_SALTS && inner == (uint32_t)TL_future_salts) {
+			n->got_salts = 1;
+		}
+		q->kind = R_NONE;
+		break;
+	}
+	case TL_future_salts:			/* it comes bare too, not in an rpc_result */
+		if ((q = answered(n, tlr_long(r))) != 0) {
+			q->kind = R_NONE;
+			n->got_salts = 1;
+		}
+		break;
+	case TL_pong:
+		if ((q = answered(n, tlr_long(r))) != 0) {
+			q->kind = R_NONE;
+			n->got_pong = 1;
+		}
+		break;
+	case TL_bad_server_salt: {
+		uint64_t bad = tlr_long(r);
+		tlr_int(r);
+		tlr_int(r);
+		n->m.salt = tlr_long(r);
+		if (!r->err)
+			send_again(n, bad);
+		break;
+	}
+	case TL_bad_msg_notification: {
+		uint64_t bad = tlr_long(r);
+		uint32_t code;
+		tlr_int(r);
+		code = tlr_int(r);
+		if (code == 16 || code == 17) {		/* our clock: the server's, from its msg_id */
+			n->m.time_offset = (int64_t)(msg_id >> 32) - n->h->now();
+			send_again(n, bad);
+		} else {
+			char t[60];
+			snprintf(t, sizeof t, "bad_msg_notification %lu", (unsigned long)code);
+			say(n, t);
+		}
+		break;
+	}
+	case TL_new_session_created:
+		tlr_long(r);
+		tlr_long(r);
+		n->m.salt = tlr_long(r);
+		break;
+	default:
+		break;
+	}
+}
+
+/* ---------------- the network's calls ---------------- */
+
 static ECN *tg_create(const ECN_HOST *host)
 {
 	ECN *n = calloc(1, sizeof *n);
+	const char *v;
 	if (!n)
 		return 0;
 	n->h = host;
-	n->sock = -1;
-	mtp_init(&n->m, 2, TG_TEST_DC);
+	now_host = host;
+	v = setting(n, "test");
+	mtp_init(&n->m, 2, v[0] == '1');
 	n->m.send = t_send;
-	n->m.recv = t_recv;
 	n->m.ctx = n;
 	n->m.now = t_now;
 	n->m.log = host->log;
+	n->kind = !strcmp(setting(n, "transport"), "http") ? LINK_HTTP : LINK_TCP;
+	v = setting(n, "server");
+	/* DC 2: the test DC's address, or the main one's (help.getConfig's list later) */
+	snprintf(n->server, sizeof n->server, "%s", v[0] ? v : n->m.test ? "149.154.167.40" : "149.154.167.50");
+	n->budget = 200;
+	key_load(n);
 	return n;
 }
 
@@ -120,9 +373,10 @@ static void tg_destroy(ECN *n)
 {
 	if (!n)
 		return;
-	if (n->sock >= 0)
-		n->h->close(n->sock);
-	memset(n->m.auth_key, 0, sizeof n->m.auth_key);
+	if (n->linked)
+		tg_link_free(&n->l);
+	memset(&n->m, 0, sizeof n->m);
+	memset(&n->job, 0, sizeof n->job);
 	free(n);
 }
 
@@ -135,46 +389,130 @@ static int tg_start(ECN *n)
 	return ECN_OK;
 }
 
-static void tg_step(ECN *n, unsigned ms)
+static void online(ECN *n)
 {
-	(void)ms;
-	now_host = n->h;
-	switch (n->state) {
-	case S_CONNECT:
-		/* DC 2: the test DC's address, or the main one's (help.getConfig's list in 1a) */
-		n->sock = n->h->open(TG_TEST_DC ? "149.154.167.40" : "149.154.167.50", 443);
-		if (n->sock < 0) {
-			n->state = S_FAILED;
-			error(n, "Telegram doesn't answer: is the network on?");
+	n->state = S_ONLINE;
+	n->got_salts = n->got_pong = n->said_online = 0;
+	check_session(n);
+}
+
+/* the key exchange's slices, for at most about ms */
+static void key_slices(ECN *n, unsigned ms)
+{
+	unsigned long t0 = n->h->ms();
+	for (;;) {
+		unsigned char *p = 0;
+		size_t len = 0;
+		unsigned long t1, took;
+		int r;
+		if (mtp_key_waits(&n->job) && !tg_link_packet(&n->l, &p, &len))
+			return;
+		t1 = n->h->ms();
+		r = mtp_key_step(&n->m, &n->job, p, len, n->budget);
+		took = n->h->ms() - t1;
+		/* the factoring's steps fitted to the slice */
+		if (!p && r == MTP_K_MORE) {
+			if (took < ms / 2 && n->budget < 1000000)
+				n->budget *= 2;
+			else if (took > ms && n->budget > 50)
+				n->budget /= 2;
+		}
+		if (p)
+			tg_link_drop(&n->l);
+		if (r < 0) {
+			failed(n, n->m.err);
 			return;
 		}
-		n->state = S_KEY;
-		status(n, "Making this Atari's key with Telegram...");
-		return;
-	case S_KEY:
-		if (mtp_create_key(&n->m, MTP_DH_EXP_BITS)) {
-			n->state = S_FAILED;
-			error(n, n->m.err);
+		if (r == MTP_K_DONE) {
+			char t[80];
+			snprintf(t, sizeof t, "the key took %lu ms", n->h->ms() - n->t_key);
+			say(n, t);
+			key_save(n);
+			online(n);
 			return;
 		}
-		n->state = S_SIGNIN;
-		return;
-	case S_SIGNIN:
-		if (!TG_API_ID) {
-			n->state = S_FAILED;
-			error(n, "This build of EChat has no Telegram api_id yet: signing in waits for it.");
+		if (n->h->ms() - t0 >= ms)
+			return;
+	}
+}
+
+static void session_slices(ECN *n)
+{
+	unsigned char *p, *body;
+	size_t len, blen;
+	while (tg_link_packet(&n->l, &p, &len)) {
+		if (mtp_open(&n->m, p, len, &body, &blen)) {
+			tg_link_drop(&n->l);
+			failed(n, n->m.err);
 			return;
 		}
-		{
+		handle_body(n, body, blen, n->m.in_msg_id, n->m.in_seq, 0);
+		tg_link_drop(&n->l);
+	}
+	send_acks(n);
+	if (n->got_salts && n->got_pong && !n->said_online) {
+		n->said_online = 1;
+		status(n, "Online");
+		if (!setting(n, "api_id")[0]) {
+			event_text(n, ECN_EV_ERROR,
+				   "Telegram: this EChat has no api_id yet, so it can't sign in. The connection works.");
+		} else {
 			ECN_EVENT ev;
 			memset(&ev, 0, sizeof ev);
 			ev.type = ECN_EV_SIGNIN;
 			ev.ask = ECN_ASK_PHONE;
 			push(n, &ev);
 		}
-		n->state = S_READY;
+	}
+	if (n->kind == LINK_HTTP && tg_link_idle(&n->l))
+		http_wait(n);
+}
+
+static void tg_step(ECN *n, unsigned ms)
+{
+	now_host = n->h;
+	if (n->state == S_CONNECT) {
+		if (!n->linked) {
+			if (tg_link_init(&n->l, n->h, n->kind, n->server)) {
+				failed(n, "there isn't the memory for the connection");
+				return;
+			}
+			n->linked = 1;
+		}
+		if (n->m.have_key) {
+			mtp_new_session(&n->m);
+			online(n);
+		} else {
+			n->t_key = n->h->ms();
+			if (mtp_key_begin(&n->m, &n->job, MTP_DH_EXP_BITS)) {
+				failed(n, n->m.err);
+				return;
+			}
+			n->state = S_KEY;
+			status(n, "Making this Atari's key with Telegram (once)...");
+		}
+	}
+	if (n->state != S_KEY && n->state != S_ONLINE)
+		return;
+	if (tg_link_step(&n->l)) {
+		/* a kept key Telegram no longer knows (-404): a new one */
+		if (n->l.err == -404 && n->state == S_ONLINE) {
+			say(n, "the kept key was refused: a new one");
+			n->m.have_key = 0;
+			n->l.err = 0;
+			tg_link_close(&n->l);
+			n->state = S_CONNECT;
+			return;
+		}
+		failed(n, n->l.why);
 		return;
 	}
+	if (n->state == S_KEY)
+		key_slices(n, ms ? ms : 20);
+	else
+		session_slices(n);
+	if ((n->state == S_KEY || n->state == S_ONLINE) && tg_link_step(&n->l))
+		failed(n, n->l.why);
 }
 
 static int tg_poll(ECN *n, ECN_EVENT *ev)
@@ -187,7 +525,7 @@ static int tg_poll(ECN *n, ECN_EVENT *ev)
 	return 1;
 }
 
-/* phase 1a */
+/* phase 1a, step 6 */
 static int tg_sign_in(ECN *n, int ask, const char *text) { (void)n; (void)ask; (void)text; return ECN_E_NOTYET; }
 static int tg_sign_out(ECN *n) { (void)n; return ECN_E_NOTYET; }
 static int tg_list(ECN *n, int off, int cnt) { (void)n; (void)off; (void)cnt; return ECN_E_NOTYET; }

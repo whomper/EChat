@@ -30,7 +30,8 @@ static int64_t h_now(void) { return 1796900000; }
 static char *h_load(const char *name, long *len) { (void)name; *len = 0; return 0; }
 static int h_save(const char *name, const void *d, long len) { (void)name; (void)d; (void)len; return 0; }
 static void h_log(const char *l) { (void)l; }
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, 0 };
+static const char *h_setting(const char *name) { (void)name; return ""; }
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0 };
 
 int main(void)
 {

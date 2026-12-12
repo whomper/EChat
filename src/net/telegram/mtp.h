@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * mtp.h - MTProto 2.0 for EChat's Direct connection: the TCP "intermediate"
- * transport, the auth key's creation, and the encrypted message layer
- * (docs/DESIGN.md 3.1, 3.3). Portable C: the same file on the Atari and on
- * the build machine, which signs in from Linux against Telegram's test DCs.
+ * mtp.h - MTProto 2.0 for EChat's Direct connection: the auth key's creation
+ * as a job in slices, and the encrypted message layer (docs/DESIGN.md 3.1,
+ * 3.3). Portable C: the same file on the Atari and on the build machine.
  *
- * The network and the clock are the caller's (hooks below): on the Atari
- * common's conn layer in slices, on the build machine plain sockets.
+ * It deals in whole packets: the caller's send hook takes one to the
+ * transport (tg_link.c frames it), and each packet that comes is handed to
+ * mtp_key_step() during the key exchange, then to mtp_open().
  */
 #ifndef MTP_H
 #define MTP_H
@@ -24,16 +24,14 @@
 #endif
 
 typedef struct {
-	/* the caller's: write all n bytes (0 on success); read exactly n bytes (0) */
-	int (*send)(void *ctx, const void *d, size_t n);
-	int (*recv)(void *ctx, void *d, size_t n);
+	/* the caller's: one whole packet to the transport (0 on success) */
+	int (*send)(void *ctx, const void *packet, size_t n);
 	void *ctx;
 	int64_t (*now)(void);		/* Unix time, seconds; may be wrong: we keep an offset */
 	void (*log)(const char *line);	/* may be NULL */
 
 	int dc;				/* 1..5; the test DCs are dc + 10000 in p_q_inner_data_dc */
 	int test;
-	int started;			/* the transport's first bytes sent */
 
 	unsigned char auth_key[256];
 	uint64_t auth_key_id;
@@ -43,7 +41,7 @@ typedef struct {
 	uint64_t last_msg_id;
 	uint32_t content_sent;		/* content-related messages sent this session (seq_no) */
 
-	/* what the last mtp_recv gave */
+	/* what the last mtp_open gave */
 	uint64_t in_msg_id;
 	uint32_t in_seq;
 
@@ -51,16 +49,49 @@ typedef struct {
 	char err[160];
 } MTP;
 
+/* pq's factoring (mtp_pq.c) as a job */
+typedef struct {
+	uint64_t n, ninv;		/* ninv = -n^-1 mod 2^64 */
+} MTP_MONT;
+typedef struct {
+	MTP_MONT m;
+	uint64_t c, y, x, ys, qq, g, r, k, i;
+	int ph;
+} MTP_FACTOR;
+int mtp_factor_begin(MTP_FACTOR *f, uint64_t pq);
+/* at most `budget` steps: 1 and *p < *q when done, 0 for more, -1 when it can't */
+int mtp_factor_step(MTP_FACTOR *f, unsigned long budget, uint32_t *p, uint32_t *q);
+
+/* the auth key's creation (3.1) as a job */
+typedef struct {
+	int state, exp_bits;
+	unsigned char nonce[16], server_nonce[16], new_nonce[32];
+	unsigned char pqs[8];
+	uint32_t pqlen, p, q, g;
+	MTP_FACTOR f;
+	unsigned char key[32], iv[32];		/* the temporary AES key from the nonces */
+	unsigned char g_a[256], b[256], g_b[256], auth_key[256];
+	int64_t server_time;
+} MTP_KEYJOB;
+enum { MTP_K_DONE = 0, MTP_K_WAIT = 1, MTP_K_MORE = 2 };
+
 void mtp_init(MTP *m, int dc, int test);
-/* make the auth key with the DC (3.1): 0, or -1 with m->err */
-int mtp_create_key(MTP *m, int exp_bits);
+/* start it: req_pq_multi goes out. 0, or -1 with m->err */
+int mtp_key_begin(MTP *m, MTP_KEYJOB *j, int exp_bits);
+/* the job's next slice: MTP_K_WAIT wants the next packet (pkt, n), MTP_K_MORE
+   is to be called again (pkt NULL), MTP_K_DONE: m has its key; -1 with
+   m->err. `budget` bounds pq's factoring steps in one call (an exponentiation
+   is one call, on the DSP where there is one) */
+int mtp_key_step(MTP *m, MTP_KEYJOB *j, const unsigned char *pkt, size_t n, unsigned long budget);
+/* the job's slice that comes next: 1 when it waits for a packet */
+int mtp_key_waits(const MTP_KEYJOB *j);
 /* a new session (a new session_id; the key and salt kept) */
 void mtp_new_session(MTP *m);
 /* send one message (encrypted); content: 1 for a call or anything answered,
    0 for msgs_ack and the like; the message's id in *msg_id */
 int mtp_send(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id);
-/* receive one message, checked and decrypted: its body in buf[0..*n) */
-int mtp_recv(MTP *m, unsigned char *buf, size_t max, size_t *n);
+/* a packet that came, checked and decrypted in place: its body at *body, *n bytes */
+int mtp_open(MTP *m, unsigned char *pkt, size_t len, unsigned char **body, size_t *n);
 /* a new msg_id now (for the caller's containers) */
 uint64_t mtp_msg_id(MTP *m);
 

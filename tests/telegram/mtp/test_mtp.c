@@ -42,7 +42,7 @@ static int unhex(const char *h, unsigned char *out, size_t max)
 
 /* ---- a loopback "connection" ---- */
 static unsigned char pipe_buf[1 << 21];
-static size_t pipe_w, pipe_r;
+static size_t pipe_w;
 static int lo_send(void *c, const void *d, size_t n)
 {
 	(void)c;
@@ -50,15 +50,6 @@ static int lo_send(void *c, const void *d, size_t n)
 		return -1;
 	memcpy(pipe_buf + pipe_w, d, n);
 	pipe_w += n;
-	return 0;
-}
-static int lo_recv(void *c, void *d, size_t n)
-{
-	(void)c;
-	if (pipe_r + n > pipe_w)
-		return -1;
-	memcpy(d, pipe_buf + pipe_r, n);
-	pipe_r += n;
 	return 0;
 }
 static int64_t fixed_now(void)
@@ -123,6 +114,14 @@ int main(int argc, char **argv)
 			sscanf(t[1], "%u", &p0);
 			sscanf(t[2], "%u", &q0);
 			check(mtp_factor(pq, &p, &q) == 0 && p == p0 && q == q0, "factor");
+			{	/* the same in slices of 7 steps, as the window's turns run it */
+				MTP_FACTOR f;
+				int r = mtp_factor_begin(&f, pq), slices = 0;
+				p = q = 0;
+				while (!r && !(r = mtp_factor_step(&f, 7, &p, &q)))
+					slices++;
+				check(r == 1 && p == p0 && q == q0 && slices > 1, "factor in slices");
+			}
 		} else if (!strcmp(kind, "ige")) {	/* key iv plain cipher */
 			na = unhex(t[0], a, sizeof a);
 			nb = unhex(t[1], b, sizeof b);
@@ -175,13 +174,12 @@ int main(int argc, char **argv)
 
 	{	/* the message layer, both ways, through a loopback */
 		MTP m;
-		unsigned char body[64], back[256], pkt[4096], key[32], iv[32], big[32];
+		unsigned char body[64], pkt[4096], copy[4096], key[32], iv[32], big[32], *back;
 		size_t n, len, i;
 		uint64_t id;
 		int refused = 0, tried = 0;
 		mtp_init(&m, 2, 1);
 		m.send = lo_send;
-		m.recv = lo_recv;
 		m.now = fixed_now;
 		mc_random(m.auth_key, 256);
 		m.auth_key_id = 0x1122334455667788ULL;
@@ -191,9 +189,9 @@ int main(int argc, char **argv)
 		for (i = 0; i < sizeof body; i++)
 			body[i] = (unsigned char)i;
 		check(mtp_send(&m, body, sizeof body, 1, &id) == 0, "mtp_send");
-		/* as Telegram reads it: skip the transport's 0xee x4 and length */
-		len = pipe_w - 8;
-		memcpy(pkt, pipe_buf + 8, len);
+		/* as Telegram reads it: the packet, its framing the transport's */
+		len = pipe_w;
+		memcpy(pkt, pipe_buf, len);
 		mtp_kdf2(m.auth_key, pkt + 8, 0, key, iv);
 		mc_aes_ige(key, iv, pkt + 24, len - 24, 0);
 		mc_sha256(m.auth_key + 88, 32, pkt + 24, len - 24, 0, 0, big);
@@ -201,20 +199,16 @@ int main(int argc, char **argv)
 		check(!memcmp(pkt + 24 + 32, body, sizeof body) && (id & 3) == 0, "the server reads our body");
 		check(pkt[24 + 24] == 1, "a content message's seq_no is 1");
 		/* a server message back */
-		pipe_w = pipe_r = 0;
-		n = server_message(&m, body, 40, ((uint64_t)1796900000 << 32) | 1, pkt);
-		memcpy(pipe_buf, pkt, n);
-		pipe_w = n;
-		check(mtp_recv(&m, back, sizeof back, &len) == 0 && len == 40 && !memcmp(back, body, 40),
-		      "mtp_recv reads the server's message");
-		/* every byte changed after the length: refused */
-		for (i = 4; i < n; i++) {
-			pipe_w = pipe_r = 0;
-			memcpy(pipe_buf, pkt, n);
-			pipe_buf[i] ^= 0x41;
-			pipe_w = n;
+		n = server_message(&m, body, 40, ((uint64_t)1796900000 << 32) | 1, pkt) - 4;
+		memcpy(copy, pkt + 4, n);
+		check(mtp_open(&m, copy, n, &back, &len) == 0 && len == 40 && !memcmp(back, body, 40),
+		      "mtp_open reads the server's message");
+		/* every byte changed: refused */
+		for (i = 0; i < n; i++) {
+			memcpy(copy, pkt + 4, n);
+			copy[i] ^= 0x41;
 			tried++;
-			refused += mtp_recv(&m, back, sizeof back, &len) != 0;
+			refused += mtp_open(&m, copy, n, &back, &len) != 0;
 		}
 		check(refused == tried, "every changed byte refused");
 		printf("message layer: %d of %d changed messages refused\n", refused, tried);

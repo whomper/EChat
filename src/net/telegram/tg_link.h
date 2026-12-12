@@ -1,0 +1,67 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 AERA | Erez Yaary */
+/*
+ * tg_link.h - MTProto's transport to one data centre, in slices: whole
+ * packets in and out over the host's non-blocking connections (net.h's
+ * ECN_HOST). Two kinds:
+ *   LINK_TCP   the TCP "intermediate" transport (0xeeeeeeee, then each
+ *              packet after its length), port 443: the Atari's way;
+ *   LINK_HTTP  each packet POSTed to http://DC/api, the answer the next
+ *              packet (port 80): for networks that pass only the web, and
+ *              the build machine's cloud containers.
+ * Nothing blocks: tg_link_step() moves what it can and returns.
+ */
+#ifndef TG_LINK_H
+#define TG_LINK_H
+#include <stddef.h>
+#include "../net.h"
+#include "mtp.h"
+
+enum { LINK_TCP, LINK_HTTP };
+
+#define LINK_OUTQ 8			/* packets waiting to go (HTTP: one a request) */
+
+typedef struct {
+	const ECN_HOST *h;
+	int kind, sock;
+	char host[48];
+	int port;
+	int started;			/* TCP: the 0xeeeeeeee sent */
+
+	/* out: packets queued, each [4-byte length][bytes] */
+	unsigned char *out;
+	size_t out_n, out_sent;		/* bytes queued; of them sent (TCP: as a stream) */
+	int out_packets;
+
+	/* in: what came; whole packets at in[0] as [4-byte length][bytes] (HTTP's body put so too) */
+	unsigned char *in;
+	size_t in_n;
+
+	/* HTTP: the request in flight */
+	int http_busy;			/* 1: posted, waiting for the answer */
+	size_t req_len;			/* the request at the queue's head, header and packet; 0: not made yet */
+	int retried;
+	size_t http_head;		/* the answer's header bytes seen, before the body */
+	long http_len;			/* its Content-Length; -1 until the headers are in */
+	int http_status;
+	unsigned long t_last;		/* ms of the last byte either way, for the timeout */
+
+	int err;			/* the transport's error code (Telegram's, e.g. -404), or -1 */
+	char why[80];
+} TG_LINK;
+
+/* buffers of MTP_MAXPACKET + 1 KB each from malloc; 0 or -1 */
+int tg_link_init(TG_LINK *l, const ECN_HOST *h, int kind, const char *host);
+void tg_link_free(TG_LINK *l);
+/* queue one packet (copied); 0, or -1 when there is no room */
+int tg_link_send(TG_LINK *l, const void *d, size_t n);
+/* move bytes: 0 while all is well, -1 when the connection failed (l->why) */
+int tg_link_step(TG_LINK *l);
+/* the packet at the head of what came: 1 and *p, *n; it stays until tg_link_drop */
+int tg_link_packet(TG_LINK *l, unsigned char **p, size_t *n);
+void tg_link_drop(TG_LINK *l);
+/* nothing waiting to go and no answer awaited */
+int tg_link_idle(const TG_LINK *l);
+void tg_link_close(TG_LINK *l);
+
+#endif

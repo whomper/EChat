@@ -52,7 +52,7 @@ BEAR = $(COMMON)/third_party/bearssl
 BEAR_SRC = $(shell find $(BEAR)/src -name '*.c')
 BEAR_OBJ = $(patsubst $(BEAR)/src/%.c,$(B)/bear/%.o,$(BEAR_SRC))
 HOSTINC = -I$(BEAR)/inc -I$(BEAR)/src -I$(TG) -Isrc/net
-MTP_CORE = $(TG)/mtp.c $(TG)/mtp_pq.c $(TG)/mtp_keys.c $(TG)/tl.c $(TG)/tl_gen.c
+MTP_CORE = $(TG)/mtp.c $(TG)/mtp_pq.c $(TG)/mtp_keys.c $(TG)/tl.c $(TG)/tl_gen.c $(TG)/tg_link.c
 MTP_SRC = $(MTP_CORE) host/telegram/crypto_bearssl.c
 
 $(B)/bear/%.o: $(BEAR)/src/%.c
@@ -77,8 +77,8 @@ test-mtp: $(B)/test_mtp $(B)/test_mtp_tlsc $(B)/dhprime.hex
 	for s in 1 2 3; do python3 tests/telegram/mtp/ref.py $$s $(B)/dhprime.hex > $(B)/vectors.txt && $(B)/test_mtp $(B)/vectors.txt && $(B)/test_mtp_tlsc $(B)/vectors.txt || exit 1; done
 
 # the live check on Telegram's test DCs (MTProto over HTTP: this container passes only HTTP)
-$(B)/mtplive: host/telegram/mtplive.c $(MTP_SRC) $(TG)/mtp.h $(B)/libbear.a | $(B)
-	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/mtplive.c $(MTP_SRC) $(B)/libbear.a
+$(B)/mtplive: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(TG)/mtp.h $(TG)/tg_link.h src/net/net.h $(B)/libbear.a | $(B)
+	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
 
 # ---- the networks' interface ----
 $(B)/test_net: tests/net/test_net.c src/net/net.h src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a | $(B)

@@ -10,9 +10,7 @@
 #include <stdint.h>
 #include "mtp.h"
 
-typedef struct {
-	uint64_t n, ninv;		/* ninv = -n^-1 mod 2^64 */
-} MONT;
+#define MONT MTP_MONT
 
 /* hi:lo = a * b */
 static void mul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
@@ -76,69 +74,152 @@ static uint64_t gcd64(uint64_t a, uint64_t b)
 	return a << shift;
 }
 
-int mtp_factor(uint64_t pq, uint32_t *p, uint32_t *q)
+/* Brent's rho as a job: each mtp_factor_step does at most `budget` steps of
+   the sequence, so the key exchange runs between the window's events */
+enum { P_C, P_X, P_ADV, P_BLK, P_IN, P_END, P_BACK, P_DONE, P_FAIL };
+
+static uint64_t f_next(const MTP_FACTOR *f, uint64_t v)
 {
-	MONT m;
-	uint64_t c, y, x, g, r, k, i, qq, ys, d, inv;
+	return addmod(mmul(&f->m, v, v), f->c, f->m.n);
+}
+
+int mtp_factor_begin(MTP_FACTOR *f, uint64_t pq)
+{
+	uint64_t inv;
+	int i;
+	f->ph = P_FAIL;
 	if (pq < 6 || pq >> 63)
 		return -1;
+	f->m.n = pq;
 	if (!(pq & 1)) {
-		d = 2;
-		goto found;
+		f->g = 2;
+		f->ph = P_DONE;
+		return 0;
 	}
-	m.n = pq;
 	inv = pq;			/* Newton: each step doubles the bits right (3, 6, ... 96) */
 	for (i = 0; i < 5; i++)
 		inv *= 2 - pq * inv;
-	m.ninv = 0 - inv;
-	for (c = 1; c < 40; c++) {
-		/* in Montgomery form throughout: gcd(q R mod n, n) = gcd(q, n) for odd n */
-		y = 2 % pq;
-		r = 1;
-		qq = 1;
-		g = 1;
-		x = y;
-		ys = y;
-		while (g == 1) {
-			x = y;
-			for (i = 0; i < r; i++)
-				y = addmod(mmul(&m, y, y), c, pq);
-			for (k = 0; k < r && g == 1; k += 64) {
-				ys = y;
-				for (i = 0; i < 64 && i < r - k; i++) {
-					y = addmod(mmul(&m, y, y), c, pq);
-					qq = mmul(&m, qq, x > y ? x - y : y - x);
-				}
-				g = gcd64(qq, pq);
-			}
-			r <<= 1;
-			if (r > ((uint64_t)1 << 24))
+	f->m.ninv = 0 - inv;
+	f->c = 1;
+	f->ph = P_C;
+	return 0;
+}
+
+int mtp_factor_step(MTP_FACTOR *f, unsigned long budget, uint32_t *p, uint32_t *q)
+{
+	uint64_t n = f->m.n;
+	while (budget) {
+		switch (f->ph) {
+		case P_C:
+			if (f->c >= 40) {
+				f->ph = P_FAIL;
 				break;
+			}
+			/* in Montgomery form throughout: gcd(q R mod n, n) = gcd(q, n) for odd n */
+			f->y = 2 % n;
+			f->r = 1;
+			f->qq = 1;
+			f->g = 1;
+			f->x = f->ys = f->y;
+			f->ph = P_X;
+			break;
+		case P_X:
+			if (f->g != 1) {
+				f->ph = P_END;
+				break;
+			}
+			f->x = f->y;
+			f->i = 0;
+			f->ph = P_ADV;
+			break;
+		case P_ADV:
+			while (f->i < f->r && budget) {
+				f->y = f_next(f, f->y);
+				f->i++;
+				budget--;
+			}
+			if (f->i == f->r) {
+				f->k = 0;
+				f->ph = P_BLK;
+			}
+			break;
+		case P_BLK:
+			if (f->k < f->r && f->g == 1) {
+				f->ys = f->y;
+				f->i = 0;
+				f->ph = P_IN;
+				break;
+			}
+			f->r <<= 1;
+			f->ph = f->r > ((uint64_t)1 << 24) ? P_END : P_X;
+			break;
+		case P_IN:
+			while (f->i < 64 && f->i < f->r - f->k && budget) {
+				f->y = f_next(f, f->y);
+				f->qq = mmul(&f->m, f->qq, f->x > f->y ? f->x - f->y : f->y - f->x);
+				f->i++;
+				budget--;
+			}
+			if (f->i == 64 || f->i == f->r - f->k) {
+				f->g = gcd64(f->qq, n);
+				f->k += 64;
+				f->ph = P_BLK;
+			}
+			break;
+		case P_END:
+			if (f->g == n || f->g == 0) {	/* back up a step at a time */
+				f->ph = P_BACK;
+				break;
+			}
+			if (f->g != 1) {
+				f->ph = P_DONE;
+				break;
+			}
+			f->c++;
+			f->ph = P_C;
+			break;
+		case P_BACK:
+			f->ys = f_next(f, f->ys);
+			f->g = gcd64(f->x > f->ys ? f->x - f->ys : f->ys - f->x, n);
+			budget--;
+			if (f->g != 1) {
+				if (f->g != n) {
+					f->ph = P_DONE;
+				} else {
+					f->c++;
+					f->ph = P_C;
+				}
+			}
+			break;
+		case P_DONE: {
+			uint64_t d = f->g, e = n / d;
+			if (d > e) {
+				uint64_t t = d;
+				d = e;
+				e = t;
+			}
+			if (d >> 32 || e >> 32 || (uint64_t)d * e != n) {
+				f->ph = P_FAIL;
+				return -1;
+			}
+			*p = (uint32_t)d;
+			*q = (uint32_t)e;
+			return 1;
 		}
-		if (g == pq || g == 0) {	/* back up a step at a time */
-			do {
-				ys = addmod(mmul(&m, ys, ys), c, pq);
-				g = gcd64(x > ys ? x - ys : ys - x, pq);
-			} while (g == 1);
-		}
-		if (g != 1 && g != pq) {
-			d = g;
-			goto found;
-		}
-	}
-	return -1;
-found:
-	{
-		uint64_t e = pq / d;
-		if (d > e) {
-			uint64_t t = d;
-			d = e;
-			e = t;
-		}
-		if (d >> 32 || e >> 32 || (uint64_t)d * e != pq)
+		default:
 			return -1;
-		*p = (uint32_t)d;
-		*q = (uint32_t)e;
+		}
 	}
 	return 0;
+}
+
+int mtp_factor(uint64_t pq, uint32_t *p, uint32_t *q)
+{
+	MTP_FACTOR f;
+	int r;
+	if (mtp_factor_begin(&f, pq))
+		return -1;
+	while (!(r = mtp_factor_step(&f, 100000, p, q)))
+		;
+	return r == 1 ? 0 : -1;
 }

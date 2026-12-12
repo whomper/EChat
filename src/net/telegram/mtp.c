@@ -7,8 +7,6 @@
 #include "mtp_crypto.h"
 #include "tl.h"
 
-#define MTP_INTERMEDIATE 0xeeeeeeeeUL
-
 static int fail(MTP *m, const char *msg)
 {
 	snprintf(m->err, sizeof m->err, "%s", msg);
@@ -34,50 +32,6 @@ void mtp_new_session(MTP *m)
 {
 	mc_random(&m->session_id, 8);
 	m->content_sent = 0;
-}
-
-/* ---------------- transport: TCP "intermediate" ---------------- */
-
-static int put_packet(MTP *m, const unsigned char *d, size_t n)
-{
-	unsigned char h[4];
-	if (!m->started) {
-		h[0] = h[1] = h[2] = h[3] = 0xee;
-		if (m->send(m->ctx, h, 4))
-			return fail(m, "the connection closed");
-		m->started = 1;
-	}
-	h[0] = (unsigned char)n;
-	h[1] = (unsigned char)(n >> 8);
-	h[2] = (unsigned char)(n >> 16);
-	h[3] = (unsigned char)(n >> 24);
-	if (m->send(m->ctx, h, 4) || m->send(m->ctx, d, n))
-		return fail(m, "the connection closed");
-	return 0;
-}
-
-static int get_packet(MTP *m, unsigned char *d, size_t max, size_t *n)
-{
-	unsigned char h[4];
-	uint32_t len;
-	if (m->recv(m->ctx, h, 4))
-		return fail(m, "the connection closed");
-	len = h[0] | h[1] << 8 | (uint32_t)h[2] << 16 | (uint32_t)h[3] << 24;
-	if (len == 4) {		/* a transport error: a negative code */
-		char msg[60];
-		int32_t code;
-		if (m->recv(m->ctx, h, 4))
-			return fail(m, "the connection closed");
-		code = (int32_t)(h[0] | h[1] << 8 | (uint32_t)h[2] << 16 | (uint32_t)h[3] << 24);
-		snprintf(msg, sizeof msg, "Telegram's transport error %ld", (long)code);
-		return fail(m, msg);
-	}
-	if (len > max || len > MTP_MAXPACKET || len < 8)
-		return fail(m, "a packet of a size that can't be");
-	if (m->recv(m->ctx, d, len))
-		return fail(m, "the connection closed");
-	*n = len;
-	return 0;
 }
 
 /* ---------------- message ids ---------------- */
@@ -108,16 +62,15 @@ static int plain_send(MTP *m, const unsigned char *body, size_t n)
 	tlw_raw(&w, body, n);
 	if (w.err)
 		return fail(m, "a key exchange message too long");
-	return put_packet(m, buf, tlw_len(&w));
+	return m->send(m->ctx, buf, tlw_len(&w)) ? fail(m, "the connection closed") : 0;
 }
 
-static int plain_recv(MTP *m, unsigned char *buf, size_t max, TLR *r)
+static int plain_recv(MTP *m, const unsigned char *pkt, size_t n, TLR *r)
 {
-	size_t n;
 	uint32_t len;
-	if (get_packet(m, buf, max, &n))
-		return -1;
-	tlr_init(r, buf, n);
+	if (!pkt)
+		return fail(m, "the key exchange lost its place");
+	tlr_init(r, pkt, n);
 	if (tlr_long(r) != 0)
 		return fail(m, "an encrypted answer during the key exchange");
 	tlr_long(r);				/* msg_id */
@@ -244,225 +197,297 @@ static void tmp_key(const unsigned char new_nonce[32], const unsigned char serve
 	memcpy(iv + 28, new_nonce, 4);
 }
 
-int mtp_create_key(MTP *m, int exp_bits)
-{
-	static unsigned char buf[4096];
-	unsigned char nonce[16], server_nonce[16], new_nonce[32], body[1024], enc[256];
-	unsigned char key[32], iv[32], ans[1024], g_a[256], g_b[256], b[256], gbytes[256], auth_key[256];
-	const MTP_RSAKEY *rsa = m->test ? &mtp_rsa_test : &mtp_rsa_main;
-	const unsigned char *pqs, *d;
-	uint32_t pqlen, n, i, count, p, q, g;
-	uint64_t pq = 0, fp;
-	int found = 0, plen, qlen, server_time;
-	unsigned char pb[4], qb[4];
-	TLR r;
-	TLW w;
-	size_t len;
-	unsigned long t0;
+/* the job's states: what the next call does */
+enum { K_RESPQ = 1, K_FACTOR, K_REQDH, K_DHPARAMS, K_GB, K_AUTHKEY, K_DHGEN };
 
+int mtp_key_waits(const MTP_KEYJOB *j)
+{
+	return j->state == K_RESPQ || j->state == K_DHPARAMS || j->state == K_DHGEN;
+}
+
+int mtp_key_begin(MTP *m, MTP_KEYJOB *j, int exp_bits)
+{
+	unsigned char body[64];
+	TLW w;
+	memset(j, 0, sizeof *j);
+	j->exp_bits = exp_bits;
+	m->have_key = 0;
 	/* 1. req_pq_multi */
-	mc_random(nonce, 16);
+	mc_random(j->nonce, 16);
 	tlw_init(&w, body, sizeof body);
 	tlw_int(&w, (uint32_t)TL_req_pq_multi);
-	tlw_raw(&w, nonce, 16);
-	if (plain_send(m, body, tlw_len(&w)) || plain_recv(m, buf, sizeof buf, &r))
+	tlw_raw(&w, j->nonce, 16);
+	if (plain_send(m, body, tlw_len(&w)))
 		return -1;
-	if (tlr_int(&r) != (uint32_t)TL_resPQ)
+	j->state = K_RESPQ;
+	return 0;
+}
+
+static int k_respq(MTP *m, MTP_KEYJOB *j, TLR *r)
+{
+	const MTP_RSAKEY *rsa = m->test ? &mtp_rsa_test : &mtp_rsa_main;
+	unsigned char ans[16];
+	const unsigned char *pqs;
+	uint32_t pqlen, i, count;
+	uint64_t pq = 0;
+	int found = 0;
+	if (tlr_int(r) != (uint32_t)TL_resPQ)
 		return fail(m, "no resPQ");
-	tlr_raw(&r, ans, 16);
-	if (memcmp(ans, nonce, 16))
+	tlr_raw(r, ans, 16);
+	if (memcmp(ans, j->nonce, 16))
 		return fail(m, "resPQ for another nonce");
-	tlr_raw(&r, server_nonce, 16);
-	pqs = tlr_bytes(&r, &pqlen);
-	if (tlr_int(&r) != 0x1cb5c415UL)
+	tlr_raw(r, j->server_nonce, 16);
+	pqs = tlr_bytes(r, &pqlen);
+	if (tlr_int(r) != 0x1cb5c415UL)
 		return fail(m, "resPQ without its fingerprints");
-	count = tlr_int(&r);
-	for (i = 0; i < count && i < 64 && !r.err; i++) {
-		fp = tlr_long(&r);
-		if (fp == rsa->fingerprint)
+	count = tlr_int(r);
+	for (i = 0; i < count && i < 64 && !r->err; i++)
+		if (tlr_long(r) == rsa->fingerprint)
 			found = 1;
-	}
-	if (r.err || !pqs || pqlen == 0 || pqlen > 8)
+	if (r->err || !pqs || pqlen == 0 || pqlen > 8)
 		return fail(m, "a resPQ that doesn't fit");
 	if (!found)
 		return fail(m, "the DC offered none of the keys EChat knows");
+	memcpy(j->pqs, pqs, pqlen);
+	j->pqlen = pqlen;
 	for (i = 0; i < pqlen; i++)
 		pq = pq << 8 | pqs[i];
-
-	/* 2. factor pq */
-	t0 = (unsigned long)m->now();
-	if (mtp_factor(pq, &p, &q))
+	/* 2. factor pq, in slices */
+	if (mtp_factor_begin(&j->f, pq))
 		return fail(m, "pq would not factor");
-	(void)t0;
-	be_bytes(p, pb, &plen);
-	be_bytes(q, qb, &qlen);
+	return 0;
+}
 
-	/* 3. p_q_inner_data_dc, RSA_PAD, req_DH_params */
-	mc_random(new_nonce, 32);
+/* 3. p_q_inner_data_dc, RSA_PAD, req_DH_params */
+static int k_reqdh(MTP *m, MTP_KEYJOB *j)
+{
+	const MTP_RSAKEY *rsa = m->test ? &mtp_rsa_test : &mtp_rsa_main;
+	unsigned char body[1024], enc[256], pb[4], qb[4];
+	int plen, qlen;
+	TLW w;
+	be_bytes(j->p, pb, &plen);
+	be_bytes(j->q, qb, &qlen);
+	mc_random(j->new_nonce, 32);
 	tlw_init(&w, body, sizeof body);
 	tlw_int(&w, (uint32_t)TL_p_q_inner_data_dc);
-	tlw_bytes(&w, pqs, pqlen);
+	tlw_bytes(&w, j->pqs, j->pqlen);
 	tlw_bytes(&w, pb, (size_t)plen);
 	tlw_bytes(&w, qb, (size_t)qlen);
-	tlw_raw(&w, nonce, 16);
-	tlw_raw(&w, server_nonce, 16);
-	tlw_raw(&w, new_nonce, 32);
+	tlw_raw(&w, j->nonce, 16);
+	tlw_raw(&w, j->server_nonce, 16);
+	tlw_raw(&w, j->new_nonce, 32);
 	tlw_int(&w, (uint32_t)(m->test ? 10000 + m->dc : m->dc));
 	if (w.err || rsa_pad(m, rsa, body, tlw_len(&w), enc))
 		return -1;
 	tlw_init(&w, body, sizeof body);
 	tlw_int(&w, (uint32_t)TL_req_DH_params);
-	tlw_raw(&w, nonce, 16);
-	tlw_raw(&w, server_nonce, 16);
+	tlw_raw(&w, j->nonce, 16);
+	tlw_raw(&w, j->server_nonce, 16);
 	tlw_bytes(&w, pb, (size_t)plen);
 	tlw_bytes(&w, qb, (size_t)qlen);
 	tlw_long(&w, rsa->fingerprint);
 	tlw_bytes(&w, enc, 256);
-	if (plain_send(m, body, tlw_len(&w)) || plain_recv(m, buf, sizeof buf, &r))
-		return -1;
+	return plain_send(m, body, tlw_len(&w));
+}
 
-	/* 4. server_DH_params_ok, decrypted and checked */
-	if (tlr_int(&r) != (uint32_t)TL_server_DH_params_ok)
+/* 4. server_DH_params_ok, decrypted and checked */
+static int k_dhparams(MTP *m, MTP_KEYJOB *j, TLR *r)
+{
+	unsigned char ans[1024], h[20], t[16];
+	const unsigned char *d, *gp, *pp;
+	uint32_t n, gl, pl;
+	TLR in;
+	if (tlr_int(r) != (uint32_t)TL_server_DH_params_ok)
 		return fail(m, "the DC refused our DH request");
-	tlr_raw(&r, ans, 16);
-	if (memcmp(ans, nonce, 16))
+	tlr_raw(r, t, 16);
+	if (memcmp(t, j->nonce, 16))
 		return fail(m, "server_DH_params for another nonce");
-	tlr_raw(&r, ans, 16);
-	if (memcmp(ans, server_nonce, 16))
+	tlr_raw(r, t, 16);
+	if (memcmp(t, j->server_nonce, 16))
 		return fail(m, "server_DH_params for another server nonce");
-	d = tlr_bytes(&r, &n);
-	if (r.err || !d || n % 16 || n > sizeof ans || n < 20 + 16)
+	d = tlr_bytes(r, &n);
+	if (r->err || !d || n % 16 || n > sizeof ans || n < 20 + 16)
 		return fail(m, "an encrypted answer of the wrong size");
 	memcpy(ans, d, n);
-	tmp_key(new_nonce, server_nonce, key, iv);
-	mc_aes_ige(key, iv, ans, n, 0);
-	{
-		unsigned char h[20];
-		TLR in;
-		uint32_t gl, pl;
-		const unsigned char *gp, *pp;
-		tlr_init(&in, ans + 20, n - 20);
-		if (tlr_int(&in) != (uint32_t)TL_server_DH_inner_data)
-			return fail(m, "no server_DH_inner_data");
-		tlr_raw(&in, b, 16);
-		if (memcmp(b, nonce, 16))
-			return fail(m, "server_DH_inner_data for another nonce");
-		tlr_raw(&in, b, 16);
-		if (memcmp(b, server_nonce, 16))
-			return fail(m, "server_DH_inner_data for another server nonce");
-		g = tlr_int(&in);
-		pp = tlr_bytes(&in, &pl);
-		gp = tlr_bytes(&in, &gl);
-		server_time = (int)tlr_int(&in);
-		if (in.err || !pp || !gp)
-			return fail(m, "a server_DH_inner_data that doesn't fit");
-		/* its SHA-1 covers exactly the object; the rest (up to 15) is padding */
-		if ((size_t)(in.p - (ans + 20)) + 20 > n || n - 20 - (size_t)(in.p - (ans + 20)) > 15)
-			return fail(m, "server_DH_inner_data's padding is wrong");
-		mc_sha1(ans + 20, (size_t)(in.p - (ans + 20)), 0, 0, h);
-		if (memcmp(h, ans, 20))
-			return fail(m, "server_DH_inner_data's hash is wrong");
-		if (pl != 256 || memcmp(pp, mtp_dh_prime, 256))
-			return fail(m, "the DC offered a DH prime EChat doesn't know");
-		/* the prime is the known safe prime (no primality test needed); g must suit it */
-		if (!g_ok(g, mtp_dh_prime))
-			return fail(m, "a DH generator that doesn't suit the prime");
-		if (gl == 0 || gl > 256)
-			return fail(m, "g_a of the wrong size");
-		memset(g_a, 0, 256);
-		memcpy(g_a + 256 - gl, gp, gl);
-		if (!dh_in_range(g_a, mtp_dh_prime))
-			return fail(m, "g_a is out of the safe range");
-		m->time_offset = (int64_t)server_time - m->now();
-	}
+	tmp_key(j->new_nonce, j->server_nonce, j->key, j->iv);
+	mc_aes_ige(j->key, j->iv, ans, n, 0);
+	tlr_init(&in, ans + 20, n - 20);
+	if (tlr_int(&in) != (uint32_t)TL_server_DH_inner_data)
+		return fail(m, "no server_DH_inner_data");
+	tlr_raw(&in, t, 16);
+	if (memcmp(t, j->nonce, 16))
+		return fail(m, "server_DH_inner_data for another nonce");
+	tlr_raw(&in, t, 16);
+	if (memcmp(t, j->server_nonce, 16))
+		return fail(m, "server_DH_inner_data for another server nonce");
+	j->g = tlr_int(&in);
+	pp = tlr_bytes(&in, &pl);
+	gp = tlr_bytes(&in, &gl);
+	j->server_time = (int32_t)tlr_int(&in);
+	if (in.err || !pp || !gp)
+		return fail(m, "a server_DH_inner_data that doesn't fit");
+	/* its SHA-1 covers exactly the object; the rest (up to 15) is padding */
+	if ((size_t)(in.p - (ans + 20)) + 20 > n || n - 20 - (size_t)(in.p - (ans + 20)) > 15)
+		return fail(m, "server_DH_inner_data's padding is wrong");
+	mc_sha1(ans + 20, (size_t)(in.p - (ans + 20)), 0, 0, h);
+	if (memcmp(h, ans, 20))
+		return fail(m, "server_DH_inner_data's hash is wrong");
+	if (pl != 256 || memcmp(pp, mtp_dh_prime, 256))
+		return fail(m, "the DC offered a DH prime EChat doesn't know");
+	/* the prime is the known safe prime (no primality test needed); g must suit it */
+	if (!g_ok(j->g, mtp_dh_prime))
+		return fail(m, "a DH generator that doesn't suit the prime");
+	if (gl == 0 || gl > 256)
+		return fail(m, "g_a of the wrong size");
+	memset(j->g_a, 0, 256);
+	memcpy(j->g_a + 256 - gl, gp, gl);
+	if (!dh_in_range(j->g_a, mtp_dh_prime))
+		return fail(m, "g_a is out of the safe range");
+	m->time_offset = j->server_time - m->now();
+	return 0;
+}
 
-	/* 5. b, g_b = g^b, auth_key = g_a^b */
-	{
-		size_t blen = (size_t)(exp_bits + 7) / 8;
-		unsigned long t1;
-		memset(gbytes, 0, 256);
-		gbytes[255] = (unsigned char)g;
-		for (;;) {
-			mc_random(b, blen);
-			b[0] |= 0x80 >> ((8 - exp_bits % 8) % 8);	/* its top bit set: exactly exp_bits */
-			t1 = (unsigned long)m->now();
-			if (mc_modexp(g_b, gbytes, b, blen, mtp_dh_prime, 256))
-				return fail(m, "the exponentiation failed");
-			if (dh_in_range(g_b, mtp_dh_prime))
-				break;
-		}
-		if (mc_modexp(auth_key, g_a, b, blen, mtp_dh_prime, 256))
-			return fail(m, "the exponentiation failed");
-		(void)t1;
-	}
+/* 5a. b and g_b = g^b (again while g_b falls outside the safe range) */
+static int k_gb(MTP *m, MTP_KEYJOB *j)
+{
+	unsigned char gbytes[256];
+	size_t blen = (size_t)(j->exp_bits + 7) / 8;
+	memset(gbytes, 0, 256);
+	gbytes[255] = (unsigned char)j->g;
+	mc_random(j->b, blen);
+	j->b[0] |= 0x80 >> ((8 - j->exp_bits % 8) % 8);	/* its top bit set: exactly exp_bits */
+	if (mc_modexp(j->g_b, gbytes, j->b, blen, mtp_dh_prime, 256))
+		return fail(m, "the exponentiation failed");
+	return dh_in_range(j->g_b, mtp_dh_prime);
+}
 
-	/* set_client_DH_params with client_DH_inner_data */
-	{
-		unsigned char inner[512], plain[512];
-		TLW iw;
-		size_t il, pl;
-		tlw_init(&iw, inner, sizeof inner);
-		tlw_int(&iw, (uint32_t)TL_client_DH_inner_data);
-		tlw_raw(&iw, nonce, 16);
-		tlw_raw(&iw, server_nonce, 16);
-		tlw_long(&iw, 0);			/* retry_id */
-		tlw_bytes(&iw, g_b, 256);
-		il = tlw_len(&iw);
-		mc_sha1(inner, il, 0, 0, plain);
-		memcpy(plain + 20, inner, il);
-		pl = (20 + il + 15) & ~(size_t)15;
-		mc_random(plain + 20 + il, pl - 20 - il);
-		mc_aes_ige(key, iv, plain, pl, 1);
-		tlw_init(&w, body, sizeof body);
-		tlw_int(&w, (uint32_t)TL_set_client_DH_params);
-		tlw_raw(&w, nonce, 16);
-		tlw_raw(&w, server_nonce, 16);
-		tlw_bytes(&w, plain, pl);
-		if (w.err || plain_send(m, body, tlw_len(&w)) || plain_recv(m, buf, sizeof buf, &r))
-			return -1;
-	}
+/* 5b. auth_key = g_a^b, and set_client_DH_params with client_DH_inner_data */
+static int k_authkey(MTP *m, MTP_KEYJOB *j)
+{
+	unsigned char inner[512], plain[512], body[1024];
+	size_t il, pl, blen = (size_t)(j->exp_bits + 7) / 8;
+	TLW iw, w;
+	if (mc_modexp(j->auth_key, j->g_a, j->b, blen, mtp_dh_prime, 256))
+		return fail(m, "the exponentiation failed");
+	memset(j->b, 0, sizeof j->b);
+	tlw_init(&iw, inner, sizeof inner);
+	tlw_int(&iw, (uint32_t)TL_client_DH_inner_data);
+	tlw_raw(&iw, j->nonce, 16);
+	tlw_raw(&iw, j->server_nonce, 16);
+	tlw_long(&iw, 0);			/* retry_id */
+	tlw_bytes(&iw, j->g_b, 256);
+	il = tlw_len(&iw);
+	mc_sha1(inner, il, 0, 0, plain);
+	memcpy(plain + 20, inner, il);
+	pl = (20 + il + 15) & ~(size_t)15;
+	mc_random(plain + 20 + il, pl - 20 - il);
+	mc_aes_ige(j->key, j->iv, plain, pl, 1);
+	tlw_init(&w, body, sizeof body);
+	tlw_int(&w, (uint32_t)TL_set_client_DH_params);
+	tlw_raw(&w, j->nonce, 16);
+	tlw_raw(&w, j->server_nonce, 16);
+	tlw_bytes(&w, plain, pl);
+	if (w.err)
+		return fail(m, "set_client_DH_params too long");
+	return plain_send(m, body, tlw_len(&w));
+}
 
-	/* dh_gen_ok, with new_nonce_hash1 checked */
-	{
-		uint32_t id = tlr_int(&r);
-		unsigned char h[20], aux[20], hn[16], s[41];
-		tlr_raw(&r, ans, 16);
-		if (memcmp(ans, nonce, 16))
-			return fail(m, "dh_gen for another nonce");
-		tlr_raw(&r, ans, 16);
-		if (memcmp(ans, server_nonce, 16))
-			return fail(m, "dh_gen for another server nonce");
-		tlr_raw(&r, hn, 16);
-		if (r.err)
-			return fail(m, "a dh_gen that doesn't fit");
-		if (id != (uint32_t)TL_dh_gen_ok)
-			return fail(m, id == (uint32_t)TL_dh_gen_retry ? "the DC asked to retry the key exchange"
-								 : "the DC refused the key exchange");
-		mc_sha1(auth_key, 256, 0, 0, aux);
-		memcpy(s, new_nonce, 32);
-		s[32] = 1;
-		memcpy(s + 33, aux, 8);
-		mc_sha1(s, 41, 0, 0, h);
-		if (memcmp(h + 4, hn, 16))
-			return fail(m, "dh_gen_ok's hash is wrong");
-		memcpy(m->auth_key, auth_key, 256);
-		m->auth_key_id = 0;
-		for (i = 0; i < 8; i++)
-			m->auth_key_id |= (uint64_t)aux[12 + i] << (8 * i);
-		m->salt = 0;
-		for (i = 0; i < 8; i++)
-			m->salt |= (uint64_t)(new_nonce[i] ^ server_nonce[i]) << (8 * i);
-		m->have_key = 1;
-	}
+/* dh_gen_ok, with new_nonce_hash1 checked */
+static int k_dhgen(MTP *m, MTP_KEYJOB *j, TLR *r)
+{
+	uint32_t id = tlr_int(r), i;
+	unsigned char t[16], h[20], aux[20], hn[16], s[41];
+	tlr_raw(r, t, 16);
+	if (memcmp(t, j->nonce, 16))
+		return fail(m, "dh_gen for another nonce");
+	tlr_raw(r, t, 16);
+	if (memcmp(t, j->server_nonce, 16))
+		return fail(m, "dh_gen for another server nonce");
+	tlr_raw(r, hn, 16);
+	if (r->err)
+		return fail(m, "a dh_gen that doesn't fit");
+	if (id != (uint32_t)TL_dh_gen_ok)
+		return fail(m, id == (uint32_t)TL_dh_gen_retry ? "the DC asked to retry the key exchange"
+							 : "the DC refused the key exchange");
+	mc_sha1(j->auth_key, 256, 0, 0, aux);
+	memcpy(s, j->new_nonce, 32);
+	s[32] = 1;
+	memcpy(s + 33, aux, 8);
+	mc_sha1(s, 41, 0, 0, h);
+	if (memcmp(h + 4, hn, 16))
+		return fail(m, "dh_gen_ok's hash is wrong");
+	memcpy(m->auth_key, j->auth_key, 256);
+	m->auth_key_id = 0;
+	for (i = 0; i < 8; i++)
+		m->auth_key_id |= (uint64_t)aux[12 + i] << (8 * i);
+	m->salt = 0;
+	for (i = 0; i < 8; i++)
+		m->salt |= (uint64_t)(j->new_nonce[i] ^ j->server_nonce[i]) << (8 * i);
+	m->have_key = 1;
 	mtp_new_session(m);
 	{
 		char msg[120];
-		snprintf(msg, sizeof msg, "auth key made with DC %d%s: id %016llx, clock off by %lld s", m->dc,
-			 m->test ? " (test)" : "", (unsigned long long)m->auth_key_id, (long long)m->time_offset);
+		snprintf(msg, sizeof msg, "auth key made with DC %d%s: id %08lx%08lx, clock off by %ld s", m->dc,
+			 m->test ? " (test)" : "", (unsigned long)(m->auth_key_id >> 32),
+			 (unsigned long)(uint32_t)m->auth_key_id, (long)m->time_offset);
 		note(m, msg);
 	}
-	(void)len;
 	return 0;
+}
+
+int mtp_key_step(MTP *m, MTP_KEYJOB *j, const unsigned char *pkt, size_t n, unsigned long budget)
+{
+	TLR r;
+	int k;
+	if (mtp_key_waits(j) && plain_recv(m, pkt, n, &r))
+		goto bad;
+	switch (j->state) {
+	case K_RESPQ:
+		if (k_respq(m, j, &r))
+			goto bad;
+		j->state = K_FACTOR;
+		return MTP_K_MORE;
+	case K_FACTOR:
+		k = mtp_factor_step(&j->f, budget, &j->p, &j->q);
+		if (k < 0) {
+			fail(m, "pq would not factor");
+			goto bad;
+		}
+		if (k)
+			j->state = K_REQDH;
+		return MTP_K_MORE;
+	case K_REQDH:
+		if (k_reqdh(m, j))
+			goto bad;
+		j->state = K_DHPARAMS;
+		return MTP_K_WAIT;
+	case K_DHPARAMS:
+		if (k_dhparams(m, j, &r))
+			goto bad;
+		j->state = K_GB;
+		return MTP_K_MORE;
+	case K_GB:
+		k = k_gb(m, j);
+		if (k < 0)
+			goto bad;
+		if (k)
+			j->state = K_AUTHKEY;
+		return MTP_K_MORE;
+	case K_AUTHKEY:
+		if (k_authkey(m, j))
+			goto bad;
+		j->state = K_DHGEN;
+		return MTP_K_WAIT;
+	case K_DHGEN:
+		if (k_dhgen(m, j, &r))
+			goto bad;
+		memset(j, 0, sizeof *j);
+		return MTP_K_DONE;
+	}
+	fail(m, "the key exchange lost its place");
+bad:
+	memset(j, 0, sizeof *j);
+	return -1;
 }
 
 /* ---------------- encrypted messages ---------------- */
@@ -521,18 +546,15 @@ int mtp_send(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id)
 	tlw_raw(&w, msg_key_large + 8, 16);
 	if (msg_id)
 		*msg_id = id;
-	return put_packet(m, buf, 24 + plain);
+	return m->send(m->ctx, buf, 24 + plain) ? fail(m, "the connection closed") : 0;
 }
 
-int mtp_recv(MTP *m, unsigned char *out, size_t max, size_t *n)
+int mtp_open(MTP *m, unsigned char *buf, size_t len, unsigned char **body, size_t *n)
 {
-	static unsigned char buf[MTP_MAXPACKET];
 	unsigned char msg_key_large[32], key[32], iv[32];
-	size_t len, plain;
+	size_t plain;
 	uint32_t dlen;
 	TLR r;
-	if (get_packet(m, buf, sizeof buf, &len))
-		return -1;
 	if (len < 24 + 32 || (len - 24) % 16)
 		return fail(m, "an encrypted message of the wrong size");
 	tlr_init(&r, buf, len);
@@ -556,9 +578,7 @@ int mtp_recv(MTP *m, unsigned char *out, size_t max, size_t *n)
 		return fail(m, "a message whose length or padding is wrong");
 	if ((m->in_msg_id & 3) != 1 && (m->in_msg_id & 3) != 3)
 		return fail(m, "a server message id of the wrong parity");
-	if (dlen > max)
-		return fail(m, "a message too long for the buffer");
-	memcpy(out, buf + 24 + 32, dlen);
+	*body = buf + 24 + 32;
 	*n = dlen;
 	return 0;
 }
