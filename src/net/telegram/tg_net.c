@@ -57,7 +57,7 @@ typedef struct {
 	char *text;
 } SENT;
 #define SENTS 8
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_DIALOGS, R_HISTORY, R_SEND, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_OTHER };
 
 struct ECN {
 	const ECN_HOST *h;
@@ -1093,7 +1093,35 @@ static int tg_open(ECN *n, const char *chat, const char *before, int cnt)
 	tlw_long(&w, 0);			/* hash */
 	return api_call(n, R_HISTORY, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
 }
-static int tg_mark_read(ECN *n, const char *c, const char *u) { (void)n; (void)c; (void)u; return ECN_E_NOTYET; }
+/* a chat read up to a message: Telegram tells the other side (their ticks) and keeps the unread count */
+static int tg_mark_read(ECN *n, const char *chat, const char *upto)
+{
+	unsigned char b[64];
+	char kind;
+	uint64_t id;
+	TG_PEER *p;
+	TLW w;
+	if (n->state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	if (tg_chat_parse(chat, &kind, &id))
+		return ECN_E_STATE;
+	tlw_init(&w, b, sizeof b);
+	if (kind == 's') {		/* a supergroup: channels.readHistory */
+		p = tg_peer(&n->peers, kind, id);
+		if (!p)
+			return ECN_E_STATE;
+		tlw_int(&w, (uint32_t)TL_channels_readHistory);
+		tlw_int(&w, (uint32_t)TL_inputChannel);
+		tlw_long(&w, id);
+		tlw_long(&w, p->hash);
+	} else {
+		tlw_int(&w, (uint32_t)TL_messages_readHistory);
+		if (input_peer(n, &w, chat, &kind, &id))
+			return ECN_E_STATE;
+	}
+	tlw_int(&w, (uint32_t)(upto && upto[0] ? atol(upto) : 0));	/* 0: everything */
+	return api_call(n, R_READ, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+}
 /* a message sent: it comes back as ECN_EV_MESSAGE with its id once Telegram has it */
 static int tg_send_text(ECN *n, const char *chat, const char *reply_to, const char *text)
 {

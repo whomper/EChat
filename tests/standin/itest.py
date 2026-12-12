@@ -25,5 +25,8 @@ for kind, port in (("tcp", tcp), ("http", http)):
         print(r.stdout + r.stderr)
     bad += not ok
 keys = [c for c in standin.DCS.calls if c[0] == "auth_key"]
+reads = [c for c in standin.DCS.calls if c[0] == "read" and c[1:] == ("u", 2001, 11)]
+print("itest: Ann's chat marked read up to 11: %s" % ("yes" if reads else "NO"))
+bad += not reads
 print("itest: %d auth keys made (one a transport), %s" % (len(keys), "PASS" if not bad and len(keys) == 2 else "FAIL"))
 sys.exit(1 if bad or len(keys) != 2 else 0)

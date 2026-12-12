@@ -200,6 +200,7 @@ C = dict(
     initConnection=0xc1cd5ea9, auth_sendCode=0xa677244f, auth_signIn=0x8d52a951, auth_signUp=0xaac7b717,
     codeSettings=0xad253d78, auth_sentCode=0x5e002502, auth_sentCodeTypeApp=0x3dbb5986,
     auth_authorization=0x2ea2c0d4, auth_authorizationSignUpRequired=0x44747e9a, user=0xb1b8cc83,
+    messages_readHistory=0x0e306d3a, messages_affectedMessages=0x84d19185, boolTrue=0x997275b5,
     messages_getHistory=0x4423e6c5, messages_messages=0x1d73e7ea, messages_sendMessage=0xfef48f62,
     updateShortSentMessage=0x9015e101, updateShortMessage=0x313bc7f8, messages_getDialogs=0xa0f4cb4f, messages_dialogs=0x2dfdd993, dialog=0xfc89f7f3, message=0x7600b9d3,
     peerUser=0x59511722, peerChat=0x36c6019a, peerChannel=0xa2a5371e, peerNotifySettings=0x99622c0c,
@@ -559,6 +560,12 @@ class Session:
                         i32(int(time.time())))
             if kind == "u":             # a second later the other side answers: a pushed update
                 threading.Timer(1.0, self.answer, (pid, text)).start()
+        elif cid == C["messages_readHistory"]:
+            kind, pid = read_input_peer(r)
+            upto = r.int()
+            UNREAD.pop(pid, None)
+            self.dc.calls.append(("read", kind, pid, upto))
+            self.result(mid, i32(C["messages_affectedMessages"]) + i32(NEXT_ID[0]) + i32(1))
         elif cid == C["messages_getDialogs"]:
             phone = self.dc.signed.get(self.kid)
             if not phone:

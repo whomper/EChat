@@ -245,8 +245,9 @@ static int run(const char *what, unsigned long limit_ms)
 		/* the stand-in's account: Ann's chat opened, a reply sent, its answer waited for */
 		if (listed && ms_now() - listed > quiet) {
 			if (getenv("MTPLIVE_STANDIN") && phase == 0) {
-				printf("  Ann's chat opened\n");
+				printf("  Ann's chat opened, and marked read\n");
 				t->open(n, "u2001", "", 20);
+				t->mark_read(n, "u2001", "11");
 				phase = 1;
 			} else if (getenv("MTPLIVE_STANDIN") && phase == 1 && signed_in == 1) {
 				printf("  a reply sent\n");
