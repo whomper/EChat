@@ -27,6 +27,7 @@
 #include "mtp_crypto.h"
 #include "tg_link.h"
 #include "tg_chats.h"
+#include "tg_srp.h"
 #include "inflate.h"
 
 #define TL_MSG_CONTAINER 0x73f1f8dcUL
@@ -57,7 +58,7 @@ typedef struct {
 	char *text;
 } SENT;
 #define SENTS 8
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_OTHER };
 
 struct ECN {
 	const ECN_HOST *h;
@@ -83,6 +84,15 @@ struct ECN {
 	int inited;			/* initConnection went with a call this session */
 	int signed_in;			/* the key is an account's (kept with it) */
 	char phone[24], code_hash[80];
+	/* two-step verification: the account's SRP parameters, then the job */
+	TG_SRP *srp;
+	int srp_on, srp_shown;
+	unsigned long srp_budget;
+	uint64_t srp_id;
+	unsigned char srp_salt1[64], srp_salt2[64], srp_p[256], srp_b[256];
+	size_t srp_l1, srp_l2, srp_blen;
+	unsigned srp_g;
+	int srp_have;
 	TG_PEERS peers;
 	ECN_EVENT q[QLEN];
 	char *qtext[QLEN];		/* a message event's text, kept until its slot is used again */
@@ -392,6 +402,131 @@ static void signed_in(ECN *n, const char *name)
 	ask(n, ECN_ASK_NONE, name);
 }
 
+/* ---------------- two-step verification (DESIGN 3.4) ---------------- */
+
+static void get_password(ECN *n)
+{
+	unsigned char b[8];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_account_getPassword);
+	api_call(n, R_PASSWORD, b, tlw_len(&w));
+}
+
+/* a bytes field read into buf (at most max): its length, or -1 */
+static long take_bytes(TLR *r, unsigned char *buf, size_t max)
+{
+	uint32_t len;
+	const uint8_t *d = tlr_bytes(r, &len);
+	if (!d || len > max)
+		return -1;
+	memcpy(buf, d, len);
+	return (long)len;
+}
+
+/* account.password: the algorithm's salts, g and p, srp_B and srp_id, the hint; the password asked for */
+static void password_params(ECN *n, TLR *r)
+{
+	TLOBJ o, a;
+	char hint[ECN_NAME];
+	long l;
+	hint[0] = 0;
+	n->srp_have = 0;
+	if (tl_open(&o, r, TLT_account_Password) || !tl_field(&o, TLF_account_password_current_algo))
+		goto bad;
+	if (tl_open(&a, r, TLT_PasswordKdfAlgo) ||
+	    a.ctor != TLC_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow) {
+		event_text(n, ECN_EV_ERROR, "Telegram: this account's password uses a method EChat doesn't know.");
+		return;
+	}
+	tl_field(&a, TLF_passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow_salt1);
+	l = take_bytes(r, n->srp_salt1, sizeof n->srp_salt1);
+	tl_took(&a);
+	if (l < 0)
+		goto bad;
+	n->srp_l1 = (size_t)l;
+	l = take_bytes(r, n->srp_salt2, sizeof n->srp_salt2);
+	tl_took(&a);
+	if (l < 0)
+		goto bad;
+	n->srp_l2 = (size_t)l;
+	n->srp_g = tlr_int(r);
+	tl_took(&a);
+	l = take_bytes(r, n->srp_p, sizeof n->srp_p);
+	tl_took(&a);
+	if (l != 256)
+		goto bad;
+	tl_took(&o);
+	tl_field(&o, TLF_account_password_srp_B);
+	l = take_bytes(r, n->srp_b, sizeof n->srp_b);
+	tl_took(&o);
+	if (l <= 0)
+		goto bad;
+	n->srp_blen = (size_t)l;
+	tl_field(&o, TLF_account_password_srp_id);
+	n->srp_id = tlr_long(r);
+	tl_took(&o);
+	if (tl_field(&o, TLF_account_password_hint)) {
+		tlr_string(r, hint, sizeof hint);
+		tl_took(&o);
+	}
+	if (r->err)
+		goto bad;
+	n->srp_have = 1;
+	ask(n, ECN_ASK_PASSWORD, hint);
+	return;
+bad:
+	event_text(n, ECN_EV_ERROR, "Telegram: an answer EChat can't read.");
+}
+
+/* the password's proof, a slice at a time; then auth.checkPassword */
+static void srp_slices(ECN *n, unsigned ms)
+{
+	unsigned long t0 = n->h->ms(), t1, took;
+	int r, pm;
+	char t[160];
+	for (;;) {
+		t1 = n->h->ms();
+		r = tg_srp_step(n->srp, n->srp_budget);
+		took = n->h->ms() - t1;
+		if (n->srp->state == 1 && r == 0) {	/* PBKDF2's iterations fitted to the slice */
+			if (took < ms / 2 && n->srp_budget < 20000)
+				n->srp_budget *= 2;
+			else if (took > ms && n->srp_budget > 10)
+				n->srp_budget /= 2;
+		}
+		if (r != 0 || n->h->ms() - t0 >= ms)
+			break;
+	}
+	pm = tg_srp_permille(n->srp);
+	if (r == 0 && pm / 10 != n->srp_shown) {
+		n->srp_shown = pm / 10;
+		snprintf(t, sizeof t, "Checking your password... %d%%", n->srp_shown);
+		status(n, t);
+	}
+	if (r < 0) {
+		snprintf(t, sizeof t, "Telegram: the password couldn't be checked (%s).", n->srp->why);
+		n->srp_on = 0;
+		tg_srp_wipe(n->srp);
+		event_text(n, ECN_EV_ERROR, t);
+		get_password(n);		/* fresh parameters, the password asked again */
+	} else if (r == 1) {
+		unsigned char b[600];
+		TLW w;
+		n->srp_on = 0;
+		tlw_init(&w, b, sizeof b);
+		tlw_int(&w, (uint32_t)TL_auth_checkPassword);
+		tlw_int(&w, (uint32_t)TL_inputCheckPasswordSRP);
+		tlw_long(&w, n->srp_id);
+		tlw_bytes(&w, n->srp->A, 256);
+		tlw_bytes(&w, n->srp->M1, 32);
+		tg_srp_wipe(n->srp);
+		n->srp_have = 0;		/* srp_B is good for one try */
+		api_call(n, R_CHECKPW, b, tlw_len(&w));
+		status(n, "Checking your password...");
+	}
+}
+
 /* auth.sentCode, or auth.authorization (signed in, or a new account's name wanted) */
 static void qr_token(ECN *n, TLR *r);
 
@@ -400,6 +535,10 @@ static void sign_in_answer(ECN *n, int kind, uint32_t id, TLR *r)
 	TLOBJ o;
 	if (kind == R_QR) {
 		qr_token(n, r);
+		return;
+	}
+	if (kind == R_PASSWORD) {
+		password_params(n, r);
 		return;
 	}
 	if (kind == R_SENDCODE && id == (uint32_t)TL_auth_sentCode) {
@@ -432,7 +571,7 @@ static void sign_in_answer(ECN *n, int kind, uint32_t id, TLR *r)
 		ask(n, ECN_ASK_NAME, "");
 		return;
 	}
-	if ((kind == R_SIGNIN || kind == R_SIGNUP) && id == (uint32_t)TL_auth_authorization) {
+	if ((kind == R_SIGNIN || kind == R_SIGNUP || kind == R_CHECKPW) && id == (uint32_t)TL_auth_authorization) {
 		char name[ECN_NAME];
 		TLOBJ u;
 		name[0] = 0;
@@ -568,9 +707,16 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 		ask(n, kind == R_SENDCODE ? ECN_ASK_PHONE : ECN_ASK_CODE, "");
 		return;
 	}
-	if (!strcmp(msg, "SESSION_PASSWORD_NEEDED")) {
-		event_text(n, ECN_EV_ERROR, "Telegram: this account has two-step verification, which EChat can't "
-					    "do yet.");
+	if (!strcmp(msg, "SESSION_PASSWORD_NEEDED")) {	/* two-step verification: the account's parameters */
+		n->qr_on = 0;
+		get_password(n);
+		return;
+	}
+	if (kind == R_CHECKPW || kind == R_PASSWORD) {
+		snprintf(t, sizeof t, "Telegram: %s.", !strcmp(msg, "PASSWORD_HASH_INVALID") ? "that password isn't right" :
+			 !strcmp(msg, "SRP_ID_INVALID") ? "the check took too long: please type the password again" : msg);
+		event_text(n, ECN_EV_ERROR, t);
+		get_password(n);		/* the password asked again, with fresh parameters */
 		return;
 	}
 	if ((!strncmp(msg, "PHONE_MIGRATE_", 14) || !strncmp(msg, "NETWORK_MIGRATE_", 16) ||
@@ -1026,7 +1172,7 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 						event_text(n, ECN_EV_ERROR, "Telegram: messages EChat can't read.");
 				} else if (kind == R_SEND) {
 					updates(n, &u, sent_find(n, q->random_id));
-				} else if (kind >= R_SENDCODE && kind <= R_QR) {
+				} else if (kind >= R_SENDCODE && kind <= R_CHECKPW) {
 					sign_in_answer(n, kind, id2, &u);
 				}
 			} else {
@@ -1051,7 +1197,7 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 					sign_in_error(n, kind, (int)code, msg);
 			} else if (kind == R_SALTS && inner == (uint32_t)TL_future_salts) {
 				n->got_salts = 1;
-			} else if (kind >= R_SENDCODE && kind <= R_QR) {
+			} else if (kind >= R_SENDCODE && kind <= R_CHECKPW) {
 				r->p -= 4;
 				sign_in_answer(n, kind, inner, r);
 			} else if (kind == R_DIALOGS) {
@@ -1172,6 +1318,10 @@ static void tg_destroy(ECN *n)
 	if (n->linked)
 		tg_link_free(&n->l);
 	tg_peers_free(&n->peers);
+	if (n->srp) {
+		tg_srp_wipe(n->srp);
+		free(n->srp);
+	}
 	{
 		int i;
 		for (i = 0; i < QLEN; i++)
@@ -1273,6 +1423,8 @@ static void session_slices(ECN *n)
 			ask(n, ECN_ASK_PHONE, "");
 		}
 	}
+	if (n->srp_on)
+		srp_slices(n, 20);
 	if (n->qr_on && !n->signed_in && (long)(n->h->ms() - n->qr_next) >= 0)
 		qr_export(n);		/* the token's end: a new one, a new code on the screen */
 	if (n->kind == LINK_HTTP && tg_link_idle(&n->l))
@@ -1346,6 +1498,22 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 		return ECN_E_STATE;
 	tlw_init(&w, b, sizeof b);
 	switch (what) {
+	case ECN_ASK_PASSWORD:			/* two-step verification's password */
+		if (!n->srp_have || n->srp_on)
+			return ECN_E_STATE;
+		if (!n->srp && !(n->srp = malloc(sizeof *n->srp)))
+			return ECN_E_MEMORY;
+		if (tg_srp_begin(n->srp, text, n->srp_salt1, n->srp_l1, n->srp_salt2, n->srp_l2, n->srp_g, n->srp_p, 256,
+				 n->srp_b, n->srp_blen)) {
+			char t[160];
+			snprintf(t, sizeof t, "Telegram: the password can't be checked (%s).", n->srp->why);
+			event_text(n, ECN_EV_ERROR, t);
+			return ECN_E_STATE;
+		}
+		n->srp_on = 1;
+		n->srp_shown = -1;
+		n->srp_budget = 20;
+		return ECN_OK;
 	case ECN_ASK_QR:			/* a QR code instead of the number and code */
 		n->qr_on = 1;
 		qr_export(n);

@@ -161,7 +161,7 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr, away;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away, by_pw, pw_asked, pw_wrong;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
 
@@ -230,7 +230,8 @@ static int run(const char *what, unsigned long limit_ms)
 			} else if (ev.type == ECN_EV_ERROR) {
 				printf("  error  (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				/* a wrong code is answered by asking again; anything else ends the run */
-				done = !strstr(ev.text, "code isn't right");
+				pw_wrong += strstr(ev.text, "password isn't right") != 0;
+				done = !strstr(ev.text, "code isn't right") && !strstr(ev.text, "password isn't right");
 			} else if (ev.type == ECN_EV_SIGNIN) {
 				const char *give = 0;
 				switch (ev.ask) {
@@ -249,6 +250,9 @@ static int run(const char *what, unsigned long limit_ms)
 					break;
 				case ECN_ASK_CODE:	/* a wrong code first: refused, asked again */
 					give = wrong_given++ ? "22222" : "11111";
+					break;
+				case ECN_ASK_PASSWORD:	/* a wrong password first: refused, asked again */
+					give = pw_asked++ ? "hunter2" : "nope";
 					break;
 				case ECN_ASK_NAME:
 					asked_name = 1;
@@ -272,7 +276,7 @@ static int run(const char *what, unsigned long limit_ms)
 		}
 		/* the stand-in's account: Ann's chat opened, a reply sent, its answer waited for */
 		if (listed && ms_now() - listed > quiet) {
-			if (by_qr) {
+			if (by_qr || by_pw) {
 				done = 1;
 			} else if (getenv("MTPLIVE_STANDIN") && phase == 0) {
 				printf("  Ann's chat opened, and marked read\n");
@@ -300,7 +304,10 @@ int main(int argc, char **argv)
 	int bad = 0;
 	server = argc > 1 ? argv[1] : "149.154.167.40";
 	/* a DC 2 number, or with MTPLIVE_DC3=1 a DC 3 one: Telegram moves EChat there */
-	snprintf(phone, sizeof phone, "99966%c%04d", getenv("MTPLIVE_DC3") ? '3' : '2', (int)(time(0) % 10000));
+	by_pw = getenv("MTPLIVE_PW") && getenv("MTPLIVE_PW")[0] == '1';
+	/* MTPLIVE_PW=1: a number whose account has a password (the stand-in's 99966 X 9yyy) */
+	snprintf(phone, sizeof phone, "99966%c%s%03d", getenv("MTPLIVE_DC3") ? '3' : '2', by_pw ? "9" : "1",
+		 (int)(time(0) % 1000));
 	by_qr = getenv("MTPLIVE_QR") && getenv("MTPLIVE_QR")[0] == '1';
 	printf("mtplive: EChat's Telegram adapter against %s at %s\n",
 	       getenv("MTPLIVE_STANDIN") ? "the stand-in DC" : "the test DC", server);
@@ -310,7 +317,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	bad |= run("2. again with the kept key", 60000);
-	if (by_qr) {
+	if (by_pw) {
+		printf("signing in with a password: %s, a wrong one refused %s, asked %d times\n",
+		       signed_in == 2 ? "both starts" : "NOT", pw_wrong ? "yes" : "NO", pw_asked);
+		bad |= signed_in != 2 || !pw_wrong || pw_asked != 2;
+	} else if (by_qr) {
 		printf("signing in by a QR code: %s, the code's text %s\n", signed_in == 2 ? "both starts" : "NOT",
 		       qr_seen ? "right" : "NOT seen");
 		bad |= signed_in != 2 || !qr_seen || rows < 3;

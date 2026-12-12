@@ -202,6 +202,9 @@ C = dict(
     auth_authorization=0x2ea2c0d4, auth_authorizationSignUpRequired=0x44747e9a, user=0xb1b8cc83,
     auth_exportLoginToken=0xb7e085fe, auth_loginToken=0x629f1980, auth_loginTokenSuccess=0x390d5c5e,
     updateShort=0x78d4dec1, updateLoginToken=0x564fe691,
+    account_getPassword=0x548a30f5, account_password=0x957b50fb, auth_checkPassword=0xd18b4d16,
+    passwordKdfAlgoModPow=0x3a912d4a, passwordKdfAlgoUnknown=0xd45ab096,
+    securePasswordKdfAlgoUnknown=0x004a8537, inputCheckPasswordSRP=0xd27ff082,
     updates_getState=0xedd4882a, updates_state=0xa56c2a3e, updates_getDifference=0x19c2f763,
     updates_difference=0xb78fca40, updates_differenceEmpty=0x5d75a138,
     messages_readHistory=0x0e306d3a, messages_affectedMessages=0x84d19185, boolTrue=0x997275b5,
@@ -285,6 +288,40 @@ def read_input_peer(r):
     raise ValueError("an InputPeer the stand-in doesn't know: %08x" % cid)
 
 
+# two-step verification: numbers 99966 X 9yyy have a password, as Telegram's test accounts can
+PASSWORD = "hunter2"
+PASSWORD_HINT = "a famous one"
+
+
+def srp_x(password, salt1, salt2):
+    sh = lambda d, s: sha256(s, d, s)
+    ph1 = sh(sh(password, salt1), salt2)
+    return int.from_bytes(sh(hashlib.pbkdf2_hmac("sha512", ph1, salt1, 100000), salt2), "big")
+
+
+class SRP:
+    """the server's side of one check: v from the password, B = k v + g^b"""
+    def __init__(self, password):
+        self.salt1, self.salt2 = os.urandom(8), os.urandom(16)
+        self.v = pow(G, srp_x(password.encode(), self.salt1, self.salt2), DH_PRIME)
+        self.k = int.from_bytes(sha256(be(DH_PRIME, 256), be(G, 256)), "big")
+        self.b = int.from_bytes(os.urandom(256), "big") % DH_PRIME
+        self.B = (self.k * self.v + pow(G, self.b, DH_PRIME)) % DH_PRIME
+        self.id = int.from_bytes(os.urandom(8), "little")
+
+    def check(self, A, M1):
+        a = int.from_bytes(A, "big")
+        if not 1 < a < DH_PRIME - 1:
+            return False
+        Ab, Bb = be(a, 256), be(self.B, 256)
+        u = int.from_bytes(sha256(Ab, Bb), "big")
+        S = pow(a * pow(self.v, u, DH_PRIME) % DH_PRIME, self.b, DH_PRIME)
+        K = sha256(be(S, 256))
+        hp, hg = sha256(be(DH_PRIME, 256)), sha256(be(G, 256))
+        m = sha256(bytes(x ^ y for x, y in zip(hp, hg)), sha256(self.salt1), sha256(self.salt2), Ab, Bb, K)
+        return m == M1
+
+
 CODE = "22222"          # the code every phone gets, as Telegram's test DC 2 gives its 99966 2 xxxx numbers
 NAME = {v: k for k, v in C.items()}
 
@@ -313,6 +350,8 @@ class DC:
         self.codes = {}             # phone_code_hash -> phone
         self.signed = {}            # auth_key_id -> the account's phone
         self.dc_of = {}             # auth_key_id -> the DC the key was made for
+        self.pw_pending = {}        # auth_key_id -> the phone whose password is to be checked
+        self.srp = {}               # auth_key_id -> the SRP check under way
         self.pts = {}               # phone -> the account's pts
         self.events = {}            # phone -> [(pts, kind, peer, message)] since the start
 
@@ -535,6 +574,12 @@ class Session:
                 if code != CODE:
                     self.error(mid, 400, "PHONE_CODE_INVALID")
                     return
+                if len(phone) > 6 and phone.startswith("99966") and phone[6] == "9":
+                    # a password-protected account: signed in only after auth.checkPassword
+                    self.dc.accounts.setdefault(phone, dict(id=1500, first="Ada", last="Locked"))
+                    self.dc.pw_pending[self.kid] = phone
+                    self.error(mid, 401, "SESSION_PASSWORD_NEEDED")
+                    return
                 if phone not in self.dc.accounts:
                     self.result(mid, i32(C["auth_authorizationSignUpRequired"]) + i32(0))
                     return
@@ -633,6 +678,37 @@ class Session:
                 return
             self.result(mid, i32(C["updates_difference"]) + i32(0) + vec([msg_obj(k, p, m) for _, k, p, m in new]) +
                         vec([]) + vec([]) + chats_users(self.dc.accounts[phone]) + state)
+        elif cid == C["account_getPassword"]:
+            if self.kid not in self.dc.pw_pending:
+                self.error(mid, 400, "PASSWORD_NOT_SET_IN_STANDIN")
+                return
+            srp = self.dc.srp[self.kid] = SRP(PASSWORD)
+            algo = (i32(C["passwordKdfAlgoModPow"]) + tlbytes(srp.salt1) + tlbytes(srp.salt2) + i32(G) +
+                    tlbytes(be(DH_PRIME, 256)))
+            self.dc.calls.append(("password_asked",))
+            self.result(mid, i32(C["account_password"]) + i32(1 << 2 | 1 << 3) + algo + tlbytes(be(srp.B, 256)) +
+                        i64(srp.id) + tlbytes(PASSWORD_HINT.encode()) + i32(C["passwordKdfAlgoUnknown"]) +
+                        i32(C["securePasswordKdfAlgoUnknown"]) + tlbytes(os.urandom(32)))
+        elif cid == C["auth_checkPassword"]:
+            if r.int() != C["inputCheckPasswordSRP"]:
+                raise ValueError("a password check the stand-in doesn't know")
+            sid, A, M1 = r.long(), r.bytes(), r.bytes()
+            srp = self.dc.srp.pop(self.kid, None)
+            if not srp or srp.id != sid:
+                self.error(mid, 400, "SRP_ID_INVALID")
+                return
+            if not srp.check(A, M1):
+                self.dc.calls.append(("password_wrong",))
+                self.error(mid, 400, "PASSWORD_HASH_INVALID")
+                return
+            phone = self.dc.pw_pending.pop(self.kid)
+            a = self.dc.accounts[phone]
+            self.dc.signed[self.kid] = phone
+            self.dc.calls.append(("signed_in", phone))
+            self.dc.calls.append(("password_right",))
+            user = (i32(C["user"]) + i32(1 << 0 | 1 << 1 | 1 << 2 | 1 << 10) + i32(0) + i64(a["id"]) +
+                    i64(0x5eed) + tlbytes(a["first"].encode()) + tlbytes(a["last"].encode()))
+            self.result(mid, i32(C["auth_authorization"]) + i32(0) + user)
         elif cid == C["messages_readHistory"]:
             kind, pid = read_input_peer(r)
             upto = r.int()
