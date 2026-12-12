@@ -202,6 +202,8 @@ C = dict(
     auth_authorization=0x2ea2c0d4, auth_authorizationSignUpRequired=0x44747e9a, user=0xb1b8cc83,
     auth_exportLoginToken=0xb7e085fe, auth_loginToken=0x629f1980, auth_loginTokenSuccess=0x390d5c5e,
     updateShort=0x78d4dec1, updateLoginToken=0x564fe691,
+    updates_getState=0xedd4882a, updates_state=0xa56c2a3e, updates_getDifference=0x19c2f763,
+    updates_difference=0xb78fca40, updates_differenceEmpty=0x5d75a138,
     messages_readHistory=0x0e306d3a, messages_affectedMessages=0x84d19185, boolTrue=0x997275b5,
     messages_getHistory=0x4423e6c5, messages_messages=0x1d73e7ea, messages_sendMessage=0xfef48f62,
     updateShortSentMessage=0x9015e101, updateShortMessage=0x313bc7f8, messages_getDialogs=0xa0f4cb4f, messages_dialogs=0x2dfdd993, dialog=0xfc89f7f3, message=0x7600b9d3,
@@ -311,6 +313,13 @@ class DC:
         self.codes = {}             # phone_code_hash -> phone
         self.signed = {}            # auth_key_id -> the account's phone
         self.dc_of = {}             # auth_key_id -> the DC the key was made for
+        self.pts = {}               # phone -> the account's pts
+        self.events = {}            # phone -> [(pts, kind, peer, message)] since the start
+
+    def new_event(self, phone, kind, pid, m):
+        """a message the account has: its pts moves on (the lock held by the caller)"""
+        self.pts[phone] = self.pts.get(phone, 1) + 1
+        self.events.setdefault(phone, []).append((self.pts[phone], kind, pid, m))
 
     def msg_id(self, answer):
         """a server's msg_id: 1 mod 4 for an answer, 3 for others, rising"""
@@ -425,6 +434,14 @@ class DC:
         with self.lock:
             s = self.sessions.get((kid, sid))
             if not s:
+                if kid in self.signed and any(k[0] == kid for k in self.sessions):
+                    # a signed-in key back after a gap: Ann wrote meanwhile (getDifference's to give)
+                    phone = self.signed[kid]
+                    NEXT_ID[0] += 1
+                    m = (NEXT_ID[0], 2001, False, 0, "While you were away", 0)
+                    HISTORY.setdefault(("u", 2001), []).append(m)
+                    self.new_event(phone, "u", 2001, m)
+                    self.calls.append(("away", NEXT_ID[0]))
                 s = self.sessions[(kid, sid)] = Session(self, kid, sid)
                 s.out.append((False, i32(C["new_session_created"]) + i64(mid) + i64(sid & 0xffff) +
                               i64(self.salts[kid])))
@@ -566,9 +583,10 @@ class Session:
                 NEXT_ID[0] += 1
                 nid = NEXT_ID[0]
                 HISTORY.setdefault((kind, pid), []).append((nid, 0, True, 0, text, reply))
+                self.dc.new_event(phone, kind, pid, (nid, 0, True, 0, text, reply))
             self.dc.calls.append(("sent", kind, pid, text))
-            self.result(mid, i32(C["updateShortSentMessage"]) + i32(1 << 1) + i32(nid) + i32(nid) + i32(1) +
-                        i32(int(time.time())))
+            self.result(mid, i32(C["updateShortSentMessage"]) + i32(1 << 1) + i32(nid) + i32(self.dc.pts[phone]) +
+                        i32(1) + i32(int(time.time())))
             if kind == "u":             # a second later the other side answers: a pushed update
                 threading.Timer(1.0, self.answer, (pid, text)).start()
         elif cid == C["auth_exportLoginToken"]:
@@ -594,6 +612,27 @@ class Session:
                 # two seconds later "the phone" scans it: updateLoginToken pushed
                 self.qr_timer = threading.Timer(2.0, self.qr_scan)
                 self.qr_timer.start()
+        elif cid in (C["updates_getState"], C["updates_getDifference"]):
+            phone = self.dc.signed.get(self.kid)
+            if not phone:
+                self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
+                return
+            now = int(time.time())
+            with self.dc.lock:
+                pts = self.dc.pts.get(phone, 1)
+                state = i32(C["updates_state"]) + i32(pts) + i32(0) + i32(now) + i32(0) + i32(0)
+                if cid == C["updates_getState"]:
+                    self.result(mid, state)
+                    return
+                r.int()
+                since = r.int()
+                new = [e for e in self.dc.events.get(phone, []) if e[0] > since]
+            self.dc.calls.append(("difference", since, len(new)))
+            if not new:
+                self.result(mid, i32(C["updates_differenceEmpty"]) + i32(now) + i32(0))
+                return
+            self.result(mid, i32(C["updates_difference"]) + i32(0) + vec([msg_obj(k, p, m) for _, k, p, m in new]) +
+                        vec([]) + vec([]) + chats_users(self.dc.accounts[phone]) + state)
         elif cid == C["messages_readHistory"]:
             kind, pid = read_input_peer(r)
             upto = r.int()
@@ -621,8 +660,12 @@ class Session:
             nid = NEXT_ID[0]
             reply = "Got it: " + text[:40]
             HISTORY.setdefault(("u", pid), []).append((nid, pid, False, 0, reply, 0))
+            phone = self.dc.signed.get(self.kid)
+            if phone:
+                self.dc.new_event(phone, "u", pid, (nid, pid, False, 0, reply, 0))
             self.out.append((True, i32(C["updateShortMessage"]) + i32(0) + i32(nid) + i64(pid) +
-                             tlbytes(reply.encode()) + i32(nid) + i32(1) + i32(int(time.time()))))
+                             tlbytes(reply.encode()) + i32(self.dc.pts.get(phone, 1)) + i32(1) +
+                             i32(int(time.time()))))
         log("-> pushed: an answer from %d" % pid)
 
     def flush(self):

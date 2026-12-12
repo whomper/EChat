@@ -161,7 +161,7 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
 
@@ -225,6 +225,8 @@ static int run(const char *what, unsigned long limit_ms)
 					sent_back++;
 				if (!(ev.msg.flags & ECN_MSG_OUT) && !strncmp(ev.msg.text, "Got it: Hello", 13))
 					answered++;
+				if (!strcmp(ev.msg.text, "While you were away") && !strcmp(ev.msg.sender, "Ann Levi"))
+					away++;		/* the second start's getDifference */
 			} else if (ev.type == ECN_EV_ERROR) {
 				printf("  error  (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				/* a wrong code is answered by asking again; anything else ends the run */
@@ -323,7 +325,8 @@ int main(int argc, char **argv)
 			printf("Ann's chat: %d messages%s; the reply %s; the pushed answer %s\n", msgs,
 			       msgs_right >= 2 ? ", hers and ours as they should be" : ", NOT as they should be",
 			       sent_back >= 1 ? "confirmed" : "NOT confirmed", answered >= 1 ? "came" : "did NOT come");
-			bad |= rows != 6 || rows_right != 4 || msgs_right < 2 || sent_back < 1 || answered < 1;
+			printf("while away: Ann's message %s\n", away ? "came on the second start" : "did NOT come");
+			bad |= rows != 6 || rows_right != 4 || msgs_right < 2 || sent_back < 1 || answered < 1 || !away;
 		}
 	}
 	printf("mtplive: %s\n", bad ? "FAIL" : "PASS");

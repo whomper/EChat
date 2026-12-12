@@ -57,7 +57,7 @@ typedef struct {
 	char *text;
 } SENT;
 #define SENTS 8
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_OTHER };
 
 struct ECN {
 	const ECN_HOST *h;
@@ -72,7 +72,12 @@ struct ECN {
 	uint64_t ack[ACKS];
 	int nack;
 	int got_salts, got_pong, said_online;
-	int resend_code;		/* moved to the number's DC: the code asked for again there */
+	int resend_code;
+	/* the account's update state (updates.State), kept, so that after a gap
+	   updates.getDifference gives what came meanwhile */
+	int32_t pts, qts, date, seq;
+	int have_state, state_dirty;
+	unsigned long state_saved;		/* moved to the number's DC: the code asked for again there */
 	int qr_on;			/* signing in by a QR code: the token asked again when it ends */
 	unsigned long qr_next;
 	int inited;			/* initConnection went with a call this session */
@@ -367,10 +372,22 @@ static void send_code(ECN *n)
 	api_call(n, R_SENDCODE, b, tlw_len(&w));
 }
 
+static void get_difference(ECN *n);
+static void get_state(ECN *n);
+
+static void catch_up(ECN *n)
+{
+	if (n->have_state)
+		get_difference(n);
+	else
+		get_state(n);
+}
+
 static void signed_in(ECN *n, const char *name)
 {
 	n->signed_in = 1;
 	key_save(n);
+	catch_up(n);
 	status(n, "Signed in");
 	ask(n, ECN_ASK_NONE, name);
 }
@@ -649,6 +666,163 @@ static void sent_confirmed(ECN *n, SENT *s, uint32_t id, int64_t date)
 }
 
 /* one Update: a new message, a sent one's id */
+#define STATEFILE "TGSTATE"
+
+static void put32(unsigned char *p, int32_t v)
+{
+	p[0] = (unsigned char)v;
+	p[1] = (unsigned char)(v >> 8);
+	p[2] = (unsigned char)(v >> 16);
+	p[3] = (unsigned char)(v >> 24);
+}
+
+static int32_t get32(const unsigned char *p)
+{
+	return (int32_t)(p[0] | p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24);
+}
+
+/* written at most every 30 s (the disk is slow), and when the account ends */
+static void state_save(ECN *n, int now)
+{
+	unsigned char b[20];
+	if (!n->have_state || !n->state_dirty)
+		return;
+	if (!now && n->h->ms() - n->state_saved < 30000UL)
+		return;
+	memcpy(b, "TGS1", 4);
+	put32(b + 4, n->pts);
+	put32(b + 8, n->qts);
+	put32(b + 12, n->date);
+	put32(b + 16, n->seq);
+	if (n->h->save)
+		n->h->save(STATEFILE, b, sizeof b);
+	n->state_dirty = 0;
+	n->state_saved = n->h->ms();
+}
+
+static void state_load(ECN *n)
+{
+	long len = 0;
+	unsigned char *b = n->h->load ? (unsigned char *)n->h->load(STATEFILE, &len) : 0;
+	if (b && len == 20 && !memcmp(b, "TGS1", 4)) {
+		n->pts = get32(b + 4);
+		n->qts = get32(b + 8);
+		n->date = get32(b + 12);
+		n->seq = get32(b + 16);
+		n->have_state = 1;
+	}
+	free(b);
+}
+
+/* a newer pts from an update: kept (the gap check comes with getDifference's own) */
+static void pts_seen(ECN *n, int32_t pts)
+{
+	if (n->have_state && pts > n->pts) {
+		n->pts = pts;
+		n->state_dirty = 1;
+	}
+}
+
+/* updates.State: pts, qts, date, seq */
+static void read_state(ECN *n, TLR *r)
+{
+	TLOBJ o;
+	if (tl_open(&o, r, TLT_updates_State) || o.ctor != TLC_updates_state)
+		return;
+	tl_field(&o, TLF_updates_state_pts);
+	n->pts = (int32_t)tlr_int(r);
+	n->qts = (int32_t)tlr_int(r);
+	n->date = (int32_t)tlr_int(r);
+	n->seq = (int32_t)tlr_int(r);
+	o.next = TLF_updates_state_unread_count;
+	tl_close(&o);
+	n->have_state = !r->err;
+	n->state_dirty = 1;
+}
+
+static void get_difference(ECN *n)
+{
+	unsigned char b[32];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_updates_getDifference);
+	tlw_int(&w, 0);				/* flags: no limits */
+	tlw_int(&w, (uint32_t)n->pts);
+	tlw_int(&w, (uint32_t)n->date);
+	tlw_int(&w, (uint32_t)n->qts);
+	api_call(n, R_DIFF, b, tlw_len(&w));
+}
+
+static void get_state(ECN *n)
+{
+	unsigned char b[8];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_updates_getState);
+	api_call(n, R_STATE, b, tlw_len(&w));
+}
+
+static void update_one(ECN *n, TLR *r);
+
+/* updates.Difference: what came while EChat was away, as messages and updates */
+static void read_difference(ECN *n, TLR *r)
+{
+	TLOBJ o;
+	TLR msgs, ups;
+	uint32_t i, count;
+	int slice;
+	if (tl_open(&o, r, TLT_updates_Difference))
+		return;
+	if (o.ctor == TLC_updates_differenceEmpty) {
+		tl_field(&o, TLF_updates_differenceEmpty_date);
+		n->date = (int32_t)tlr_int(r);
+		n->seq = (int32_t)tlr_int(r);
+		n->state_dirty = 1;
+		return;
+	}
+	if (o.ctor == TLC_updates_differenceTooLong) {	/* too much: the chat list and history are asked afresh */
+		tl_field(&o, TLF_updates_differenceTooLong_pts);
+		n->pts = (int32_t)tlr_int(r);
+		n->state_dirty = 1;
+		return;
+	}
+	slice = o.ctor == TLC_updates_differenceSlice;
+	tl_field(&o, TLF_updates_difference_new_messages);	/* the same places in both */
+	msgs = *r;
+	tl_field(&o, TLF_updates_difference_other_updates);
+	ups = *r;
+	tl_field(&o, TLF_updates_difference_chats);
+	if (tg_read_chats(&n->peers, r))
+		return;
+	tl_took(&o);
+	tl_field(&o, TLF_updates_difference_users);
+	if (tg_read_users(&n->peers, r))
+		return;
+	tl_took(&o);
+	tl_field(&o, TLF_updates_difference_state);
+	read_state(n, r);
+	if (tlr_int(&msgs) == 0x1cb5c415UL) {
+		count = tlr_int(&msgs);
+		for (i = 0; i < count && !msgs.err; i++) {
+			TG_MSG m;
+			int k = tg_read_message(&msgs, &m);
+			if (k < 0)
+				break;
+			if (k)
+				emit_msg(n, &m);
+		}
+	}
+	if (tlr_int(&ups) == 0x1cb5c415UL) {
+		count = tlr_int(&ups);
+		for (i = 0; i < count && !ups.err; i++)
+			update_one(n, &ups);
+	}
+	if (slice)
+		get_difference(n);		/* more to come */
+	else
+		state_save(n, 1);
+}
+
 static void update_one(ECN *n, TLR *r)
 {
 	TLOBJ o;
@@ -672,6 +846,10 @@ static void update_one(ECN *n, TLR *r)
 			emit_msg(n, &m);
 		}
 		tl_took(&o);
+		if (o.ctor == TLC_updateNewMessage && tl_field(&o, TLF_updateNewMessage_pts)) {
+			pts_seen(n, (int32_t)tlr_int(r));
+			tl_took(&o);
+		}
 	} else if (o.ctor == TLC_updateLoginToken) {
 		if (n->qr_on)		/* scanned: asked again, the answer is the authorization */
 			qr_export(n);
@@ -721,6 +899,9 @@ static void updates(ECN *n, TLR *r, SENT *sent)
 		m.text = (const char *)tlr_bytes(r, &ulen);
 		m.tlen = m.text ? ulen : 0;
 		tl_took(&o);
+		tl_field(&o, chat ? TLF_updateShortChatMessage_pts : TLF_updateShortMessage_pts);
+		pts_seen(n, (int32_t)tlr_int(r));
+		tl_took(&o);
 		tl_field(&o, chat ? TLF_updateShortChatMessage_date : TLF_updateShortMessage_date);
 		m.date = (int32_t)tlr_int(r);
 		tl_took(&o);
@@ -757,6 +938,9 @@ static void updates(ECN *n, TLR *r, SENT *sent)
 	case TLC_updateShortSentMessage:
 		tl_field(&o, TLF_updateShortSentMessage_id);
 		m.id = tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_updateShortSentMessage_pts);
+		pts_seen(n, (int32_t)tlr_int(r));
 		tl_took(&o);
 		tl_field(&o, TLF_updateShortSentMessage_date);
 		m.date = (int32_t)tlr_int(r);
@@ -835,6 +1019,8 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 				if (kind == R_DIALOGS) {
 					if (tg_read_dialogs(&n->peers, &u, emit_chat, n) < 0)
 						event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
+				} else if (kind == R_DIFF) {
+					read_difference(n, &u);
 				} else if (kind == R_HISTORY) {
 					if (tg_read_history(&n->peers, &u, emit_msg, n) < 0)
 						event_text(n, ECN_EV_ERROR, "Telegram: messages EChat can't read.");
@@ -872,6 +1058,13 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 				r->p -= 4;
 				if (tg_read_dialogs(&n->peers, r, emit_chat, n) < 0)
 					event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
+			} else if (kind == R_STATE) {
+				r->p -= 4;
+				read_state(n, r);
+				state_save(n, 1);
+			} else if (kind == R_DIFF) {
+				r->p -= 4;
+				read_difference(n, r);
 			} else if (kind == R_HISTORY) {
 				r->p -= 4;
 				if (tg_read_history(&n->peers, r, emit_msg, n) < 0)
@@ -967,6 +1160,7 @@ static ECN *tg_create(const ECN_HOST *host)
 		return 0;
 	}
 	key_load(n);
+	state_load(n);
 	return n;
 }
 
@@ -974,6 +1168,7 @@ static void tg_destroy(ECN *n)
 {
 	if (!n)
 		return;
+	state_save(n, 1);
 	if (n->linked)
 		tg_link_free(&n->l);
 	tg_peers_free(&n->peers);
@@ -1060,6 +1255,7 @@ static void session_slices(ECN *n)
 		tg_link_drop(&n->l);
 	}
 	send_acks(n);
+	state_save(n, 0);
 	if (n->got_salts && n->got_pong && !n->said_online) {
 		n->said_online = 1;
 		status(n, "Online");
@@ -1069,6 +1265,7 @@ static void session_slices(ECN *n)
 		} else if (n->signed_in) {
 			status(n, "Signed in");
 			ask(n, ECN_ASK_NONE, "");
+			catch_up(n);
 		} else if (n->resend_code && n->phone[0]) {
 			n->resend_code = 0;	/* moved: the code asked for here, the number as given */
 			send_code(n);
