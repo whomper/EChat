@@ -1,7 +1,7 @@
 # EChat
 
-A messaging client for the Atari TT and Falcon, written in C for GEM, with Telegram as its first
-network. **It is being built:** the releases so far hold TGBENCH, the program that measures what
+A chat app for the Atari TT and Falcon, written in C for GEM. Its networks are services you switch on in
+Settings; Telegram is the first. **It is being built:** the releases so far hold TGBENCH, the program that measures what
 Telegram's encryption costs on an Atari. EChat itself comes in a later release.
 
 **Highlights** *(planned for the first release: [docs/DESIGN.md](docs/DESIGN.md))*
@@ -12,7 +12,8 @@ Telegram's encryption costs on an Atari. EChat itself comes in a later release.
   the chats.
 - **Chats and photos:** the chat list, a chat's history, replies, photos in a viewer; sign-in with a
   code, a QR code or a 2FA password.
-- **Networks as adapters:** Telegram is one network behind an interface; others can follow.
+- **Services:** each network is a service switched on and set up in Settings; Telegram is the first, and
+  others can follow.
 - **Modern but Atari:** windows, menus and dialogs of the AERA family, right-click menus, help in
   EHypView or ST-Guide.
 - **Hebrew**, in the Atari character set, with the family's fonts.

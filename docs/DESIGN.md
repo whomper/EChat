@@ -10,7 +10,7 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 
 | # | Question | Decided |
 |---|---|---|
-| 1 | The name | **EChat**: two speech bubbles for the icon; About tagline "Telegram chats and photos, unofficial" |
+| 1 | The name | **EChat**: two speech bubbles for the icon; About tagline "Telegram chats and photos, unofficial" (since decision 10: "Chats on your Atari", with each service's own line) |
 | 2 | The UI | The window as in 5.1; the menus, viewer, sign-in, Settings and notices as designed |
 | 3 | 2FA on a Direct connection | On the Atari in slices with the progress bar and Stop; where a Gateway is set, "On the Gateway (seconds)" is offered |
 | 4 | The DH exponent | 320 bits (the hub's call: how it is made); full length one constant away |
@@ -19,6 +19,7 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 | 7 | QR sign-in | Yes, beside phone and code |
 | 8 | Order | **Direct first, then the Gateway.** The first release is Falcon/TT/CT6x only; the ST waits for the Gateway release |
 | 9 | Networks | **EChat is a messaging program; Telegram is its first network, an adapter**, so that other networks can follow. Section 0 |
+| 10 | Services (decided 12 Dec 2026) | **EChat is a general chat app, and its networks are services switched on and set in Settings**: a Services page lists them, each with its own page (Direct or Gateway, its options). The window names no network: the status words, the sign-in dialogs' titles and the About box's small print are each service's own. The About tagline becomes "Chats on your Atari"; Telegram's line ("an unofficial client that uses Telegram's API") shows while Telegram is on. ECHAT.INF has [SERVICES] and a section per service |
 
 The api_id: the owner gets one at my.telegram.org; it reaches the build as a GitHub secret the hub arranges at the
 first real sign-in. It is never written in a message, a document or git.

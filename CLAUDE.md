@@ -107,6 +107,10 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
 - **Networks are adapters** (DESIGN decision 9, section 0). EChat's core knows only `src/net/net.h`;
   Telegram lives in `src/net/telegram/` and nothing outside it includes its headers. A second network is
   a second folder and a line in `src/net/nets.c`.
+- **EChat is a general chat app; networks are services set in Settings** (DESIGN decision 10, decided
+  12 Dec 2026). The window and its words name no network: it runs every service ECHAT.INF's [SERVICES]
+  switches on, a row or chat is (service, id), and a network's own words (its status, its `about` line,
+  "Sign in to Telegram") come from its ECN_NET.
 - **The Telegram api_id and api_hash** are read only from the environment (`TG_API_ID`, `TG_API_HASH`),
   never written to a file, a log, a commit or a message, and never asked for in a message. Tests that
   need them skip when they are missing.
