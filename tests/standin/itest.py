@@ -33,9 +33,19 @@ print("itest qr: %s" % ("PASS" if ok else "FAIL"))
 if not ok:
     print(r.stdout + r.stderr)
 bad += not ok
+# a DC 3 number: PHONE_MIGRATE_3, a key made there, signed in there, and there on the second start
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_DC3="1")
+env.pop("TG_API_ID", None)
+r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % tcp], env=env, capture_output=True, text=True, timeout=120)
+moved = [c for c in standin.DCS.calls if c[0] == "migrate" and c[1] == 3]
+ok = r.returncode == 0 and len(moved) == 1
+print("itest another DC: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(r.stdout + r.stderr)
+bad += not ok
 keys = [c for c in standin.DCS.calls if c[0] == "auth_key"]
 reads = [c for c in standin.DCS.calls if c[0] == "read" and c[1:] == ("u", 2001, 11)]
 print("itest: Ann's chat marked read up to 11: %s" % ("yes" if reads else "NO"))
 bad += not reads
-print("itest: %d auth keys made (one a run), %s" % (len(keys), "PASS" if not bad and len(keys) == 3 else "FAIL"))
-sys.exit(1 if bad or len(keys) != 3 else 0)
+print("itest: %d auth keys made (one a run), %s" % (len(keys), "PASS" if not bad and len(keys) == 5 else "FAIL"))
+sys.exit(1 if bad or len(keys) != 5 else 0)

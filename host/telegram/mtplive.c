@@ -91,29 +91,44 @@ static void h_close(int h)
 	close(h);
 }
 
-/* the kept files, in memory: the second start finds the key the first made */
-static char kept_name[16];
-static unsigned char kept[512];
-static long kept_len;
+/* the kept files, in memory: the second start finds what the first kept (a key a DC, the account's DC) */
+#define KEPT 8
+static char kept_name[KEPT][16];
+static unsigned char kept[KEPT][512];
+static long kept_len[KEPT];
+
+static int kept_slot(const char *name, int make)
+{
+	int i;
+	for (i = 0; i < KEPT; i++)
+		if (kept_len[i] && !strcmp(kept_name[i], name))
+			return i;
+	for (i = 0; make && i < KEPT; i++)
+		if (!kept_len[i])
+			return i;
+	return -1;
+}
 
 static char *h_load(const char *name, long *len)
 {
 	char *b;
-	if (!kept_len || strcmp(name, kept_name))
+	int i = kept_slot(name, 0);
+	if (i < 0)
 		return 0;
-	b = malloc((size_t)kept_len);
-	memcpy(b, kept, (size_t)kept_len);
-	*len = kept_len;
+	b = malloc((size_t)kept_len[i]);
+	memcpy(b, kept[i], (size_t)kept_len[i]);
+	*len = kept_len[i];
 	return b;
 }
 
 static int h_save(const char *name, const void *d, long len)
 {
-	if (len > (long)sizeof kept)
+	int i = kept_slot(name, 1);
+	if (i < 0 || len > (long)sizeof kept[i] || len <= 0)
 		return -1;
-	snprintf(kept_name, sizeof kept_name, "%s", name);
-	memcpy(kept, d, (size_t)len);
-	kept_len = len;
+	snprintf(kept_name[i], sizeof kept_name[i], "%s", name);
+	memcpy(kept[i], d, (size_t)len);
+	kept_len[i] = len;
 	return 0;
 }
 
@@ -282,12 +297,13 @@ int main(int argc, char **argv)
 {
 	int bad = 0;
 	server = argc > 1 ? argv[1] : "149.154.167.40";
-	snprintf(phone, sizeof phone, "999662%04d", (int)(time(0) % 10000));
+	/* a DC 2 number, or with MTPLIVE_DC3=1 a DC 3 one: Telegram moves EChat there */
+	snprintf(phone, sizeof phone, "99966%c%04d", getenv("MTPLIVE_DC3") ? '3' : '2', (int)(time(0) % 10000));
 	by_qr = getenv("MTPLIVE_QR") && getenv("MTPLIVE_QR")[0] == '1';
 	printf("mtplive: EChat's Telegram adapter against %s at %s\n",
 	       getenv("MTPLIVE_STANDIN") ? "the stand-in DC" : "the test DC", server);
 	bad |= run("1. a fresh start: the key made, then the session", 120000);
-	if (!kept_len) {
+	if (kept_slot("TGKEY2", 0) < 0 && kept_slot("TGKEY3", 0) < 0) {
 		printf("FAIL: no key kept\n");
 		return 1;
 	}

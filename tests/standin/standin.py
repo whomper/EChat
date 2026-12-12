@@ -310,6 +310,7 @@ class DC:
         self.accounts = {}          # phone -> dict(id, first, last)
         self.codes = {}             # phone_code_hash -> phone
         self.signed = {}            # auth_key_id -> the account's phone
+        self.dc_of = {}             # auth_key_id -> the DC the key was made for
 
     def msg_id(self, answer):
         """a server's msg_id: 1 mod 4 for an answer, 3 for others, rising"""
@@ -358,6 +359,7 @@ class DC:
             new_nonce = ir.raw(32)
             dc = ir.int()
             st["new_nonce"] = new_nonce
+            st["dc"] = dc
             st["a"] = int.from_bytes(os.urandom(256), "big") % (DH_PRIME - 2) + 1
             g_a = pow(G, st["a"], DH_PRIME)
             inner = (i32(C["server_DH_inner_data"]) + nonce + sn + i32(G) + tlbytes(be(DH_PRIME, 256)) +
@@ -389,6 +391,7 @@ class DC:
             kid = struct.unpack("<Q", aux[12:20])[0]
             with self.lock:
                 self.keys[kid] = auth_key
+                self.dc_of[kid] = st.get("dc", 2) % 10000
                 self.salts[kid] = struct.unpack("<Q", bytes(a ^ b for a, b in zip(st["new_nonce"][:8], sn[:8])))[0]
             h = sha1(st["new_nonce"], b"\x01", aux[:8])[4:20]
             self.calls.append(("auth_key", kid))
@@ -493,6 +496,12 @@ class Session:
                 return
             if not phone.isdigit() or len(phone) < 5:
                 self.error(mid, 400, "PHONE_NUMBER_INVALID")
+                return
+            # as Telegram's test numbers 99966 X yyyy belong to DC X: elsewhere, PHONE_MIGRATE_X
+            home = int(phone[5]) if phone.startswith("99966") and phone[5] in "12345" else 2
+            if home != self.dc.dc_of.get(self.kid, 2):
+                self.dc.calls.append(("migrate", home))
+                self.error(mid, 303, "PHONE_MIGRATE_%d" % home)
                 return
             h = os.urandom(9).hex()
             self.dc.codes[h] = phone

@@ -37,7 +37,7 @@ enum { S_IDLE, S_CONNECT, S_KEY, S_ONLINE, S_FAILED };
 #define QLEN 128		/* a chat list's rows at a time, and room besides */
 #define REQS 8
 #define ACKS 64
-#define KEYFILE "TGKEY"
+#define HOMEFILE "TGHOME"		/* the account's data centre, a byte */
 
 /* a request sent and not answered: kept to send again (bad_server_salt) */
 typedef struct {
@@ -72,6 +72,7 @@ struct ECN {
 	uint64_t ack[ACKS];
 	int nack;
 	int got_salts, got_pong, said_online;
+	int resend_code;		/* moved to the number's DC: the code asked for again there */
 	int qr_on;			/* signing in by a QR code: the token asked again when it ends */
 	unsigned long qr_next;
 	int inited;			/* initConnection went with a call this session */
@@ -152,6 +153,30 @@ static uint64_t get64(const unsigned char *p)
 
 #define KEYLEN (4 + 2 + 8 + 8 + 256 + 1)
 
+/* each DC's key in a file of its own: TGKEY1 ... TGKEY5 */
+static const char *key_file(int dc)
+{
+	static char name[8];
+	snprintf(name, sizeof name, "TGKEY%d", dc);
+	return name;
+}
+
+/* Telegram's data centres (help.getConfig's list later): the test ones and the main ones */
+static const char *const dc_test[4] = { 0, "149.154.175.10", "149.154.167.40", "149.154.175.117" };
+static const char *const dc_main[6] = { 0, "149.154.175.53", "149.154.167.50", "149.154.175.100",
+					"149.154.167.91", "91.108.56.130" };
+
+/* the address for a DC: the "server" setting's, where set (a stand-in plays every DC), else the table's */
+static void dc_address(ECN *n, int dc)
+{
+	const char *v = setting(n, "server");
+	if (v[0])
+		snprintf(n->server, sizeof n->server, "%s", v);
+	else
+		snprintf(n->server, sizeof n->server, "%s", n->m.test ? dc_test[dc >= 1 && dc <= 3 ? dc : 2] :
+			 dc_main[dc >= 1 && dc <= 5 ? dc : 2]);
+}
+
 /* "TGK2", the DC, test or not, the key's id, the salt, the key, signed in or not */
 static void key_save(ECN *n)
 {
@@ -164,14 +189,16 @@ static void key_save(ECN *n)
 	memcpy(b + 22, n->m.auth_key, 256);
 	b[278] = (unsigned char)n->signed_in;
 	if (n->h->save)
-		n->h->save(KEYFILE, b, sizeof b);
+		n->h->save(key_file(n->m.dc), b, sizeof b);
 	memset(b, 0, sizeof b);
 }
 
 static void key_load(ECN *n)
 {
 	long len = 0;
-	unsigned char *b = n->h->load ? (unsigned char *)n->h->load(KEYFILE, &len) : 0;
+	unsigned char *b = n->h->load ? (unsigned char *)n->h->load(key_file(n->m.dc), &len) : 0;
+	if (!b && n->m.dc == 2 && n->h->load)		/* before keys were kept per DC */
+		b = (unsigned char *)n->h->load("TGKEY", &len);
 	if (b && len == KEYLEN && !memcmp(b, "TGK2", 4) && b[4] == n->m.dc && b[5] == n->m.test) {
 		n->m.auth_key_id = get64(b + 6);
 		n->m.salt = get64(b + 14);
@@ -482,6 +509,35 @@ static void qr_token(ECN *n, TLR *r)
 	}
 }
 
+/* the number belongs to another DC: that DC's key (kept, or made now), a
+   new connection, and the code asked for there; the account's DC is kept */
+static void migrate(ECN *n, int dc)
+{
+	char t[80];
+	unsigned char b = (unsigned char)dc;
+	snprintf(t, sizeof t, "the number is at DC %d: moving there", dc);
+	say(n, t);
+	if (n->linked) {
+		tg_link_free(&n->l);
+		n->linked = 0;
+	}
+	memset(n->m.auth_key, 0, sizeof n->m.auth_key);
+	n->m.have_key = 0;
+	n->m.dc = dc;
+	n->signed_in = 0;
+	n->inited = 0;
+	memset(n->req, 0, sizeof n->req);
+	n->nack = 0;
+	key_load(n);
+	dc_address(n, dc);
+	if (n->h->save)
+		n->h->save(HOMEFILE, &b, 1);
+	n->resend_code = 1;
+	n->state = S_CONNECT;
+	snprintf(t, sizeof t, "Moving to Telegram's data centre %d...", dc);
+	status(n, t);
+}
+
 static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 {
 	char t[160];
@@ -500,12 +556,13 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 					    "do yet.");
 		return;
 	}
-	if (!strncmp(msg, "PHONE_MIGRATE_", 14) || !strncmp(msg, "NETWORK_MIGRATE_", 16) ||
-	    !strncmp(msg, "USER_MIGRATE_", 13)) {
-		snprintf(t, sizeof t, "Telegram: this number belongs to data centre %s, which EChat can't reach "
-				      "yet.", strrchr(msg, '_') + 1);
-		event_text(n, ECN_EV_ERROR, t);
-		return;
+	if ((!strncmp(msg, "PHONE_MIGRATE_", 14) || !strncmp(msg, "NETWORK_MIGRATE_", 16) ||
+	     !strncmp(msg, "USER_MIGRATE_", 13)) && kind == R_SENDCODE) {
+		int dc = atoi(strrchr(msg, '_') + 1);
+		if (dc >= 1 && dc <= 5 && dc != n->m.dc) {
+			migrate(n, dc);
+			return;
+		}
 	}
 	snprintf(t, sizeof t, "Telegram: %s.",
 		 !strcmp(msg, "PHONE_NUMBER_INVALID") ? "that phone number isn't valid" :
@@ -888,6 +945,13 @@ static ECN *tg_create(const ECN_HOST *host)
 	now_host = host;
 	v = setting(n, "test");
 	mtp_init(&n->m, 2, v[0] == '1');
+	{	/* the account's DC, where it was moved to; else 2 */
+		long len = 0;
+		unsigned char *b = host->load ? (unsigned char *)host->load(HOMEFILE, &len) : 0;
+		if (b && len == 1 && b[0] >= 1 && b[0] <= 5)
+			n->m.dc = b[0];
+		free(b);
+	}
 #ifdef TG_STANDIN
 	n->m.standin = setting(n, "standin")[0] == '1';
 #endif
@@ -896,9 +960,7 @@ static ECN *tg_create(const ECN_HOST *host)
 	n->m.now = t_now;
 	n->m.log = host->log;
 	n->kind = !strcmp(setting(n, "transport"), "http") ? LINK_HTTP : LINK_TCP;
-	v = setting(n, "server");
-	/* DC 2: the test DC's address, or the main one's (help.getConfig's list later) */
-	snprintf(n->server, sizeof n->server, "%s", v[0] ? v : n->m.test ? "149.154.167.40" : "149.154.167.50");
+	dc_address(n, n->m.dc);
 	n->budget = 200;
 	if (tg_peers_init(&n->peers, 400)) {
 		free(n);
@@ -1007,6 +1069,9 @@ static void session_slices(ECN *n)
 		} else if (n->signed_in) {
 			status(n, "Signed in");
 			ask(n, ECN_ASK_NONE, "");
+		} else if (n->resend_code && n->phone[0]) {
+			n->resend_code = 0;	/* moved: the code asked for here, the number as given */
+			send_code(n);
 		} else {
 			ask(n, ECN_ASK_PHONE, "");
 		}
