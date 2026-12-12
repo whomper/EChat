@@ -4,7 +4,8 @@
 CROSS   ?= m68k-linux-gnu-
 CC      := $(CROSS)gcc
 GCCINC  := $(shell $(CC) -print-file-name=include 2>/dev/null)
-COMMON  ?= /home/user/src/AERA-Atari/common
+COMMON  ?= ../../build/aera/common
+VERSION_STR := $(shell cat ../../VERSION 2>/dev/null)
 A       := $(COMMON)/atari
 S       := $(COMMON)/src
 BS      := $(COMMON)/third_party/bearssl
@@ -17,7 +18,7 @@ BSSLDEF := -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0 -DBR_US
 BASEF   := -Os -fomit-frame-pointer -ffreestanding -fno-builtin -fno-pic -fno-pie \
            -fno-tree-loop-distribute-patterns -fno-store-merging -fdisable-tree-bswap \
            -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -w -nostdinc \
-           -isystem $(GCCINC) -Istub -I$(A)/include -I$(A) -I$(S) -I$(E) -I$(BS)/inc -I$(BS)/src -I. $(BSSLDEF)
+           -isystem $(GCCINC) -Istub -I$(A)/include -I$(A) -I$(S) -I$(E) -I$(BS)/inc -I$(BS)/src -I. $(BSSLDEF) '-DTGB_VERSION="$(VERSION_STR)"'
 LDBASE  := -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(A)/link.ld -Wl,--gc-sections \
            -Wl,--build-id=none -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments
 B       := build
@@ -57,7 +58,7 @@ $(B)/TGB000.elf: $(OBJ00)
 	$(CC) -m68000 $(LDBASE) -o $@ $^
 
 $(B)/%.PRG: $(B)/%.elf $(COMMON)/tools/elf2tos.py
-	python3 $(COMMON)/tools/elf2tos.py $< $@
+	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
 
 $(O30) $(O00):
 	mkdir -p $@

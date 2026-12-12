@@ -1,0 +1,27 @@
+TGBENCH 0.1 - what Telegram's encryption costs on an Atari (EChat, phase 0)
+
+TGBENCH only measures. It reads and writes nothing but TGBENCH.LOG, and it
+needs no network. It is not EChat: EChat itself comes in a later release.
+
+1. Copy TGBENCH.TOS to a folder on the hard disk, for example C:\ECHAT\.
+   It loads into TT RAM (Alt RAM) when the machine has some.
+2. The DSP must be free: no program that holds it (an audio tool or a DSP
+   player) running.
+3. Double-click TGBENCH.TOS. It runs for 2 to 4 minutes and prints a line
+   for each test. Leave the machine alone until it says "TGB done".
+4. The figures are in TGBENCH.LOG, next to the program. Note with them what
+   the machine has: stock or accelerated and its speed, caches on or off,
+   TT RAM or not, the screen mode.
+
+Every result it computes is checked; a line ending in WRONG means the DSP or
+the CPU gave a wrong answer.
+
+The lines that matter most:
+  TGB dsp_modexp ... ms right       the DSP's half of the key exchange
+                                    (twice for the whole DH)
+  TGB dsp e=65537 ... e=0x7fffff    one DSP multiplication, from two timings
+  TGB modexp 68030 ... ms right     the same exponentiation on the CPU alone
+  TGB pq ... ms right               factoring the server's number (once per key)
+  TGB send ... bytes ... ms         encrypting a message of that size
+
+It needs a 68030: a TT or a Falcon.

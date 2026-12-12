@@ -1,14 +1,44 @@
-# EChat: the host build and tests. The Atari build comes in phase 1a.
+# EChat: the host tests, and the Atari programs so far: TGBENCH (phase 0's
+# measurements). ECHAT.PRG comes in phase 1a.
 #   src/net/net.h          the networks' interface (EChat's core knows only it)
 #   src/net/telegram/      the Telegram network: MTProto, TL, its schema
+#   make                   binary/TGBENCH.TOS (needs m68k-linux-gnu-gcc)
+#   make test              the host tests (gcc only)
+#   make dist              dist/: each file and ECHAT-<version>.zip
 CC ?= gcc
 SAN = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 B = build
 TG = src/net/telegram
 TGT = tools/telegram
-COMMON ?= /home/user/src/AERA-Atari/common
+# common: AERA-Atari's, fetched at tools/common.pin with patches/ on top
+# (tools/fetch-common.sh) until it is a subtree here
+COMMON ?= build/aera/common
+VERSION_STR := $(shell cat VERSION)
 
-all: $(TG)/tl_gen.c
+all: binary/TGBENCH.TOS
+
+ifeq ($(COMMON),build/aera/common)
+ifeq ($(wildcard $(COMMON)/src/tlscrypto.c),)
+$(info fetching common: tools/fetch-common.sh)
+$(if $(shell tools/fetch-common.sh >&2 && echo ok),,$(error tools/fetch-common.sh failed))
+endif
+endif
+
+# ---- TGBENCH: TGB030.PRG, the 68030's, as a TOS program ----
+binary/TGBENCH.TOS: FORCE $(TG)/tl_gen.c
+	$(MAKE) -C tests/tgbench build/TGB030.PRG COMMON=$(abspath $(COMMON))
+	@mkdir -p binary
+	cp tests/tgbench/build/TGB030.PRG $@
+FORCE:
+
+dist: all
+	rm -rf dist
+	mkdir -p dist/zip
+	cp binary/TGBENCH.TOS dist/
+	sed 's/$$/\r/' tests/tgbench/READ.ME > dist/READ.ME
+	cp dist/TGBENCH.TOS dist/READ.ME dist/zip/
+	cd dist/zip && zip -q -9 -X -r ../ECHAT-$(VERSION_STR).zip .
+	rm -rf dist/zip
 
 # ---- Telegram: the TL tables from the pinned schema ----
 $(TG)/tl_gen.c $(TG)/tl_gen.h: $(TGT)/tlgen.py $(TGT)/tl-subset.txt $(TG)/schema/PIN $(TG)/schema/telegram_api.tl $(TG)/schema/mtproto_api.tl
@@ -67,6 +97,7 @@ test-net: $(B)/test_net
 test: test-net test-tl test-mtp
 
 clean:
-	rm -rf $(B)
+	rm -rf $(B)/test_* $(B)/bear $(B)/*.bin $(B)/*.txt $(B)/*.hex $(B)/mtplive binary dist
+	$(MAKE) -C tests/tgbench clean
 
-.PHONY: all test test-tl test-mtp test-net clean
+.PHONY: all test test-tl test-mtp test-net clean dist FORCE

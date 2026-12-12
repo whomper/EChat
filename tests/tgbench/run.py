@@ -14,7 +14,7 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-COMMON = os.environ.get("COMMON", "/home/user/src/AERA-Atari/common")
+COMMON = os.environ.get("COMMON", os.path.join(HERE, "..", "..", "build", "aera", "common"))
 sys.path.insert(0, os.path.join(COMMON, "tests", "speed"))
 import speed  # noqa: E402
 

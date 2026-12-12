@@ -32,7 +32,8 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
 
 ## Saturday: the first steps
 
-1. **A TGBENCH release for the owner's Falcon.** Only formal releases leave the build machine, so TGBENCH
+1. **A TGBENCH release for the owner's Falcon** (12 Dec: the workflows, `VERSION` 0.1, `make dist`; TGBENCH.TOS
+   now loads into TT RAM, PRGFLAGS 7). Only formal releases leave the build machine, so TGBENCH
    reaches the Falcon as a release.
    - Add the family's CI and Release workflows (`standards/repo-template/` in AERA-Atari) and a `VERSION`
      (0.1).
@@ -60,7 +61,9 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
 
 - This container's network passes only HTTP on ports 80 and 443. The live tests use MTProto's HTTP
   transport (`host/telegram/mtplive.c`).
-- `make test` needs AERA-Atari's common at `COMMON=` (default `/home/user/src/AERA-Atari/common`), with
-  0001 applied for `test_mtp_tlsc`.
+- `make` and `make test` take common from `build/aera/common`: `tools/fetch-common.sh` fetches AERA-Atari at
+  `tools/common.pin` and applies `patches/` on top (the Makefile runs it when common is missing).
+  `COMMON=` points elsewhere. Once 0001 and 0002 have landed, common becomes a subtree (step 2) and the pin,
+  the script and `patches/` go.
 - TDLib must be built in `debian:bullseye` (taken from archive.debian.org): a library built on Ubuntu
   24.04 won't load on Pi OS.

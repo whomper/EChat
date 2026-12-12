@@ -18,6 +18,10 @@
 #include "bearssl.h"
 #include "inner.h"
 #include "mtp.h"
+
+#ifndef TGB_VERSION
+#define TGB_VERSION "?"
+#endif
 #include "expected.h"
 #include "mtp_crypto.h"
 #ifdef TGB_030
@@ -186,7 +190,7 @@ int main(void)
 {
 	unsigned long t0, t;
 	int i, ok;
-	say("TGB start");
+	say("TGB start TGBENCH " TGB_VERSION);
 	for (i = 0; i < (int)sizeof buf; i++)
 		buf[i] = (unsigned char)(i * 13);
 	br_aes_big_cbcenc_init(&aes_e, buf, 32);
