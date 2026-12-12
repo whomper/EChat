@@ -200,7 +200,8 @@ C = dict(
     initConnection=0xc1cd5ea9, auth_sendCode=0xa677244f, auth_signIn=0x8d52a951, auth_signUp=0xaac7b717,
     codeSettings=0xad253d78, auth_sentCode=0x5e002502, auth_sentCodeTypeApp=0x3dbb5986,
     auth_authorization=0x2ea2c0d4, auth_authorizationSignUpRequired=0x44747e9a, user=0xb1b8cc83,
-    messages_getDialogs=0xa0f4cb4f, messages_dialogs=0x2dfdd993, dialog=0xfc89f7f3, message=0x7600b9d3,
+    messages_getHistory=0x4423e6c5, messages_messages=0x1d73e7ea, messages_sendMessage=0xfef48f62,
+    updateShortSentMessage=0x9015e101, updateShortMessage=0x313bc7f8, messages_getDialogs=0xa0f4cb4f, messages_dialogs=0x2dfdd993, dialog=0xfc89f7f3, message=0x7600b9d3,
     peerUser=0x59511722, peerChat=0x36c6019a, peerChannel=0xa2a5371e, peerNotifySettings=0x99622c0c,
     chat=0x41cbf256, channel=0x7ad15240, chatPhotoEmpty=0x37c1011c, inputPeerEmpty=0x7f3b18ea,
 )
@@ -209,13 +210,16 @@ C = dict(
 PEOPLE = [(2001, "Ann", "Levi"), (2002, "Tom", "Baker"), (2003, "Dana", "Cohen")]
 GROUP = (3001, "Atari Club")
 CHANNEL = (4001, "Falcon News")
-# (peer kind, peer id, message id, from user, out?, minutes ago, text)
-MESSAGES = [
-    ("u", 2001, 11, 2001, False, 5, "See you at 8"),
-    ("g", 3001, 12, 2002, False, 30, "Has anyone got a DSP56001 manual?\nMine is lost."),
-    ("u", 2003, 13, 0, True, 600, "See you on Monday"),
-    ("c", 4001, 14, 0, False, 900, "The new accelerator ships in spring"),
-]
+# each chat's messages, oldest first: (message id, from user (0: the account), out?, minutes ago, text, reply to)
+HISTORY = {
+    ("u", 2001): [(9, 2001, False, 20, "Are you coming tonight?", 0), (10, 0, True, 15, "Yes, what time?", 9),
+                  (11, 2001, False, 5, "See you at 8", 10)],
+    ("g", 3001): [(5, 2003, False, 50, "Welcome to the club!", 0),
+                  (12, 2002, False, 30, "Has anyone got a DSP56001 manual?\nMine is lost.", 0)],
+    ("u", 2003): [(13, 0, True, 600, "See you on Monday", 0)],
+    ("c", 4001): [(14, 0, False, 900, "The new accelerator ships in spring", 0)],
+}
+NEXT_ID = [100]
 UNREAD = {2001: 2, 3001: 1}
 PINNED = {3001}
 
@@ -230,25 +234,50 @@ def peer_obj(kind, pid):
     return i32(C["peerUser" if kind == "u" else "peerChat" if kind == "g" else "peerChannel"]) + i64(pid)
 
 
-def dialogs(me):
+def msg_obj(kind, pid, m):
+    mid, frm, out, ago, text, reply = m
+    flags = (1 << 1 if out else 0) | (1 << 8 if frm else 0) | (1 << 3 if reply else 0)
+    return (i32(C["message"]) + i32(flags) + i32(0) + i32(mid) + (peer_obj("u", frm) if frm else b"") +
+            peer_obj(kind, pid) + (i32(0xddb5ab75) + i32(1 << 4) + i32(reply) if reply else b"") +
+            i32(int(time.time()) - ago * 60) + tlbytes(text.encode()))
+
+
+def vec(items):
+    return i32(C["vector"]) + i32(len(items)) + b"".join(items)
+
+
+def chats_users(me):
     now = int(time.time())
-    ds, ms = [], []
-    for kind, pid, mid, frm, out, ago, text in MESSAGES:
-        flags = (1 << 1 if out else 0) | (1 << 8 if frm else 0)
-        ms.append(i32(C["message"]) + i32(flags) + i32(0) + i32(mid) + (peer_obj("u", frm) if frm else b"") +
-                  peer_obj(kind, pid) + i32(now - ago * 60) + tlbytes(text.encode()))
-        ds.append(i32(C["dialog"]) + i32(1 << 2 if pid in PINNED else 0) + peer_obj(kind, pid) + i32(mid) +
-                  i32(mid) + i32(mid) + i32(UNREAD.get(pid, 0)) + i32(0) + i32(0) + i32(0) +
-                  i32(C["peerNotifySettings"]) + i32(0))
     chats = [i32(C["chat"]) + i32(0) + i64(GROUP[0]) + tlbytes(GROUP[1].encode()) + i32(C["chatPhotoEmpty"]) +
              i32(4) + i32(now - 86400) + i32(1),
              i32(C["channel"]) + i32(1 << 5 | 1 << 13) + i32(0) + i64(CHANNEL[0]) + i64(CHANNEL[0] * 31) +
              tlbytes(CHANNEL[1].encode()) + i32(C["chatPhotoEmpty"]) + i32(now - 86400)]
     users = [user_obj(*p) for p in PEOPLE] + [user_obj(me["id"], me["first"], me["last"], "", True)]
+    return vec(chats) + vec(users)
 
-    def vec(items):
-        return i32(C["vector"]) + i32(len(items)) + b"".join(items)
-    return i32(C["messages_dialogs"]) + i32(0) + vec(ds) + vec(ms) + vec(chats) + vec(users)
+
+def dialogs(me):
+    ds, ms = [], []
+    for (kind, pid), msgs in HISTORY.items():
+        mid = msgs[-1][0]
+        ms.append(msg_obj(kind, pid, msgs[-1]))
+        ds.append(i32(C["dialog"]) + i32(1 << 2 if pid in PINNED else 0) + peer_obj(kind, pid) + i32(mid) +
+                  i32(mid) + i32(mid) + i32(UNREAD.get(pid, 0)) + i32(0) + i32(0) + i32(0) +
+                  i32(C["peerNotifySettings"]) + i32(0))
+    return i32(C["messages_dialogs"]) + i32(0) + vec(ds) + vec(ms) + chats_users(me)
+
+
+def read_input_peer(r):
+    cid = r.int()
+    if cid == 0xdde8a54c:
+        pid, _ = r.long(), r.long()
+        return "u", pid
+    if cid == 0x35a95cb9:
+        return "g", r.long()
+    if cid == 0x27bcbbfc:
+        pid, _ = r.long(), r.long()
+        return "c", pid
+    raise ValueError("an InputPeer the stand-in doesn't know: %08x" % cid)
 
 
 CODE = "22222"          # the code every phone gets, as Telegram's test DC 2 gives its 99966 2 xxxx numbers
@@ -374,11 +403,11 @@ class DC:
             r.long()
             n = r.int()
             out = self.plain(r.raw(n))
-            return [i64(0) + i64(self.msg_id(True)) + i32(len(out)) + out]
+            return [i64(0) + i64(self.msg_id(True)) + i32(len(out)) + out], None
         auth_key = self.keys.get(kid)
         if not auth_key:
             log("an unknown auth key %016x: -404" % kid)
-            return [struct.pack("<i", -404)]
+            return [struct.pack("<i", -404)], None
         msg_key = r.raw(16)
         k, iv = kdf2(auth_key, msg_key, 0)
         plain = ige(k, iv, pkt[24:], False)
@@ -398,7 +427,7 @@ class DC:
             log("bad salt: bad_server_salt")
         else:
             s.handle(R(body), mid)
-        return s.flush()
+        return s.flush(), s
 
 
 def tmp_key(new_nonce, server_nonce):
@@ -494,6 +523,42 @@ class Session:
                     i64(0x5eed) + tlbytes(a["first"].encode()) + tlbytes(a["last"].encode()) +
                     tlbytes(phone.encode()))
             self.result(mid, i32(C["auth_authorization"]) + i32(0) + user)
+        elif cid == C["messages_getHistory"]:
+            phone = self.dc.signed.get(self.kid)
+            if not phone:
+                self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
+                return
+            kind, pid = read_input_peer(r)
+            offset_id, _, _, limit = r.int(), r.int(), r.int(), r.int()
+            msgs = [m for m in HISTORY.get((kind, pid), []) if not offset_id or m[0] < offset_id][::-1][:limit]
+            self.result(mid, i32(C["messages_messages"]) + vec([msg_obj(kind, pid, m) for m in msgs]) + vec([]) +
+                        chats_users(self.dc.accounts[phone]))
+        elif cid == C["messages_sendMessage"]:
+            phone = self.dc.signed.get(self.kid)
+            if not phone:
+                self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
+                return
+            flags = r.int()
+            kind, pid = read_input_peer(r)
+            reply = 0
+            if flags & 1:
+                if r.int() != 0x75c1ad70:
+                    raise ValueError("a reply_to the stand-in doesn't know")
+                rf = r.int()
+                reply = r.int()
+                if rf:
+                    raise ValueError("reply_to's extra fields")
+            text = r.bytes().decode()
+            r.long()                    # random_id
+            with self.dc.lock:
+                NEXT_ID[0] += 1
+                nid = NEXT_ID[0]
+                HISTORY.setdefault((kind, pid), []).append((nid, 0, True, 0, text, reply))
+            self.dc.calls.append(("sent", kind, pid, text))
+            self.result(mid, i32(C["updateShortSentMessage"]) + i32(1 << 1) + i32(nid) + i32(nid) + i32(1) +
+                        i32(int(time.time())))
+            if kind == "u":             # a second later the other side answers: a pushed update
+                threading.Timer(1.0, self.answer, (pid, text)).start()
         elif cid == C["messages_getDialogs"]:
             phone = self.dc.signed.get(self.kid)
             if not phone:
@@ -503,19 +568,30 @@ class Session:
         else:
             self.error(mid, 400, "METHOD_NOT_IN_STANDIN")
 
+    def answer(self, pid, text):
+        with self.dc.lock:
+            NEXT_ID[0] += 1
+            nid = NEXT_ID[0]
+            reply = "Got it: " + text[:40]
+            HISTORY.setdefault(("u", pid), []).append((nid, pid, False, 0, reply, 0))
+            self.out.append((True, i32(C["updateShortMessage"]) + i32(0) + i32(nid) + i64(pid) +
+                             tlbytes(reply.encode()) + i32(nid) + i32(1) + i32(int(time.time()))))
+        log("-> pushed: an answer from %d" % pid)
+
     def flush(self):
         """what waits, as one packet (a container when there are several)"""
-        if not self.out:
+        with self.dc.lock:
+            out, self.out = self.out, []
+        if not out:
             return []
         msgs = []
-        for content, body in self.out:
+        for content, body in out:
             if content:
                 seq = self.seq * 2 + 1
                 self.seq += 1
             else:
                 seq = self.seq * 2
             msgs.append((self.dc.msg_id(content), seq, body))
-        self.out = []
         if len(msgs) == 1:
             mid, seq, body = msgs[0]
         else:
@@ -540,7 +616,21 @@ class TCP(socketserver.BaseRequestHandler):
         s = self.request
         if self.recv(4) != b"\xee" * 4:
             return
+        sess = None
         while True:
+            s.settimeout(0.2)
+            try:
+                h = s.recv(4, socket.MSG_PEEK)
+            except socket.timeout:
+                if sess:                # pushed while the client was quiet
+                    for out in sess.flush():
+                        s.sendall(struct.pack("<I", len(out)) + out)
+                continue
+            except OSError:
+                return
+            s.settimeout(None)
+            if not h:
+                return
             h = self.recv(4)
             if not h:
                 return
@@ -549,7 +639,9 @@ class TCP(socketserver.BaseRequestHandler):
             if pkt is None:
                 return
             try:
-                for out in DCS.packet(pkt):
+                outs, got = DCS.packet(pkt)
+                sess = got or sess
+                for out in outs:
                     s.sendall(struct.pack("<I", len(out)) + out)
             except Exception as e:      # noqa: BLE001 - a rig's server says what went wrong and closes
                 log("error:", e)
@@ -572,7 +664,12 @@ class HTTP(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         pkt = self.rfile.read(n)
         try:
-            out = DCS.packet(pkt)
+            out, sess = DCS.packet(pkt)
+            # the long poll: with nothing to say, wait a while for something pushed
+            end = time.time() + 3
+            while not out and sess and sess.waiting and time.time() < end:
+                time.sleep(0.05)
+                out = sess.flush()
         except Exception as e:          # noqa: BLE001
             log("error:", e)
             self.send_response(400)

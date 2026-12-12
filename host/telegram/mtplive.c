@@ -145,7 +145,7 @@ static const char *h_setting(const char *name)
 }
 
 static char phone[16];
-static int signed_in, wrong_given, asked_name, rows, rows_right;
+static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered;
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
 
@@ -158,6 +158,9 @@ static int run(const char *what, unsigned long limit_ms)
 	unsigned long t0 = ms_now(), longest = 0, last;
 	int online = 0, done = 0, steps = 0;
 	unsigned long listed = 0;
+	int phase = 0;
+	/* nothing more for this long: on HTTP a call may wait behind the long poll */
+	unsigned long quiet = h_setting("transport")[0] == 'h' ? 6000 : 1500;
 	printf("%s\n", what);
 	t->start(n);
 	while (!done && ms_now() - t0 < limit_ms) {
@@ -188,6 +191,24 @@ static int run(const char *what, unsigned long limit_ms)
 					rows_right++;
 				if (!strcmp(ev.chat.title, "Falcon News"))
 					rows_right -= 10;
+			} else if (ev.type == ECN_EV_MESSAGE) {
+				printf("  msg %s #%-4s %s%-6s %s%s%s\n", ev.msg.chat, ev.msg.id,
+				       ev.msg.flags & ECN_MSG_OUT ? "out " : "", ev.msg.sender,
+				       ev.msg.reply_to[0] ? "(re " : "", ev.msg.reply_to[0] ? ev.msg.reply_to : "",
+				       ev.msg.reply_to[0] ? ") " : "");
+				printf("        %s\n", ev.msg.text);
+				msgs++;
+				listed = ms_now();
+				if (!strcmp(ev.msg.id, "10") && ev.msg.flags & ECN_MSG_OUT && !strcmp(ev.msg.reply_to, "9") &&
+				    !strcmp(ev.msg.text, "Yes, what time?"))
+					msgs_right++;
+				if (!strcmp(ev.msg.id, "11") && !strcmp(ev.msg.sender, "Ann Levi"))
+					msgs_right++;
+				if (ev.msg.flags & ECN_MSG_OUT && !strcmp(ev.msg.text, "Hello from the Atari") &&
+				    !strcmp(ev.msg.reply_to, "11"))
+					sent_back++;
+				if (!(ev.msg.flags & ECN_MSG_OUT) && !strncmp(ev.msg.text, "Got it: Hello", 13))
+					answered++;
 			} else if (ev.type == ECN_EV_ERROR) {
 				printf("  error  (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				/* a wrong code is answered by asking again; anything else ends the run */
@@ -221,8 +242,21 @@ static int run(const char *what, unsigned long limit_ms)
 				}
 			}
 		}
-		if (listed && ms_now() - listed > 2000)
-			done = 1;		/* the chat list in, nothing more for 2 s */
+		/* the stand-in's account: Ann's chat opened, a reply sent, its answer waited for */
+		if (listed && ms_now() - listed > quiet) {
+			if (getenv("MTPLIVE_STANDIN") && phase == 0) {
+				printf("  Ann's chat opened\n");
+				t->open(n, "u2001", "", 20);
+				phase = 1;
+			} else if (getenv("MTPLIVE_STANDIN") && phase == 1 && signed_in == 1) {
+				printf("  a reply sent\n");
+				t->send_text(n, "u2001", "11", "Hello from the Atari");
+				phase = 2;
+			} else if (!getenv("MTPLIVE_STANDIN") || phase == 2 || signed_in > 1) {
+				done = 1;	/* nothing more for 1.5 s */
+			}
+			listed = ms_now();
+		}
 		usleep(2000);
 	}
 	printf("  %d steps; the longest %lu ms\n", steps, longest);
@@ -250,8 +284,12 @@ int main(int argc, char **argv)
 		printf("the chat list: %d rows%s\n", rows, getenv("MTPLIVE_STANDIN") ?
 		       (rows == 6 && rows_right == 4 ? ", the stand-in's as they should be" : ", NOT the stand-in's") : "");
 		bad |= signed_in != 2 || wrong_given < 2;
-		if (getenv("MTPLIVE_STANDIN"))
-			bad |= rows != 6 || rows_right != 4;
+		if (getenv("MTPLIVE_STANDIN")) {
+			printf("Ann's chat: %d messages%s; the reply %s; the pushed answer %s\n", msgs,
+			       msgs_right >= 2 ? ", hers and ours as they should be" : ", NOT as they should be",
+			       sent_back >= 1 ? "confirmed" : "NOT confirmed", answered >= 1 ? "came" : "did NOT come");
+			bad |= rows != 6 || rows_right != 4 || msgs_right < 2 || sent_back < 1 || answered < 1;
+		}
 	}
 	printf("mtplive: %s\n", bad ? "FAIL" : "PASS");
 	return bad;

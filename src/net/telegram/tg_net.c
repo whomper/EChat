@@ -23,6 +23,8 @@
 #include "../net.h"
 #include "mtp.h"
 #include "tl.h"
+#include "tl_gen.h"
+#include "mtp_crypto.h"
 #include "tg_link.h"
 #include "tg_chats.h"
 #include "inflate.h"
@@ -43,8 +45,19 @@ typedef struct {
 	int kind;
 	size_t n;
 	unsigned char body[256];
+	uint64_t random_id;		/* R_SEND: the message's (SENT) */
 } REQ;
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_DIALOGS, R_OTHER };
+
+/* a message sent and not yet confirmed: its text for the confirmation */
+typedef struct {
+	uint64_t random_id;
+	char kind;
+	uint64_t peer;
+	uint32_t reply_to;
+	char *text;
+} SENT;
+#define SENTS 8
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_DIALOGS, R_HISTORY, R_SEND, R_OTHER };
 
 struct ECN {
 	const ECN_HOST *h;
@@ -64,7 +77,9 @@ struct ECN {
 	char phone[24], code_hash[80];
 	TG_PEERS peers;
 	ECN_EVENT q[QLEN];
+	char *qtext[QLEN];		/* a message event's text, kept until its slot is used again */
 	int qhead, qn;
+	SENT sent[SENTS];
 };
 
 static const char *setting(const ECN *n, const char *name)
@@ -76,7 +91,10 @@ static const char *setting(const ECN *n, const char *name)
 static void push(ECN *n, const ECN_EVENT *ev)
 {
 	if (n->qn < QLEN) {
-		n->q[(n->qhead + n->qn) % QLEN] = *ev;
+		int k = (n->qhead + n->qn) % QLEN;
+		free(n->qtext[k]);
+		n->qtext[k] = 0;
+		n->q[k] = *ev;
 		n->qn++;
 	}
 }
@@ -179,18 +197,23 @@ static int64_t t_now(void)
 	return now_host->now();
 }
 
+static REQ *last_req;			/* the request send_req last used */
+
 static int send_req(ECN *n, int kind, const unsigned char *b, size_t len)
 {
 	REQ *r = 0;
 	int i;
+	/* a free slot; the service checks take their own kind's again (one of each at a time) */
 	for (i = 0; i < REQS && !r; i++)
-		if (n->req[i].kind == R_NONE || n->req[i].kind == kind)
+		if (n->req[i].kind == R_NONE || ((kind == R_SALTS || kind == R_PING) && n->req[i].kind == kind))
 			r = &n->req[i];
 	if (!r)
-		r = &n->req[0];
+		r = &n->req[0];		/* all waiting: the oldest slot's answer is forgotten */
 	r->kind = kind;
+	r->random_id = 0;
 	r->n = len <= sizeof r->body ? len : 0;	/* too big to keep: not sent again */
 	memcpy(r->body, b, r->n);
+	last_req = r;
 	return mtp_send(&n->m, b, len, 1, &r->id);
 }
 
@@ -252,7 +275,8 @@ static void http_wait(ECN *n)
 	tlw_int(&w, (uint32_t)TL_http_wait);
 	tlw_int(&w, 0);
 	tlw_int(&w, 0);
-	tlw_int(&w, 25000);
+	tlw_int(&w, 5000);		/* max_wait: a call queued behind it waits at most this long
+					   (one request at a time on this transport; the TCP one has no such wait) */
 	mtp_send(&n->m, b, tlw_len(&w), 0, 0);
 }
 
@@ -271,10 +295,13 @@ static void ask(ECN *n, int what, const char *hint)
 /* an API call: the first of a session goes inside invokeWithLayer(initConnection) */
 static int api_call(ECN *n, int kind, const unsigned char *q, size_t qn)
 {
-	unsigned char b[256];
+	unsigned char *b = malloc(qn + 256);
 	const char *v;
 	TLW w;
-	tlw_init(&w, b, sizeof b);
+	int r;
+	if (!b)
+		return -1;
+	tlw_init(&w, b, qn + 256);
 	if (!n->inited) {
 		tlw_int(&w, (uint32_t)TL_invokeWithLayer);
 		tlw_int(&w, TL_LAYER);
@@ -292,9 +319,9 @@ static int api_call(ECN *n, int kind, const unsigned char *q, size_t qn)
 		tlw_string(&w, "en");			/* lang_code */
 	}
 	tlw_raw(&w, q, qn);
-	if (w.err)
-		return -1;
-	return send_req(n, kind, b, tlw_len(&w));
+	r = w.err ? -1 : send_req(n, kind, b, tlw_len(&w));
+	free(b);
+	return r;
 }
 
 static void send_code(ECN *n)
@@ -405,6 +432,194 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 	    kind == R_SIGNUP ? ECN_ASK_NAME : ECN_ASK_CODE, "");
 }
 
+/* a message as net.h's event: the sender's name from the peers, the text kept with the slot */
+static void emit_msg(void *u, const TG_MSG *m)
+{
+	ECN *n = u;
+	ECN_EVENT ev;
+	int k;
+	char *t;
+	if (n->qn >= QLEN)
+		return;
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_MESSAGE;
+	tg_chat_id(m->kind, m->peer, ev.msg.chat);
+	tg_chat_id('#', m->id, ev.msg.id);
+	memmove(ev.msg.id, ev.msg.id + 1, strlen(ev.msg.id));	/* the number alone */
+	if (m->reply_to) {
+		tg_chat_id('#', m->reply_to, ev.msg.reply_to);
+		memmove(ev.msg.reply_to, ev.msg.reply_to + 1, strlen(ev.msg.reply_to));
+	}
+	if (!m->out && m->from_kind == 'u') {
+		TG_PEER *p = tg_peer(&n->peers, 'u', m->from);
+		snprintf(ev.msg.sender, sizeof ev.msg.sender, "%s", p ? p->name : "?");
+	}
+	ev.msg.time = m->date;
+	ev.msg.flags = (m->out ? ECN_MSG_OUT : 0) | (m->service ? ECN_MSG_SERVICE : 0);
+	ev.msg.kind = m->service ? ECN_KIND_OTHER : m->photo ? ECN_KIND_PHOTO : ECN_KIND_TEXT;
+	ev.msg.what = m->service ? "A change to the chat" : "";
+	t = malloc((size_t)m->tlen + 1);
+	if (t) {
+		memcpy(t, m->text ? m->text : "", m->tlen);
+		t[m->tlen] = 0;
+	}
+	ev.msg.text = t ? t : "";
+	k = (n->qhead + n->qn) % QLEN;
+	push(n, &ev);
+	n->qtext[k] = t;
+}
+
+static SENT *sent_find(ECN *n, uint64_t random_id)
+{
+	int i;
+	for (i = 0; i < SENTS; i++)
+		if (n->sent[i].text && n->sent[i].random_id == random_id)
+			return &n->sent[i];
+	return 0;
+}
+
+static void sent_drop(SENT *s)
+{
+	free(s->text);
+	memset(s, 0, sizeof *s);
+}
+
+/* a sent message confirmed by its id and time alone (updateShortSentMessage) */
+static void sent_confirmed(ECN *n, SENT *s, uint32_t id, int64_t date)
+{
+	TG_MSG m;
+	memset(&m, 0, sizeof m);
+	m.kind = s->kind;
+	m.peer = s->peer;
+	m.id = id;
+	m.reply_to = s->reply_to;
+	m.out = 1;
+	m.date = date;
+	m.text = s->text;
+	m.tlen = (uint32_t)strlen(s->text);
+	emit_msg(n, &m);
+	sent_drop(s);
+}
+
+/* one Update: a new message, a sent one's id */
+static void update_one(ECN *n, TLR *r)
+{
+	TLOBJ o;
+	if (tl_open(&o, r, TLT_Update))
+		return;
+	if (o.ctor == TLC_updateNewMessage || o.ctor == TLC_updateNewChannelMessage) {
+		TG_MSG m;
+		tl_field(&o, 0);
+		if (tg_read_message(r, &m) == 1) {
+			SENT *s;
+			int i;
+			if (m.out)		/* one of ours: its pending copy goes */
+				for (i = 0; i < SENTS; i++) {
+					s = &n->sent[i];
+					if (s->text && s->peer == m.peer && m.tlen == strlen(s->text) &&
+					    !memcmp(s->text, m.text, m.tlen)) {
+						sent_drop(s);
+						break;
+					}
+				}
+			emit_msg(n, &m);
+		}
+		tl_took(&o);
+	} else if (o.ctor == TLC_updateMessageID) {
+		tl_field(&o, TLF_updateMessageID_id);
+		tlr_int(r);
+		tl_took(&o);
+	}
+	tl_close(&o);
+}
+
+/* Updates, pushed or a call's answer; sent: the request's SENT for updateShortSentMessage */
+static void updates(ECN *n, TLR *r, SENT *sent)
+{
+	TLOBJ o;
+	TG_MSG m;
+	uint32_t i, count, ulen;
+	if (tl_open(&o, r, TLT_Updates))
+		return;
+	memset(&m, 0, sizeof m);
+	switch (o.ctor) {
+	case TLC_updateShortMessage:
+	case TLC_updateShortChatMessage: {
+		int chat = o.ctor == TLC_updateShortChatMessage;
+		m.out = tl_field(&o, chat ? TLF_updateShortChatMessage_out : TLF_updateShortMessage_out);
+		tl_field(&o, chat ? TLF_updateShortChatMessage_id : TLF_updateShortMessage_id);
+		m.id = tlr_int(r);
+		tl_took(&o);
+		if (chat) {
+			tl_field(&o, TLF_updateShortChatMessage_from_id);
+			m.from = tlr_long(r);
+			m.from_kind = 'u';
+			tl_took(&o);
+			tl_field(&o, TLF_updateShortChatMessage_chat_id);
+			m.peer = tlr_long(r);
+			m.kind = 'g';
+			tl_took(&o);
+		} else {
+			tl_field(&o, TLF_updateShortMessage_user_id);
+			m.peer = tlr_long(r);
+			m.kind = 'u';
+			m.from = m.peer;
+			m.from_kind = m.out ? 0 : 'u';
+			tl_took(&o);
+		}
+		tl_field(&o, chat ? TLF_updateShortChatMessage_message : TLF_updateShortMessage_message);
+		m.text = (const char *)tlr_bytes(r, &ulen);
+		m.tlen = m.text ? ulen : 0;
+		tl_took(&o);
+		tl_field(&o, chat ? TLF_updateShortChatMessage_date : TLF_updateShortMessage_date);
+		m.date = (int32_t)tlr_int(r);
+		tl_took(&o);
+		if (!r->err)
+			emit_msg(n, &m);
+		break;
+	}
+	case TLC_updateShort:
+		tl_field(&o, TLF_updateShort_update);
+		update_one(n, r);
+		tl_took(&o);
+		break;
+	case TLC_updates:
+	case TLC_updatesCombined: {
+		TLR ups;
+		int comb = o.ctor == TLC_updatesCombined;
+		tl_field(&o, comb ? TLF_updatesCombined_updates : TLF_updates_updates);
+		ups = *r;
+		tl_field(&o, comb ? TLF_updatesCombined_users : TLF_updates_users);
+		if (tg_read_users(&n->peers, r))
+			return;
+		tl_took(&o);
+		tl_field(&o, comb ? TLF_updatesCombined_chats : TLF_updates_chats);
+		if (tg_read_chats(&n->peers, r))
+			return;
+		tl_took(&o);
+		if (tlr_int(&ups) != 0x1cb5c415UL)
+			return;
+		count = tlr_int(&ups);
+		for (i = 0; i < count && !ups.err; i++)
+			update_one(n, &ups);
+		break;
+	}
+	case TLC_updateShortSentMessage:
+		tl_field(&o, TLF_updateShortSentMessage_id);
+		m.id = tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_updateShortSentMessage_date);
+		m.date = (int32_t)tlr_int(r);
+		tl_took(&o);
+		if (sent && !r->err)
+			sent_confirmed(n, sent, m.id, m.date);
+		break;
+	default:		/* updatesTooLong and the rest: the difference comes in a later step */
+		break;
+	}
+	tl_close(&o);
+}
+
 static void emit_chat(void *u, const ECN_CHAT *c)
 {
 	ECN *n = u;
@@ -470,6 +685,11 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 				if (kind == R_DIALOGS) {
 					if (tg_read_dialogs(&n->peers, &u, emit_chat, n) < 0)
 						event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
+				} else if (kind == R_HISTORY) {
+					if (tg_read_history(&n->peers, &u, emit_msg, n) < 0)
+						event_text(n, ECN_EV_ERROR, "Telegram: messages EChat can't read.");
+				} else if (kind == R_SEND) {
+					updates(n, &u, sent_find(n, q->random_id));
 				} else if (kind >= R_SENDCODE && kind <= R_SIGNUP) {
 					sign_in_answer(n, kind, id2, &u);
 				}
@@ -502,6 +722,13 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 				r->p -= 4;
 				if (tg_read_dialogs(&n->peers, r, emit_chat, n) < 0)
 					event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
+			} else if (kind == R_HISTORY) {
+				r->p -= 4;
+				if (tg_read_history(&n->peers, r, emit_msg, n) < 0)
+					event_text(n, ECN_EV_ERROR, "Telegram: messages EChat can't read.");
+			} else if (kind == R_SEND) {
+				r->p -= 4;
+				updates(n, r, sent_find(n, q->random_id));
 			}
 		}
 		break;
@@ -548,6 +775,10 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 		n->m.salt = tlr_long(r);
 		break;
 	default:
+		if (tl_ctor_index(id) >= 0 && tl_ctors[tl_ctor_index(id)].type == TLT_Updates) {
+			r->p -= 4;		/* pushed: a new message and the like */
+			updates(n, r, 0);
+		}
 		break;
 	}
 }
@@ -591,6 +822,13 @@ static void tg_destroy(ECN *n)
 	if (n->linked)
 		tg_link_free(&n->l);
 	tg_peers_free(&n->peers);
+	{
+		int i;
+		for (i = 0; i < QLEN; i++)
+			free(n->qtext[i]);
+		for (i = 0; i < SENTS; i++)
+			free(n->sent[i].text);
+	}
 	memset(&n->m, 0, sizeof n->m);
 	memset(&n->job, 0, sizeof n->job);
 	free(n);
@@ -811,9 +1049,107 @@ static int tg_list(ECN *n, int off, int cnt)
 	tlw_long(&w, 0);			/* hash */
 	return api_call(n, R_DIALOGS, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
 }
-static int tg_open(ECN *n, const char *c, const char *b, int cnt) { (void)n; (void)c; (void)b; (void)cnt; return ECN_E_NOTYET; }
+/* an InputPeer for a chat's id: 0, or -1 when EChat doesn't know the peer */
+static int input_peer(ECN *n, TLW *w, const char *chat, char *kind, uint64_t *id)
+{
+	TG_PEER *p;
+	if (tg_chat_parse(chat, kind, id))
+		return -1;
+	p = tg_peer(&n->peers, *kind, *id);
+	if (*kind == 'g') {
+		tlw_int(w, (uint32_t)TL_inputPeerChat);
+		tlw_long(w, *id);
+		return 0;
+	}
+	if (!p)
+		return -1;
+	tlw_int(w, (uint32_t)(*kind == 'u' ? TL_inputPeerUser : TL_inputPeerChannel));
+	tlw_long(w, *id);
+	tlw_long(w, p->hash);
+	return 0;
+}
+
+/* a chat's messages, newest first: count of them before the message `before` ("" the newest) */
+static int tg_open(ECN *n, const char *chat, const char *before, int cnt)
+{
+	unsigned char b[96];
+	char kind;
+	uint64_t id;
+	TLW w;
+	if (n->state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	if (cnt <= 0 || cnt > 100)
+		cnt = 50;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_messages_getHistory);
+	if (input_peer(n, &w, chat, &kind, &id))
+		return ECN_E_STATE;
+	tlw_int(&w, (uint32_t)(before && before[0] ? atol(before) : 0));	/* offset_id */
+	tlw_int(&w, 0);				/* offset_date */
+	tlw_int(&w, 0);				/* add_offset */
+	tlw_int(&w, (uint32_t)cnt);
+	tlw_int(&w, 0);				/* max_id */
+	tlw_int(&w, 0);				/* min_id */
+	tlw_long(&w, 0);			/* hash */
+	return api_call(n, R_HISTORY, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+}
 static int tg_mark_read(ECN *n, const char *c, const char *u) { (void)n; (void)c; (void)u; return ECN_E_NOTYET; }
-static int tg_send_text(ECN *n, const char *c, const char *r, const char *t) { (void)n; (void)c; (void)r; (void)t; return ECN_E_NOTYET; }
+/* a message sent: it comes back as ECN_EV_MESSAGE with its id once Telegram has it */
+static int tg_send_text(ECN *n, const char *chat, const char *reply_to, const char *text)
+{
+	size_t tl = strlen(text);
+	unsigned char *b;
+	char kind;
+	uint64_t id, rid;
+	SENT *s = 0;
+	TLW w;
+	int i, r;
+	if (n->state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	if (!tl || tl > 4096)
+		return ECN_E_STATE;
+	for (i = 0; i < SENTS && !s; i++)
+		if (!n->sent[i].text)
+			s = &n->sent[i];
+	if (!s)
+		return ECN_E_MEMORY;		/* eight already waiting */
+	b = malloc(tl + 128);
+	if (!b)
+		return ECN_E_MEMORY;
+	tlw_init(&w, b, tl + 128);
+	tlw_int(&w, (uint32_t)TL_messages_sendMessage);
+	tlw_int(&w, reply_to && reply_to[0] ? 1 : 0);	/* flags: reply_to */
+	if (input_peer(n, &w, chat, &kind, &id)) {
+		free(b);
+		return ECN_E_STATE;
+	}
+	if (reply_to && reply_to[0]) {
+		tlw_int(&w, (uint32_t)TL_inputReplyToMessage);
+		tlw_int(&w, 0);
+		tlw_int(&w, (uint32_t)atol(reply_to));
+	}
+	tlw_string(&w, text);
+	mc_random(&rid, sizeof rid);
+	tlw_long(&w, rid);
+	s->text = malloc(tl + 1);
+	if (!s->text) {
+		free(b);
+		return ECN_E_MEMORY;
+	}
+	memcpy(s->text, text, tl + 1);
+	s->random_id = rid;
+	s->kind = kind;
+	s->peer = id;
+	s->reply_to = reply_to && reply_to[0] ? (uint32_t)atol(reply_to) : 0;
+	r = api_call(n, R_SEND, b, tlw_len(&w));
+	free(b);
+	if (r) {
+		sent_drop(s);
+		return ECN_E_MEMORY;
+	}
+	last_req->random_id = rid;		/* the request knows its message */
+	return ECN_OK;
+}
 static int tg_get_photo(ECN *n, const char *c, const char *m, int big) { (void)n; (void)c; (void)m; (void)big; return ECN_E_NOTYET; }
 static int tg_send_photo(ECN *n, const char *c, const char *p, const char *cap) { (void)n; (void)c; (void)p; (void)cap; return ECN_E_NOTYET; }
 static void tg_stop(ECN *n) { (void)n; }

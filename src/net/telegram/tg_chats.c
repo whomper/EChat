@@ -381,3 +381,114 @@ int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *
 	free(last);
 	return d.err ? -1 : rows;
 }
+
+int tg_read_message(TLR *r, TG_MSG *m)
+{
+	TLOBJ o;
+	uint32_t n;
+	memset(m, 0, sizeof *m);
+	if (tl_open(&o, r, TLT_Message))
+		return -1;
+	if (o.ctor == TLC_message) {
+		m->out = tl_field(&o, TLF_message_out);
+		tl_field(&o, TLF_message_id);
+		m->id = tlr_int(r);
+		tl_took(&o);
+		if (tl_field(&o, TLF_message_from_id)) {
+			if (read_peer(r, &m->from_kind, &m->from))
+				return -1;
+			tl_took(&o);
+		}
+		tl_field(&o, TLF_message_peer_id);
+		if (read_peer(r, &m->kind, &m->peer))
+			return -1;
+		tl_took(&o);
+		if (tl_field(&o, TLF_message_reply_to)) {
+			TLOBJ h;
+			if (tl_open(&h, r, TLT_MessageReplyHeader))
+				return -1;
+			if (h.ctor == TLC_messageReplyHeader && tl_field(&h, TLF_messageReplyHeader_reply_to_msg_id)) {
+				m->reply_to = tlr_int(r);
+				tl_took(&h);
+			}
+			if (tl_close(&h))
+				return -1;
+			tl_took(&o);
+		}
+		tl_field(&o, TLF_message_date);
+		m->date = (int32_t)tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_message_message);
+		m->text = (const char *)tlr_bytes(r, &n);
+		m->tlen = m->text ? n : 0;
+		tl_took(&o);
+		if (tl_field(&o, TLF_message_media)) {
+			TLR t = *r;
+			m->photo = tlr_int(&t) == (uint32_t)TL_messageMediaPhoto;
+		}
+		if (!m->from_kind && !m->out && m->kind == 'u') {	/* a one-to-one chat: the other side's */
+			m->from_kind = 'u';
+			m->from = m->peer;
+		}
+		return tl_close(&o) ? -1 : 1;
+	}
+	if (o.ctor == TLC_messageService) {
+		m->service = 1;
+		m->out = tl_field(&o, TLF_messageService_out);
+		tl_field(&o, TLF_messageService_id);
+		m->id = tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_messageService_peer_id);
+		if (read_peer(r, &m->kind, &m->peer))
+			return -1;
+		tl_took(&o);
+		tl_field(&o, TLF_messageService_date);
+		m->date = (int32_t)tlr_int(r);
+		tl_took(&o);
+		return tl_close(&o) ? -1 : 1;
+	}
+	return tl_close(&o) ? -1 : 0;
+}
+
+int tg_read_history(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const TG_MSG *m), void *u)
+{
+	TLOBJ o;
+	TLR msgs, c;
+	uint32_t i, count;
+	int n = 0, k;
+	int fm, fc, fu;
+	if (tl_open(&o, r, TLT_messages_Messages))
+		return -1;
+	if (o.ctor == TLC_messages_messages) {
+		fm = TLF_messages_messages_messages, fc = TLF_messages_messages_chats, fu = TLF_messages_messages_users;
+	} else if (o.ctor == TLC_messages_messagesSlice) {
+		fm = TLF_messages_messagesSlice_messages, fc = TLF_messages_messagesSlice_chats;
+		fu = TLF_messages_messagesSlice_users;
+	} else if (o.ctor == TLC_messages_channelMessages) {
+		fm = TLF_messages_channelMessages_messages, fc = TLF_messages_channelMessages_chats;
+		fu = TLF_messages_channelMessages_users;
+	} else {
+		return tl_close(&o) ? -1 : 0;	/* not modified */
+	}
+	tl_field(&o, fm);
+	msgs = *r;
+	tl_field(&o, fc);
+	c = *r;
+	tl_field(&o, fu);
+	if (r->err || tg_read_users(ps, r) || tg_read_chats(ps, &c))
+		return -1;
+	if (tlr_int(&msgs) != VECTOR)
+		return -1;
+	count = tlr_int(&msgs);
+	for (i = 0; i < count && !msgs.err; i++) {
+		TG_MSG m;
+		k = tg_read_message(&msgs, &m);
+		if (k < 0)
+			return -1;
+		if (k) {
+			emit(u, &m);
+			n++;
+		}
+	}
+	return msgs.err ? -1 : n;
+}

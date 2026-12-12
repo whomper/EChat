@@ -42,4 +42,22 @@ int tg_chat_parse(const char *s, char *kind, uint64_t *id);
    of rows, or -1 when the answer doesn't fit */
 int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *c), void *u);
 
+/* one message as the network core needs it: the text points into the
+   packet (tlen bytes, no NUL), valid while the packet is */
+typedef struct {
+	char kind, from_kind;		/* the chat's peer; the sender's ('u' a user) */
+	uint64_t peer, from;
+	uint32_t id, reply_to;
+	int out, service, photo;
+	int64_t date;
+	const char *text;
+	uint32_t tlen;
+} TG_MSG;
+
+/* a Message: 1 and *m filled, 0 for one EChat leaves out (messageEmpty), -1 when it doesn't fit */
+int tg_read_message(TLR *r, TG_MSG *m);
+/* messages.Messages (getHistory's answer): users and chats into the table,
+   then each message, newest first, through emit; their number, or -1 */
+int tg_read_history(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const TG_MSG *m), void *u);
+
 #endif

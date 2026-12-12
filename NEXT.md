@@ -58,7 +58,13 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
       the family's (DESIGN 5.8): bidi everywhere, F10 and its badge, `fontsel.c`, `FONT=`.
    5. IGE on `gcm030.S`'s T-tables (a third patch for common).
    6. Sign-in against the test DCs once `TG_API_ID` is set, then dialogs, history, sending, updates and
-      photos.
+      photos. **The adapter's side is begun (12 Dec), checked against the stand-in by `make itest` on both
+      transports:** sign-in (the code, a wrong one refused, a new account's name), kept across starts; the
+      chat list; a chat's history with replies; sending, confirmed; new messages pushed by the server.
+      Left: the test DCs with the real api_id (a session that has `TG_API_ID`); another DC's number
+      (`PHONE_MIGRATE`); two-step verification (SRP and PBKDF2 in slices); `updates.getDifference` after
+      a gap; marking read; photos; on HTTP, a second connection so a call needn't wait behind the long
+      poll (5 s at most today).
 
 ## Things to know
 
