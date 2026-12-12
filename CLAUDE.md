@@ -117,10 +117,15 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
   PBKDF2). Ask `tlsc_have()` once and keep the answer: while TLS.OVL is missing, every call searches
   the disk for it again.
 - **Tests:** `make test` (no cross compiler); `make` for the Atari build; TGBENCH on Hatari with
-  `tests/tgbench/run.py WORK Falcon-4 TT`. Hatari's Falcon is not the real one for this code: the DSP's
+  `tests/tgbench/run.py WORK Falcon-4 TT`; the adapter on the Atari, without a window, with
+  `tests/hatari/tgnet/run.py WORK Falcon-4` (FAKESTNG to Telegram's test DC over HTTP: the key made, then
+  kept). Hatari's Falcon is not the real one for this code: the DSP's
   timing and the 68030's `mulu.l` differ from the hardware, so a speed figure from Hatari is checked on
   a real machine through a release before the design leans on it.
-- **The live check** (`build/mtplive`, `make build/mtplive`) talks to Telegram's test DCs over MTProto's
-  HTTP transport, the only way out of the cloud containers (port 80).
+- **The live check** (`build/mtplive`, `make build/mtplive`) drives the adapter through `net.h` against
+  Telegram's test DCs over MTProto's HTTP transport, the only way out of the cloud containers (port 80).
+- **Nothing blocks:** the adapter works in slices from `step()` (the transport in `tg_link.c`, the key
+  exchange as `mtp_key_step`, pq's factoring by a budget of steps). An exponentiation is one slice (about
+  1.5 s on Hatari's DSP, 3 s on a real one); everything else stays within the slice's time.
 - **The Gateway's TDLib** is built in `debian:bullseye` (`ci/tdlib.yml`, tried with `ci/try.py`): a
   library built on a newer Ubuntu doesn't load on Pi OS.

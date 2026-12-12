@@ -44,8 +44,11 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
 3. **Phase 1a, in this order:**
    1. The Atari build: ECHAT.PRG, the 68030 program with TLS.OVL 1.26 and PIC.OVL. Telegram's adapter
       sizes `MTP_MAXPACKET` to 64 KB parts.
-   2. The key exchange as a job in slices (today it runs whole in one step). The DH goes on the DSP
-      (`tlsc_modexp`), and pq is stepped.
+   2. The key exchange as a job in slices: **done 12 Dec.** The DH goes on the DSP (`tlsc_modexp`), pq is
+      stepped, the key is kept encrypted (`TGKEY.DAT`). TGNET.TOS (`tests/hatari/tgnet`) runs the
+      adapter on Hatari's Falcon-4 through FAKESTNG to the test DC: the key in 33 s, then online in
+      0.9 s with the kept key. Waiting on the hub: `tlsc_random` in TLS.OVL (`mc_random` in
+      `atari/echat_host.c` is a stopgap until then).
    3. A stand-in Telegram server on the build machine (MTProto over TCP and HTTP), for the rigs without an
       api_id.
    4. The window: the chat list, the chat, the reply line, sign-in's dialogs and Settings (section 5),

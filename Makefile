@@ -2,7 +2,8 @@
 # measurements). ECHAT.PRG comes in phase 1a.
 #   src/net/net.h          the networks' interface (EChat's core knows only it)
 #   src/net/telegram/      the Telegram network: MTProto, TL, its schema
-#   make                   binary/TGBENCH.TOS (needs m68k-linux-gnu-gcc)
+#   make                   binary/TGBENCH.TOS, and the Atari build (atari/Makefile:
+#                          build/atari/TGNET.TOS, the adapter's rig); needs m68k-linux-gnu-gcc
 #   make test              the host tests (gcc only)
 #   make dist              dist/: each file and ECHAT-<version>.zip
 CC ?= gcc
@@ -14,7 +15,10 @@ TGT = tools/telegram
 COMMON ?= common
 VERSION_STR := $(shell cat VERSION)
 
-all: binary/TGBENCH.TOS
+all: binary/TGBENCH.TOS atari
+
+atari: $(TG)/tl_gen.c
+	$(MAKE) -C atari
 
 
 # ---- TGBENCH: TGB030.PRG, the 68030's, as a TOS program ----
@@ -92,5 +96,6 @@ test: test-net test-tl test-mtp
 clean:
 	rm -rf $(B)/test_* $(B)/bear $(B)/*.bin $(B)/*.txt $(B)/*.hex $(B)/mtplive binary dist
 	$(MAKE) -C tests/tgbench clean
+	$(MAKE) -C atari clean
 
-.PHONY: all test test-tl test-mtp test-net clean dist FORCE
+.PHONY: all atari test test-tl test-mtp test-net clean dist FORCE
