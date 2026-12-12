@@ -165,7 +165,7 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
 
@@ -249,6 +249,7 @@ static int run(const char *what, unsigned long limit_ms)
 				       ev.code ? "big" : "small", ev.msg.photo_w, ev.msg.photo_h, ev.len,
 				       whole ? ", a whole JPEG" : ", NOT a JPEG ", ev.data ? "" : ev.text);
 				photos_ok += whole;
+				photo_failed += !ev.data && ev.text[0];
 				photo_big += whole && ev.code && ev.len > 64 * 1024L;
 				listed = ms_now();
 				if (whole) {
@@ -260,7 +261,9 @@ static int run(const char *what, unsigned long limit_ms)
 				}
 			} else if (ev.type == ECN_EV_WAIT) {	/* Telegram's pause: this run ends, nothing sent again */
 				printf("  wait   (%5lu ms): %s\n", ms_now() - t0, ev.text);
-				done = 1;
+				waited++;
+				/* the stand-in's short pause is waited out: the adapter asks again after it */
+				done = !getenv("MTPLIVE_STANDIN") || ev.seconds > 5;
 			} else if (ev.type == ECN_EV_ERROR) {
 				printf("  error  (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				/* a wrong code is answered by asking again; anything else ends the run */
@@ -392,7 +395,13 @@ int main(int argc, char **argv)
 			printf("while away: Ann's message %s\n", away ? "came on the second start" : "did NOT come");
 			printf("photos: %d asked for, %d came whole, %d of them big (in parts)\n", photos_asked, photos_ok, photo_big);
 			bad |= rows != 6 || rows_right != 4 || msgs_right < 2 || sent_back < 1 || answered < 1 || !away;
-			bad |= photos_asked < 2 || photos_ok != photos_asked || !photo_big;
+			/* MTPLIVE_FAULTS=1: the stand-in's pause before the code and one photo refused */
+			if (getenv("MTPLIVE_FAULTS")) {
+				printf("faults: %d pause(s) waited out, %d photo(s) refused with a reason\n", waited, photo_failed);
+				bad |= !waited || photo_failed != 1 || photos_ok != photos_asked - 1 || !photo_big;
+			} else {
+				bad |= photos_asked < 2 || photos_ok != photos_asked || !photo_big;
+			}
 			printf("media named: %d (a file and a voice message, each start)\n", named);
 			bad |= named < 4;
 		}

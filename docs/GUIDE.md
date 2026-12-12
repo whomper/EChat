@@ -87,14 +87,14 @@ Telegram's API.", then "Your phone number, with its country code:".
 
 ### The code
 
-The next dialog says where the code went: "Telegram sent a code in
-Telegram on another device." (a message in Telegram on your phone or
-computer), "by SMS", "by a call" or "elsewhere", and how long it is ("It
-has 5 digits.").
+The next dialog says where the code went: "A code was sent in Telegram
+on another device." (a message in Telegram on your phone or computer),
+"by SMS", "by a call" or "elsewhere", and how long it is ("It has 5
+digits.").
 
 - Type it in **Code** and press **Sign in**.
 - **No code?** The button under it counts down from a minute after the
-  code was sent: "Send again in 0:59". When it reads **Send it again**,
+  code was sent: "Send it again in 0:59". When it reads **Send it again**,
   a click asks Telegram for a new code.
 - **Back** goes back to the phone number, **Cancel** leaves you signed
   out.
@@ -114,11 +114,12 @@ Telegram account yet:", "a new one is made with your name.". Type your
 **Use a QR code instead** shows a QR code: "Scan this with Telegram on
 your phone:", then where to find the scanner in Telegram: "Settings >
 Devices > Link Desktop Device.". Scan the code with the phone and EChat
-signs in by itself. The code is renewed at least every 30 seconds, while
-the dialog stays open.
+signs in by itself. Under the code, "A new code in 0:24" counts down to
+the next one: the code is renewed while the dialog stays open.
 
-- **Use the phone number** goes back to the phone number's dialog.
-- **Cancel** (also Return) leaves you signed out.
+- **Use the number** (also Return) goes back to the phone number's
+  dialog.
+- **Cancel** leaves you signed out.
 
 ### Two-step verification
 
@@ -143,11 +144,12 @@ the sign-in: the next start finds itself signed in without asking.
 ### When Telegram asks you to wait
 
 Telegram limits how often a number may ask for codes. When it says so,
-the status line shows "Telegram asks EChat to wait 42 seconds." until
-the time is up, and EChat sends Telegram no sign-in step meanwhile.
-Answer the dialog after the wait: an answer typed during it isn't sent,
-and Telegram is left "Not signed in" (switch it off and on again in
-Settings to start over).
+the status line shows "Telegram asks for a pause: 42 s" until the time
+is up, and no sign-in dialog is shown meanwhile. When the pause is over,
+the dialog Telegram was at (the number, the code or the password) comes
+back by itself. A pause longer than five minutes is said in an alert as
+well: "Telegram asks for a pause of 12 minutes before signing in
+again."
 
 ### Other words you may see
 
@@ -155,8 +157,9 @@ Settings to start over).
   another of Telegram's data centres. EChat makes its key there too
   ([Direct connection](#direct-connection)) and asks for the code there.
 - "Not signed in": a sign-in dialog was cancelled. EChat stays connected
-  but asks nothing more until the next start, or until the service is
-  switched off and on in Settings.
+  but asks nothing more until you choose **Options > Account...**, which
+  shows the phone number's dialog again (signed in, it opens Settings at
+  the service's page).
 - "Can't sign in here yet": the service asked for a step EChat doesn't
   have yet (a user name, or a server). Telegram never asks for these.
 
@@ -254,7 +257,8 @@ service's own, as it goes:
 | Checking your password... 12% | two-step verification, worked out here |
 | Signed in | ready: your chats are in the list |
 | Not signed in | a sign-in dialog was cancelled |
-| Telegram asks EChat to wait 42 seconds. | a pause Telegram asked for |
+| Telegram asks for a pause: 42 s | a pause Telegram asked for |
+| Offline: trying again in 4 s | the connection was lost; EChat connects again by itself |
 | Offline | the connection failed or ended (an alert said why) |
 | Offline: no TCP/IP stack | no STinG or MiNTnet was found |
 | Offline: no memory | not enough memory to start the service |
@@ -283,15 +287,23 @@ Under it, the messages:
   answers, and that message's start;
 - a change to the chat (someone joined or left, a new name) is a grey
   line in the middle: "A change to the chat";
-- a photo is a framed box in the message (see [Photos](#photos)).
+- a photo is a framed box in the message (see [Photos](#photos));
+- a sticker, voice message, video, file and the like is named in grey,
+  in brackets: "[Sticker]", "[Voice message]", "[Video message]",
+  "[Video]", "[GIF]", "[Audio]", "[File]", "[Location]", "[Contact]",
+  "[Poll]" or "[Attachment]", with its caption, if any, under it.
 
 The newest messages show when the chat opens ("Loading..." until they
 come, or "The messages can't be asked for now." when the service isn't
 signed in). New messages come in as they are sent, and the chat follows
-them while you are at its end.
+them while you are at its end. Scrolled up to the top, EChat asks for
+the messages before the first one shown (40 at a time).
 
 **Read:** once a chat's messages are in, EChat tells the service you
-have read them, and the chat's unread bar and count go.
+have read them, and the chat's unread bar and count go. **Chat > Mark as
+read** (^M) does it again for the open chat; in the list, a chat's
+right-click menu has **Mark as read** too ("Not marked as read" when the
+service can't).
 
 Scroll with the window's bar, the arrow keys (with Shift, a page),
 Clr/Home (the top; with Shift, the end), or a click in the upper or
@@ -311,10 +323,11 @@ chat says "Not sent" (or "Pick a chat first").
 
 - **Replying:** right-click a message and choose **Reply**, or press ^R
   for their newest message. "Reply to Ann x" shows over the line: click
-  the x, or press Esc while the line is empty, to drop it.
+  the x, or press Esc while the line is empty, to drop it. **Chat >
+  Reply** does as ^R.
 - **Editing:** Left and Right move (in Hebrew the other way round), with
   Shift to the start or end, with Control a word at a time; Backspace and
-  Delete; **Shift+Delete** empties the line. Esc does not empty it.
+  Delete; **Shift+Delete** or **Esc** empties the line.
 - **The clipboard:** ^C copies the line, ^X cuts it, ^V pastes at the
   cursor (Edit > Copy, Edit > Paste). Text dropped on the window goes
   into the line as well. A reply is one line of up to 1000 characters:
@@ -330,11 +343,15 @@ Telegram makes for chats, then makes it ready for your screen in small
 steps so the window stays usable. On a Falcon the DSP decodes ordinary
 (baseline) JPEGs and, with PIC.OVL, shares the dithering.
 
-- **Esc** stops the photo being made ready: its box stays grey until the
-  chat is opened again.
+- **Esc** (or **Undo**) stops the photos: the one being fetched or made
+  ready, and those waiting for their turn. Their boxes stay grey until
+  the chat is opened again.
 - A **progressive JPEG** is shown **blurred** for now: EChat draws it
   from each 8 by 8 block's average colour.
-- A photo that can't be fetched or read also stays a grey box.
+- A photo that can't be fetched or read stays a grey box with a cross
+  over it, and a grey notice at the top right says why, in the service's
+  words, or "The photo didn't come" or "Not enough memory for the
+  photo".
 
 EChat keeps the eight photos shown last in memory, and lets them go when
 you open another chat.
@@ -362,6 +379,8 @@ A tick for each service, with its own line under it:
 
 ### The other options
 
+- **Options > Account...**: signs in again a service that isn't signed
+  in; else Settings at the service's page.
 - **Options > Font...**: the font of the list, the chat and the reply
   line ([Hebrew](#hebrew)).
 - **Options > Write a log**: ticked, EChat writes `ECHAT.LOG` next to the
@@ -417,15 +436,17 @@ EChat shows and types Hebrew as every AERA program does.
 |---|---|
 | Return | send what you typed; with the reply line empty and a chat framed in the list, open that chat |
 | Tab, Shift+Tab | move the frame down or up the chat list |
-| Insert | the menu of the framed chat (else the open one): Open |
+| Insert | the menu of the framed chat (else the open one): Open, Mark as read |
 | Shift+^S | hide or show the chat list (View > Hide chat list) |
 | Up, Down | scroll the chat a line; with Shift, a page |
 | Clr/Home | the chat's top; with Shift, its end |
 | Left, Right | move in the reply line; with Shift, to its start or end; with Control, a word |
 | Backspace, Delete | delete in the reply line |
 | Shift+Delete | empty the reply line |
-| ^R | reply to their newest message |
-| Esc | drop the reply while the line is empty; stop the photo being made ready; take the frame off the list |
+| ^R | reply to their newest message (Chat > Reply) |
+| ^M | mark the open chat as read (Chat > Mark as read) |
+| Esc | empty the reply line, or drop the reply while the line is empty; stop what the service is doing and the photos; take the frame off the list |
+| Undo | stop what the service is doing and the photos |
 | ^C ^X ^V | copy, cut, paste in the reply line |
 | F10 | the Hebrew keyboard, on and off |
 | ^, | Settings |
@@ -490,10 +511,12 @@ sign in again.
 ### Telegram's alerts
 
 Telegram's alerts start with "Telegram:". Most say what went wrong and
-what to do. When the connection fails, the status line says "Offline":
-EChat doesn't connect again by itself yet, so untick Telegram in
-Settings > Services, press OK, then tick it again (or start EChat
-again).
+what to do. When the connection is lost, the alert says why once, and
+the status line says "Offline: trying again in 1 s", then "Connecting to
+Telegram...": EChat connects again by itself, waiting longer after each
+try (up to a minute), and goes on where it was, signed in. To try at
+once, untick Telegram in Settings > Services, press OK, then tick it
+again (or start EChat again).
 
 - **"Telegram: this EChat has no api_id yet, so it can't sign in. The
   connection works."**: this build of EChat has no Telegram api_id (a
@@ -552,8 +575,9 @@ While signing in:
 
 Short notices show in grey at the top right of the chat for a few
 seconds: "Copied to the clipboard.", "Couldn't write the clipboard.",
-"Only the start fits", "Pick a chat first", "Not sent" and "Sending
-comes later".
+"Only the start fits", "Pick a chat first", "Not sent", "Sending comes
+later", "Not marked as read", and why a photo didn't come (see
+[Photos](#photos)).
 
 ## Limits
 
@@ -564,20 +588,17 @@ EChat is being built. What it doesn't do yet:
   list: not in this phase. Groups and supergroups are in.
 - **Sending photos**, and a **photo viewer** (a photo shown big, saved to
   disk): not yet. Photos show only in the chat, at chat size.
-- **Stickers, voice messages, videos and files** show only as
-  "[Attachment]" in the list and as an empty message with its time in the
-  chat.
-- **Older messages**: a chat shows its newest messages (up to 40 when it
-  opens); scrolling up doesn't fetch older ones yet. The chat list shows
-  the 50 newest chats.
-- **Signing out**, and the right-click menu's **Mark as read**, **Mute**
-  and **Pin**: not yet.
-- **Connecting again** after a lost connection: switch the service off
-  and on in Settings, or start EChat again.
+- **Stickers, voice messages, videos and files** are only named ("[Voice
+  message]"): they can't be played, shown or saved. The chat list shows
+  "[Attachment]" for them.
+- **Messages kept:** a chat keeps its newest 160 messages in memory; older
+  ones asked for by scrolling up stop coming when that is full. The
+  chat list shows the 50 newest chats: Telegram is asked for more as
+  you scroll to the end, but this version gets the same 50 back.
+- **Signing out**, and **Mute** and **Pin** (greyed in the menus): not
+  yet.
 - **Two-step verification** can't be stopped once the password is being
   checked, and isn't done on the Gateway yet.
-- **Undo** does nothing yet, and Esc doesn't stop a photo's download,
-  only its making ready.
 - **Emoji** and scripts the Atari's fonts don't have show as "?".
 - **Notifications** (the bell, BGEM.NG) and a **desk accessory**: not
   yet.

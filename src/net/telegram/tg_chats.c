@@ -344,6 +344,14 @@ int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *
 		tl_took(&g);
 		if (tl_close(&g))
 			break;
+		for (k = 0; k < nlast; k++)
+			if (last[k].id == top && last[k].peer == id && last[k].kind == kind)
+				break;
+		ps->off_id = top;		/* the next page starts after this one */
+		ps->off_kind = kind;
+		ps->off_peer = id;
+		if (k < nlast)
+			ps->off_date = last[k].date;
 		p = tg_peer(ps, kind, id);
 		if (p && p->kind == 'b')
 			continue;		/* a broadcast channel: not in phase 1 */
@@ -351,9 +359,6 @@ int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *
 		strcpy(row.title, p ? p->name : "?");
 		if (kind != 'u')
 			row.flags |= ECN_CHAT_GROUP;
-		for (k = 0; k < nlast; k++)
-			if (last[k].id == top && last[k].peer == id && last[k].kind == kind)
-				break;
 		if (k < nlast) {
 			LAST *l = &last[k];
 			TG_PEER *from = l->from_kind == 'u' ? tg_peer(ps, 'u', l->from) : 0;

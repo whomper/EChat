@@ -2176,7 +2176,7 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 		if (tg_srp_begin(n->srp, text, n->srp_salt1, n->srp_l1, n->srp_salt2, n->srp_l2, n->srp_g, n->srp_p, 256,
 				 n->srp_b, n->srp_blen)) {
 			char t[160];
-			snprintf(t, sizeof t, "Telegram: the password can't be checked (%s).", n->srp->why);
+			snprintf(t, sizeof t, "Telegram: the password couldn't be checked (%s).", n->srp->why);
 			event_text(n, ECN_EV_ERROR, t);
 			return ECN_E_STATE;
 		}
@@ -2230,6 +2230,8 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 }
 static int tg_sign_out(ECN *n) { (void)n; return ECN_E_NOTYET; }
 /* the chat list: its rows come as ECN_EV_CHAT, newest first (offset: later) */
+static int input_peer(ECN *n, TLW *w, const char *chat, char *kind, uint64_t *id);
+
 static int tg_list(ECN *n, int off, int cnt)
 {
 	unsigned char b[64];
@@ -2238,13 +2240,22 @@ static int tg_list(ECN *n, int off, int cnt)
 		return ECN_E_STATE;
 	if (cnt <= 0 || cnt > 100)
 		cnt = 100;
-	(void)off;
 	tlw_init(&w, b, sizeof b);
 	tlw_int(&w, (uint32_t)TL_messages_getDialogs);
 	tlw_int(&w, 0);				/* flags */
-	tlw_int(&w, 0);				/* offset_date */
-	tlw_int(&w, 0);				/* offset_id */
-	tlw_int(&w, (uint32_t)TL_inputPeerEmpty);
+	if (off > 0 && n->peers.off_id) {	/* the next page: after the last row of the last one */
+		char id[ECN_ID], kind;
+		uint64_t pid;
+		tlw_int(&w, (uint32_t)n->peers.off_date);
+		tlw_int(&w, n->peers.off_id);
+		tg_chat_id(n->peers.off_kind, n->peers.off_peer, id);
+		if (input_peer(n, &w, id, &kind, &pid))
+			return ECN_E_STATE;
+	} else {
+		tlw_int(&w, 0);			/* offset_date */
+		tlw_int(&w, 0);			/* offset_id */
+		tlw_int(&w, (uint32_t)TL_inputPeerEmpty);
+	}
 	tlw_int(&w, (uint32_t)cnt);
 	tlw_long(&w, 0);			/* hash */
 	return api_call(n, R_DIALOGS, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;

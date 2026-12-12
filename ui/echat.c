@@ -271,6 +271,7 @@ typedef struct {
 	unsigned flags;			/* ECN_MSG_... */
 	short pw, ph;			/* ECN_KIND_PHOTO: the photo's size as sent ('m') */
 	short kind;			/* ECN_KIND_... */
+	char what[24];			/* ECN_KIND_OTHER: what it is ("Sticker", "Voice message") */
 	char *text;			/* Atari characters (malloc), 0 none */
 	long beg, end;			/* its paragraphs in tb, as last made */
 } MSG;
@@ -280,7 +281,8 @@ static short nmsg;
 static char read_upto[ECN_ID];		/* the other side read up to (ECN_EV_READ) */
 static short pane_due;			/* the messages changed: tb made again */
 static short new_in;			/* messages of the open chat this turn */
-static char marked[ECN_ID];		/* mark_read sent up to */
+static char marked[ECN_ID];
+static char older_asked[ECN_ID];	/* its older messages asked for, before this one */		/* mark_read sent up to */
 /* replying (5.1): to this message of the open chat, its sender's name */
 static char reply_id[ECN_ID], reply_name[ECN_NAME];
 static short reply_x0 = -1;		/* where the reply bar's x is, for a click */
@@ -405,7 +407,8 @@ static char *put_num(char *p, u16 v);
 /* the commands of the menu bar (DESIGN 5.2, as far as EChat does them:
    an item with nothing behind it yet is left out, not shown dead) */
 enum {
-	C_NONE, C_ABOUT, C_QUIT, C_COPY, C_PASTE, C_FONT, C_HELP, C_KEYS, C_SET, C_SIDEBAR, C_LOG
+	C_NONE, C_ABOUT, C_QUIT, C_COPY, C_PASTE, C_FONT, C_HELP, C_KEYS, C_SET, C_SIDEBAR, C_LOG,
+	C_REPLY, C_READ, C_MUTE, C_ACCOUNT
 };
 
 /* the menu bar, built by the AERA programs' shared builder
@@ -430,7 +433,16 @@ static const MBAR_ITEM m_view[] = {
 	{ "Hide chat list", "\x01^S", C_SIDEBAR },
 	{ 0, 0, 0 }
 };
+/* the Chat menu (DESIGN 5.2) as far as the services do it: Mute is greyed
+   while no service can (net.h has no call for it yet) */
+static const MBAR_ITEM m_chat[] = {
+	{ "Reply", "^R", C_REPLY },
+	{ "Mark as read", "^M", C_READ },
+	{ "Mute", 0, C_MUTE },
+	{ 0, 0, 0 }
+};
 static const MBAR_ITEM m_opts[] = {
+	{ "Account...", 0, C_ACCOUNT },
 	{ "Settings...", "^,", C_SET },
 	{ "Font...", 0, C_FONT },
 	{ "-", 0, 0 },
@@ -444,7 +456,7 @@ static const MBAR_ITEM m_help[] = {
 };
 static const MBAR_TITLE bar[] = {
 	{ " EChat ", m_desk }, { " File ", m_file }, { " Edit ", m_edit }, { " View ", m_view },
-	{ " Options ", m_opts }, { " Help ", m_help }, { 0, 0 }
+	{ " Chat ", m_chat }, { " Options ", m_opts }, { " Help ", m_help }, { 0, 0 }
 };
 static MBAR mb;
 
@@ -2065,6 +2077,8 @@ static short qr_open = -1;		/* the service whose QR dialog is up, else -1 */
 static short qr_new;			/* a fresh token came: the code drawn again */
 static short qr_end;			/* signed in, or another question: the dialog closes */
 static short qr_off[NSVC];
+static short qr_secs;			/* the token's life (ev.seconds) */
+static unsigned long qr_at;		/* when it came */
 /* when the code was last sent (a code question with its hint, or "Send it
    again"): the button counts down the rest of 60 s (dlg_countdown) */
 static unsigned long code_sent_at;
@@ -2255,7 +2269,7 @@ static short find_msg(const char *id)
    memory table), let go when the chat is left ---- */
 
 #define PH_N 8
-enum { PH_FREE, PH_WANT, PH_ASKED, PH_GOT, PH_READY, PH_FAILED };
+enum { PH_FREE, PH_WANT, PH_ASKED, PH_GOT, PH_READY, PH_FAILED, PH_STOPPED };
 typedef struct {
 	char id[ECN_ID];		/* the message's, in the open chat */
 	short st;			/* PH_... */
@@ -2456,6 +2470,9 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 	return 1;
 }
 
+static void ph_rows_dirty(const char *id);
+static void say_notice(const char *s);
+
 /* a photo's bytes came (ECN_EV_PHOTO): kept (valid only until the next
    poll) until the event loop's turn decodes them (ph_work) */
 static void ph_take(const ECN_EVENT *ev)
@@ -2466,7 +2483,14 @@ static void ph_take(const ECN_EVENT *ev)
 	free(e->jpg);
 	e->jpg = 0;
 	if (!ev->data || ev->len <= 0 || !(e->jpg = malloc((size_t)ev->len))) {
+		char why[sizeof(ev->text)];
 		e->st = PH_FAILED;
+		/* why, as a passing notice (DESIGN 5.1's Notices); its box grey,
+		   crossed */
+		to_atari(ev->data ? "Not enough memory for the photo" : ev->text[0] ? ev->text : "The photo didn't come",
+			 why, sizeof(why), 0);
+		say_notice(why);
+		ph_rows_dirty(e->id);
 		NF_LINE("ECHAT photo %s %s failed %s\n", cur_id, e->id, ev->data ? "no memory" : ev->text);
 		return;
 	}
@@ -2824,6 +2848,15 @@ static void draw_photo_row(short li, short y)
 		vr_recfl(vh, pxy);
 		vsf_interior(vh, 1);
 	}
+	if (p->st == PH_FAILED) {
+		/* a failed one crossed: each diagonal's part in this row */
+		short yy;
+		for (yy = iy1; yy <= iy2; yy++) {
+			short dx = (short)((long)(yy - top - 1) * (w - 1) / (h > 1 ? h - 1 : 1));
+			line(x + 1 + dx, yy, x + 1 + dx, yy, 1);
+			line(x + w - dx, yy, x + w - dx, yy, 1);
+		}
+	}
 }
 
 static void free_msgs(void)
@@ -2849,8 +2882,8 @@ static void store_msg(const ECN_MSG *m)
 	t[0] = 0;
 	if (m->text && m->text[0])
 		to_atari(m->text, t, sizeof(t), 1);
-	else if (m->kind == ECN_KIND_OTHER && m->what && m->what[0])
-		to_atari(m->what, t, sizeof(t), 0);
+	else if ((m->flags & ECN_MSG_SERVICE) && m->what && m->what[0])
+		to_atari(m->what, t, sizeof(t), 0);	/* a service line's words */
 	if (t[0] && (copy = malloc(strlen(t) + 1)) != 0)
 		strcpy(copy, t);
 	for (i = 0; i < nmsg && id_cmp(msgs[i].id, m->id) < 0; i++)
@@ -2880,13 +2913,16 @@ static void store_msg(const ECN_MSG *m)
 	g->time = m->time;
 	g->flags = m->flags;
 	g->kind = m->kind;
+	g->what[0] = 0;
+	if (m->kind == ECN_KIND_OTHER && m->what)
+		to_atari(m->what, g->what, sizeof(g->what), 0);
 	g->pw = (short)m->photo_w;
 	g->ph = (short)m->photo_h;
 	g->text = copy;
 	g->beg = g->end = -1;
 	pane_due = new_in = 1;
-	NF_LINE("ECHAT msg %s %s %s %.40s\n", g->id, m->flags & ECN_MSG_OUT ? "out" : "in",
-		g->reply_to[0] ? g->reply_to : "-", t);
+	NF_LINE("ECHAT msg %s %s %s %s%s%s%.40s\n", g->id, m->flags & ECN_MSG_OUT ? "out" : "in",
+		g->reply_to[0] ? g->reply_to : "-", g->what[0] ? "[" : "", g->what, g->what[0] ? "] " : "", t);
 }
 
 static void delete_msg(const char *id)
@@ -3014,9 +3050,12 @@ static void render_pane(void)
 				para(pm, 4, "", 0);
 			}
 		}
-		if (m->text && m->kind == ECN_KIND_OTHER) {	/* "Sticker", "Voice message 0:12" */
-			para(mk, 3, m->text, strlen(m->text));
-		} else if (m->text) {
+		if (m->kind == ECN_KIND_OTHER) {	/* what can't be shown yet, named (DESIGN 3.3) */
+			char nm[sizeof(m->what) + 2];
+			snprintf(nm, sizeof(nm), "[%s]", m->what[0] ? m->what : "?");
+			para(mk, 3, nm, strlen(nm));
+		}
+		if (m->text) {	/* the words, a photo's or a file's caption too */
 			const char *p = m->text, *e;
 			for (;;) {
 				for (e = p; *e && *e != '\n'; e++)
@@ -3079,6 +3118,8 @@ static void net_event(short i, const ECN_EVENT *ev)
 			if (qr_off[i])
 				break;		/* dropped: no dialog */
 			strlcpy_(qr_text, ev->text, sizeof(qr_text));
+			qr_secs = (short)(ev->seconds > 0 ? ev->seconds : 30);
+			qr_at = tos_ms();
 			NF_LINE("ECHAT ask qr %s %.24s\n", svc[i].net->name, qr_text);
 			to_atari(ev->hint, ask_hint, sizeof(ask_hint), 0);
 			if (qr_open == i)
@@ -3135,6 +3176,12 @@ static void net_event(short i, const ECN_EVENT *ev)
 		status_update();
 		break;
 	}
+}
+
+/* a pause a service asked for runs now (ECN_EV_WAIT) */
+static short waiting(void)
+{
+	return wait_text[0] && (long)(wait_until - tos_ms()) > 0;
 }
 
 static void status_update(void)
@@ -3270,11 +3317,31 @@ static void qr_paint(short cx, short cy, short cw_, short ch_)
 	ec_ui_clip_off();
 }
 
-/* the dialog's wait: the services' turn; a fresh token's code drawn; what
-   closes the dialog handed to dlg_do as a press on its hidden object */
+/* "A new code in 0:24" (DESIGN 5.4): its line, the seconds the token has
+   left, written into the string the dialog shows (the same length) */
+static char qr_line[24];
+static short qr_line_obj, qr_line_left = -1;
+
+static void qr_line_set(void)
+{
+	long left = qr_secs - (long)((tos_ms() - qr_at) / 1000);
+	if (left < 0)
+		left = 0;
+	if (left == qr_line_left)
+		return;
+	qr_line_left = (short)left;
+	snprintf(qr_line, sizeof(qr_line), "A new code in %ld:%02ld", left / 60, left % 60);
+	if (qr_tree)
+		dlg_draw(qr_tree, qr_line_obj);
+}
+
+/* the dialog's wait: the services' turn; a fresh token's code drawn, its
+   countdown; what closes the dialog handed to dlg_do as a press on its
+   hidden object */
 static void qr_idle(void)
 {
 	net_turn();
+	qr_line_set();
 	if (qr_new && qr_tree) {
 		short x, y, w, h;
 		qr_new = 0;
@@ -3300,7 +3367,7 @@ static void qr_dialog(short i, const char *title)
 {
 	static char line1[64];
 	const ECN_NET *n = svc[i].net;
-	short x, y, w, h, r, cancel, phone, rows, cols_ = 50, sc;
+	short x, y, w, h, r, cancel, phone, rows, cols_ = 52, sc;
 	DLGB b;
 	if (qr_encode((const unsigned char *)qr_text, strlen(qr_text), qr_mod, &qr_size))
 		return;
@@ -3325,8 +3392,14 @@ static void qr_dialog(short i, const char *title)
 	/* the steps on the phone, in the network's words (the question's hint) */
 	db_text(&b, 2, 3, ask_hint);
 	qr_area = db_add(&b, G_BOX, 0, 0, 0x00001100L, (cols_ - w) / 2, 5, w, rows);
-	phone = db_button(&b, cols_ - 36, rows + 7, 22, "Use the phone number", EXIT);
-	cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT | DEFAULT);
+	qr_line_left = -1;
+	qr_tree = 0;
+	qr_line_set();
+	qr_line_obj = db_text(&b, 2, rows + 7, qr_line);
+	/* DESIGN 5.4's buttons: [ Use the number ] [ Cancel ], the number the
+	   default (Return), Cancel Esc's and Undo's */
+	phone = db_button(&b, cols_ - 30, rows + 7, 16, "Use the number", EXIT | DEFAULT);
+	cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT);
 	/* a corner no one clicks: pressed by qr_idle when the dialog is to close */
 	qr_wake = db_add(&b, G_IBOX, TOUCHEXIT, 0, 0, cols_ - 1, rows + 9, 1, 1);
 	db_end(&b);
@@ -3422,7 +3495,9 @@ again_phone:
 	case ECN_ASK_CODE: {		/* the code, and where it went */
 		static char where[48], len[32];
 		code_hint(where, sizeof(where), len, sizeof(len));
-		snprintf(line1, sizeof(line1), "%s sent a code%s%s.", n->title, where[0] ? " " : "", where);
+		/* "A code was sent in Telegram on another device." (the hint's
+		   words; the service's name not said twice) */
+		snprintf(line1, sizeof(line1), "A code was sent%s%s.", where[0] ? " " : "", where);
 		db_begin(&b, 56, 12);
 		signin_band(&b, 56, title);
 		db_text(&b, 2, 2, line1);
@@ -3430,7 +3505,7 @@ again_phone:
 		db_text(&b, 2, 5, "Code");
 		field = db_framed(&b, db_long(&b, 11, 5, a, 12, 16, 0));
 		db_text(&b, 2, 7, "No code?");
-		again = db_button(&b, 11, 7, 20, "Send it again", EXIT);
+		again = db_button(&b, 11, 7, 24, "Send it again", EXIT);	/* "Send it again in 0:59" fits */
 		back = db_button(&b, 56 - 36, 10, 10, "Back", EXIT);
 		cancel = db_button(&b, 56 - 24, 10, 10, "Cancel", EXIT);
 		ok = db_button(&b, 56 - 12, 10, 10, "Sign in", EXIT | DEFAULT);
@@ -3478,12 +3553,12 @@ again_phone:
 			code_sent_at = tos_ms();
 		gone = (tos_ms() - code_sent_at) / 1000;
 		if (gone < 60)
-			dlg_countdown(b.tree, again, (unsigned)(60 - gone), "Send again in %u:%02u", "Send it again");
+			dlg_countdown(b.tree, again, (unsigned)(60 - gone), "Send it again in %u:%02u", "Send it again");
 	}
 	r = signin_run(&b, title, field, cancel, ask == ECN_ASK_PHONE ? &country : 0, a, 32);
 	signin_qrb = 0;
 	if (again > 0)		/* its countdown ended before the tree goes: dlg_do would tick it in the next dialog */
-		dlg_countdown(b.tree, again, 0, "Send again in %u:%02u", "Send it again");
+		dlg_countdown(b.tree, again, 0, "Send it again in %u:%02u", "Send it again");
 	if (ask == ECN_ASK_PASSWORD)
 		for (field = 0; field < b.nlf; field++)
 			memset(b.lf[field].view, 0, sizeof(b.lf[field].view));
@@ -3518,7 +3593,11 @@ again_phone:
 		snprintf(whole, sizeof(whole), "%s%s%s", a, ask == ECN_ASK_NAME && b2[0] ? " " : "",
 			 ask == ECN_ASK_NAME ? b2 : "");
 		u = atari_to_utf8(whole, strlen(whole), &un);
-		if (!u || svc[i].net->sign_in(svc[i].acct, ask, u) != ECN_OK) {
+		r = u ? (short)svc[i].net->sign_in(svc[i].acct, ask, u) : ECN_E_MEMORY;
+		if (r == ECN_E_NOTYET) {
+			/* not now (a wait runs): the service asks again after it */
+			status_update();
+		} else if (r != ECN_OK) {
 			strcpy(svc[i].status, "Not signed in");
 			last_svc = i;
 			status_update();
@@ -4166,6 +4245,7 @@ static void open_item(short i)
 	if (reply_id[0])
 		set_reply(-1);
 	free_msgs();
+	older_asked[0] = 0;
 	strlcpy_(cur_id, it->id, sizeof(cur_id));
 	cur_svc = sv;
 	cur_group = it->group;
@@ -4186,9 +4266,23 @@ static void open_item(short i)
 
 static void update_slider(void);
 
+/* scrolled up to the open chat's start: its older messages asked for
+   (DESIGN 3.3: open before the oldest), once for each oldest (older_asked) */
+
+static void older_msgs(void)
+{
+	if (!cur_id[0] || cur_svc < 0 || !svc[cur_svc].acct || !nmsg || !strcmp(older_asked, msgs[0].id))
+		return;
+	strcpy(older_asked, msgs[0].id);
+	if (svc[cur_svc].net->open(svc[cur_svc].acct, cur_id, msgs[0].id, 40) == ECN_OK)
+		NF_LINE("ECHAT older %s %s\n", cur_id, msgs[0].id);
+}
+
 static void scroll_text(short delta)
 {
 	short old = top_line, d;
+	if (delta < 0 && top_line + delta <= 0)
+		older_msgs();
 	top_line += delta;
 	clamp_top();
 	d = top_line - old;
@@ -4210,6 +4304,21 @@ static void scroll_text(short delta)
 
 static void list_scrolled(short old);
 
+/* scrolled to the list's end: the services' next chats asked for (DESIGN
+   3.3: pages of 50), once for each count */
+static short list_asked;
+
+static void more_chats(void)
+{
+	short i;
+	if (nitems < 50 || nitems <= list_asked)
+		return;
+	list_asked = nitems;
+	for (i = 0; i < nsvc; i++)
+		if (svc[i].acct && svc[i].signed_in && svc[i].net->list(svc[i].acct, nitems, 50) == ECN_OK)
+			NF_LINE("ECHAT list more %s %d\n", svc[i].net->name, nitems);
+}
+
 static void scroll_list(short delta)
 {
 	short old = list_top;
@@ -4218,6 +4327,8 @@ static void scroll_list(short delta)
 		list_top = nitems - list_rows;
 	if (list_top < 0)
 		list_top = 0;
+	if (list_top + list_rows >= nitems)
+		more_chats();
 	list_scrolled(old);
 }
 
@@ -5044,11 +5155,34 @@ static void set_menu_target(short i)
 		redraw_areas(D_SIDEBAR, a, n);
 }
 
+/* chat i marked read (5.2): the service told (mark_read, up to the open
+   chat's newest message, else everything), its count gone */
+static void mark_read_item(short i)
+{
+	ITEM *it = &items[i];
+	const char *upto = "";
+	if (svc[it->svc].acct == 0)
+		return;
+	if (it->svc == cur_svc && !strcmp(it->id, cur_id) && nmsg) {
+		upto = msgs[nmsg - 1].id;
+		strcpy(marked, upto);
+	}
+	if (svc[it->svc].net->mark_read(svc[it->svc].acct, it->id, upto) == ECN_OK) {
+		NF_LINE("ECHAT read %s %s\n", it->id, upto[0] ? upto : "all");
+		if (it->unread) {
+			it->unread = 0;
+			redraw_item_row(i);
+		}
+	} else
+		say_notice("Not marked as read");
+}
+
 /* the right-click menu on a chat (DESIGN 5.2): Open, the double-click's
-   action, first; Mark as read, Mute and Pin come with what they do */
+   action, first; Mark as read; Mute and Pin to top greyed (no service
+   does them yet) */
 static void context_menu(short i, short x, short y)
 {
-	static const char *chat_menu[1] = { "Open" };
+	static const char *chat_menu[4] = { "Open", "Mark as read", "~Mute", "~Pin to top" };
 	short r, y0, y1;
 
 	(void)y;
@@ -5062,11 +5196,13 @@ static void context_menu(short i, short x, short y)
 	y1 = y0 + lrow_h;
 	list_hold++;			/* its rows stay where they are */
 	set_menu_target(i);		/* highlight the item before the menu opens */
-	r = menu_popup(x, y1, y0, chat_menu, 1);
+	r = menu_popup(x, y1, y0, chat_menu, 4);
 	set_menu_target(-1);
 	list_hold--;
 	if (r == 0)
 		open_item(i);
+	else if (r == 1)
+		mark_read_item(i);
 }
 
 static short list_hit(short mx, short my)
@@ -5553,6 +5689,7 @@ static void move_cursor(short d)
  * with its connection: Direct, or through the Gateway (greyed until phase
  * 1b), and the DSP for the key exchange. OK starts or stops what changed */
 static short sd_on[NSVC], sd_dsp[NSVC], sd_way[NSVC], sd_page;
+static short sd_first;		/* the page Settings opens at (Account...: the service's), then 0 */
 static const char *const sd_ways[2] = { "Direct", "Gateway" };
 
 static void sd_services(SETTINGS *s, short x, short y, void *user)
@@ -5609,7 +5746,8 @@ static void settings_open(void)
 	d.npages = nsvc + 1;
 	d.page_w = w;
 	d.height = nsvc * 3 + 7 > 11 ? nsvc * 3 + 7 : 11;
-	d.first = 0;
+	d.first = sd_first;
+	sd_first = 0;
 	settings_uncover = settings_uncovered;
 	ok = settings_dialog(&d);
 #ifdef AES_PROFILE
@@ -5639,14 +5777,76 @@ static void settings_open(void)
 
 static void set_sidebar(short hide);
 
-/* Esc in the window (the guidelines, 3.5): the reply is never emptied by
-   it (Shift+Delete does that); in an empty field it drops the reply
-   (5.1); it lets go of the chat picked in the list */
+
+/* Chat > Reply (^R): their newest message of the open chat */
+static void reply_last(void)
+{
+	short m;
+	for (m = nmsg - 1; m >= 0 && (msgs[m].flags & (ECN_MSG_OUT | ECN_MSG_SERVICE)); m--)
+		;
+	if (m >= 0)
+		set_reply(m);
+}
+
+/* Chat > Mark as read (^M): the open chat */
+static void mark_read_open(void)
+{
+	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
+	if (i >= 0)
+		mark_read_item(i);
+}
+
+/* Options > Account... (DESIGN 5.2, 5.4): signed out, the first service on
+   that is connected asks again (the phone number's dialog); signed in,
+   Settings at its page */
+static void account_open(void)
+{
+	short i;
+	for (i = 0; i < nsvc; i++)
+		if (svc[i].on && svc[i].acct && svc[i].online && !svc[i].signed_in) {
+			qr_off[i] = 0;
+			ask_pending = ECN_ASK_PHONE;
+			ask_svc = i;
+			ask_hint[0] = 0;
+			return;
+		}
+	for (i = 0; i < nsvc && !(svc[i].on && svc[i].signed_in); i++)
+		;
+	sd_first = i < nsvc ? i + 1 : 0;
+	settings_open();
+}
+
+/* what the services are doing stopped (DESIGN 5.2: Esc and Undo): each
+   one's stop() (its photos' downloads dropped), the photo being decoded
+   stopped; the photos asked for stay grey until the chat is opened again */
+static void stop_work(void)
+{
+	short i;
+	if (ph_busy)
+		ph_stop = 1;
+	for (i = 0; i < nsvc; i++)
+		if (svc[i].acct)
+			svc[i].net->stop(svc[i].acct);
+	for (i = 0; i < PH_N; i++)
+		if (photos[i].st == PH_WANT || photos[i].st == PH_ASKED || photos[i].st == PH_GOT) {
+			free(photos[i].jpg);
+			photos[i].jpg = 0;
+			photos[i].st = PH_STOPPED;
+		}
+	ph_due = 0;
+}
+
+/* Esc in the window (DESIGN 5.2, guidelines 3.2): what the services do
+   stopped; the reply line emptied, or, empty, the reply dropped (5.1); it
+   lets go of the chat picked in the list */
 static void esc_key(void)
 {
-	if (ph_busy)
-		ph_stop = 1;	/* the photo being decoded: stopped, left grey */
-	if (!inlen && reply_id[0])
+	stop_work();
+	if (inlen) {
+		inlen = in_cur = in_start = 0;
+		dirty |= D_INPUT;
+		NF_LINE("ECHAT esc line\n");
+	} else if (reply_id[0])
 		set_reply(-1);
 	if (lcur >= 0) {
 		lcur = -1;
@@ -5667,7 +5867,7 @@ static void handle_key(short kstate, short kr)
 	case 0x50: scroll_text(shift ? rows - 1 : 1); return;		/* down */
 	case 0x47: scroll_text(shift ? 32000 : -32000); return;		/* Clr/Home */
 	case 0x62: help(); return;					/* Help */
-	case 0x61: return;	/* Undo: undoes nothing yet (3.2: as ^Z, not Esc) */
+	case 0x61: stop_work(); return;	/* Undo: stops what the services do (5.2) */
 	case 0x52:						/* Insert: the chat's menu */
 		if (sb_hidden)
 			return;
@@ -5687,6 +5887,10 @@ static void handle_key(short kstate, short kr)
 	case 0x0f: move_cursor(shift ? -1 : 1); return;			/* Tab */
 	case 0x44: toggle_hebrew(); return;				/* F10 */
 	}
+	if (key_ctrl(kstate, kr) && scan == 0x32) {	/* ^M: Mark as read (its ASCII is Return's) */
+		mark_read_open();
+		return;
+	}
 	if (key_ctrl(kstate, kr) && scan == 0x33) {	/* ^, (0x0c, kstate 0 if typed while busy) */
 		settings_open();
 		return;
@@ -5703,13 +5907,7 @@ static void handle_key(short kstate, short kr)
 	switch (ascii) {
 	case 0x13: set_sidebar(!sb_hidden); return;	/* Shift+^S (^S alone: the Shift lost while busy) */
 	case 0x12:				/* ^R: reply to their newest message (5.2) */
-		{
-			short m;
-			for (m = nmsg - 1; m >= 0 && (msgs[m].flags & (ECN_MSG_OUT | ECN_MSG_SERVICE)); m--)
-				;
-			if (m >= 0)
-				set_reply(m);
-		}
+		reply_last();
 		return;
 	case 0x11: quit = 1; return;		/* ^Q */
 	case 0x15: quit = 1; return;		/* ^U: closes the one window (3.2) */
@@ -5897,6 +6095,9 @@ static void handle_msg(short *msg)
 		case C_COPY: reply_clip(CLIP_COPY); break;
 		case C_PASTE: reply_clip(CLIP_PASTE); break;
 		case C_QUIT: quit = 1; break;
+		case C_REPLY: reply_last(); break;
+		case C_READ: mark_read_open(); break;
+		case C_ACCOUNT: account_open(); break;
 		}
 		menu_tnormal(mb.tree, msg[3], 1);
 		break;
@@ -6190,7 +6391,7 @@ static void ui_turn(unsigned long timer)
 	net_turn();
 	if (resort_due && !list_hold)
 		resort();
-	if (ask_pending)
+	if (ask_pending && !waiting())	/* (not during a wait: the service asks again after it) */
 		ask_sign_in();
 	if (notice[0] && ticks > notice_until) {
 		notice[0] = 0;
@@ -6278,6 +6479,11 @@ int app_main(void)
 		return 1;
 	}
 	log_menu();
+	{
+		short o = mbar_object(&mb, C_MUTE);	/* (no service mutes yet: greyed) */
+		if (o >= 0)
+			menu_ienable(mb.tree, o, 0);
+	}
 	menu_bar(mb.tree, 1);
 	graf_mouse(ARROW, 0);
 

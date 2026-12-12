@@ -254,6 +254,9 @@ def run(work, spec, transport):
             opened = r.wait(lambda l: l.startswith("ECHAT open"), 20)
             if opened and "u2001" in opened:
                 break
+            if opened and "g3001" in opened:     # the club: its file and voice message come in
+                r.wait(lambda l: l.startswith("ECHAT msg 7 "), 20)
+                r.shot("4a-club")
         r.expect(opened and "u2001" in opened, "Ann's chat opened from the list")
         msgs = []
         while True:
@@ -264,6 +267,18 @@ def run(work, spec, transport):
         r.expect(any(l.startswith("ECHAT msg 10 out 9 ") for l in msgs), "ours, a reply to her 9")
         r.expect(any(l.startswith("ECHAT msg 11 in ") for l in msgs), "her last")
         r.shot("4-chat")
+        # the Atari Club's file and voice message (opened on the way to Ann's), named in grey (DESIGN 3.3)
+        seen = r.lines()
+        r.expect(any(l.startswith("ECHAT msg 4 in - [File]") for l in seen), "the club's file named: [File]")
+        r.expect(any(l.startswith("ECHAT msg 7 in - [Voice message]") for l in seen),
+                 "the club's voice message named: [Voice message]")
+        # scrolled up to the start (Clr/Home): the older messages asked for, before her first
+        r.key(0x47)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT older u2001 9"), 20), "older messages asked for, before 9")
+        # Esc empties the reply line (DESIGN 5.2)
+        r.type("never sent")
+        r.key(ESC)
+        r.expect(r.wait(lambda l: l == "ECHAT esc line", 20), "Esc emptied the reply line")
         # 4. a message sent: typed into the reply line, Return
         r.type("Hello from the Atari")
         r.key(RETURN)

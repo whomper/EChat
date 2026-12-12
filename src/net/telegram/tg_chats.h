@@ -25,6 +25,12 @@ typedef struct {
 typedef struct {
 	TG_PEER *p;
 	int n, max;
+	/* the last dialog of the last page read: where the next page starts
+	   (messages.getDialogs' offset_date, offset_id, offset_peer) */
+	int64_t off_date;
+	uint32_t off_id;
+	char off_kind;
+	uint64_t off_peer;
 } TG_PEERS;
 
 int tg_peers_init(TG_PEERS *ps, int max);

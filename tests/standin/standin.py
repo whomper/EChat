@@ -230,7 +230,9 @@ HISTORY = {
 }
 NEXT_ID = [100]
 QR_HOME = [2]
-DROP = [0]              # >0: that many getHistory calls end the TCP connection unanswered (a lost line)           # the QR account's DC (itest sets 3: the sign-in moves there)
+DROP = [0]
+FLOOD = [0]             # >0: that many sendCode calls answered FLOOD_WAIT_2
+PHOTO_FAIL = [0]        # >0: that many getFile calls answered FILE_REFERENCE_EXPIRED              # >0: that many getHistory calls end the TCP connection unanswered (a lost line)           # the QR account's DC (itest sets 3: the sign-in moves there)
 # photos, by message: Dana's picture of the stand (STANDIN_PROG=1: its 'm' progressive too, as
 # Telegram's often is). Its sizes as Telegram gives them: a stripped
 # thumbnail (no file), 's', 'm', and 'x' as a progressive JPEG with its scans' lengths
@@ -615,6 +617,10 @@ class Session:
                 return
             self.api_id = api_id
             self.handle(r, mid)
+        elif cid == C["auth_sendCode"] and FLOOD[0] > 0:
+            FLOOD[0] -= 1
+            self.dc.calls.append(("flood",))
+            self.error(mid, 420, "FLOOD_WAIT_2")
         elif cid == C["auth_sendCode"]:
             phone, api_id, api_hash = r.bytes().decode(), r.int(), r.bytes()
             if not api_id or len(api_hash) != 32:
@@ -726,7 +732,10 @@ class Session:
                 self.error(mid, 400, "LOCATION_INVALID")
             elif (PHOTO_DC[pid] or self.dc.home_of(phone)) != here:
                 self.error(mid, 303, "FILE_MIGRATE_%d" % (PHOTO_DC[pid] or self.dc.home_of(phone)))
-            elif ref != PHOTO_REF[pid]:
+            elif ref != PHOTO_REF[pid] or PHOTO_FAIL[0] > 0:
+                if PHOTO_FAIL[0] > 0:
+                    PHOTO_FAIL[0] -= 1
+                    self.dc.calls.append(("photo_fail",))
                 self.error(mid, 400, "FILE_REFERENCE_EXPIRED")
             elif limit <= 0 or limit % 4096 or limit > 1048576 or 1048576 % limit:
                 self.error(mid, 400, "LIMIT_INVALID")
