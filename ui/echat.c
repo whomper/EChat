@@ -55,6 +55,7 @@
 #include "secret.h"
 #include "net.h"
 #include "echat_host.h"
+#include "country.h"
 /* fontsel.h brings ui/ui.h's names for the shared blocks' drawing calls;
    echat.c's own fill(), frame() and so on take other arguments */
 #undef fill
@@ -2525,8 +2526,10 @@ static short signin_band(DLGB *b, short w, const char *title)
 	return b->band;
 }
 
-/* the dialog shown, run and put away: the object it ended on */
-static short signin_run(DLGB *b, const char *name, short field, short cancel)
+/* the dialog shown, run and put away: the object it ended on. c: the
+   phone number's country button (country.c), its list opened over the
+   dialog when it is pressed, the pick's code put in num (size bytes) */
+static short signin_run(DLGB *b, const char *name, short field, short cancel, COUNTRY *c, char *num, short size)
 {
 	short x, y, w, h, r;
 	db_end(b);
@@ -2534,7 +2537,25 @@ static short signin_run(DLGB *b, const char *name, short field, short cancel)
 	dlg_band(b->band);
 	flush_dirty();
 	dlg_open(b->tree, &x, &y, &w, &h);
-	r = (short)(dlg_do(b->tree, field, cancel) & 0x7fff);
+	if (c) {
+		objc_offset(b->tree, c->obj, &x, &y);
+		NF_LINE("ECHAT country button %d %d %d %d %s\n", x, y, b->tree[c->obj].ob_width,
+			b->tree[c->obj].ob_height, c->sel >= 0 ? country_name(c->sel) : "none");
+	}
+	for (;;) {
+		r = (short)(dlg_do(b->tree, field, cancel) & 0x7fff);
+		if (!c || r != c->obj)
+			break;
+		if (country_run(c, b->tree, field, num, size)) {
+			char code[8];
+			short n = 0;
+			while (n < 7 && num[n] && num[n] != ' ')	/* the code alone, not the number */
+				n++;
+			memcpy(code, num, n);
+			code[n] = 0;
+			NF_LINE("ECHAT country %s field %s\n", country_name(c->sel), code);
+		}
+	}
 	dlg_close();
 	return r;
 }
@@ -2561,6 +2582,7 @@ static void ask_sign_in(void)
 	static char a[64], b2[40], title[48], line1[64], line2[64];
 	short ask = ask_pending, i = ask_svc, r, field, ok, cancel, back = -1, again = -1;
 	const ECN_NET *n;
+	COUNTRY country;
 	DLGB b;
 	ask_pending = 0;
 	if (i < 0 || !svc[i].acct)
@@ -2573,15 +2595,20 @@ again_phone:
 	if (!db_alloc(&b, 24, 14, 0, 3, 0))
 		return;
 	switch (ask) {
-	case ECN_ASK_PHONE:		/* the phone number (the country's pop-up: later) */
-		db_begin(&b, 52, 10);
+	case ECN_ASK_PHONE:		/* the phone number, its country from a list (country.c) */
+		/* the default: the number's code, else the time zone's country */
+		country.w = 39;
+		country_guess(&country, a, 32, tz_name[0] ? tz_name : zone ? zone->name : pf_getenv("TZ"));
+		db_begin(&b, 52, 12);
 		signin_band(&b, 52, title);
 		db_text(&b, 2, 2, n->about);
 		db_text(&b, 2, 3, "Your phone number, with its country code:");
-		db_text(&b, 2, 5, "Number");
-		field = db_framed(&b, db_long(&b, 11, 5, a, 24, 31, 0));
-		cancel = db_button(&b, 52 - 24, 8, 10, "Cancel", EXIT);
-		ok = db_button(&b, 52 - 12, 8, 10, "Next", EXIT | DEFAULT);
+		db_text(&b, 2, 5, "Country");
+		country_button(&b, 11, 5, 39, &country);
+		db_text(&b, 2, 7, "Number");
+		field = db_framed(&b, db_long(&b, 11, 7, a, 24, 31, 0));
+		cancel = db_button(&b, 52 - 24, 10, 10, "Cancel", EXIT);
+		ok = db_button(&b, 52 - 12, 10, 10, "Next", EXIT | DEFAULT);
 		break;
 	case ECN_ASK_CODE: {		/* the code, and where it went */
 		static char where[48], len[32];
@@ -2633,7 +2660,7 @@ again_phone:
 		set_status("Can't sign in here yet");
 		return;
 	}
-	r = signin_run(&b, title, field, cancel);
+	r = signin_run(&b, title, field, cancel, ask == ECN_ASK_PHONE ? &country : 0, a, 32);
 	if (ask == ECN_ASK_PASSWORD)
 		for (field = 0; field < b.nlf; field++)
 			memset(b.lf[field].view, 0, sizeof(b.lf[field].view));

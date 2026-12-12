@@ -4,7 +4,9 @@
 """The window against tests/standin's stand-in DC: ECHATT.PRG (the rigs' build,
 which knows the stand-in's key) in Hatari through FAKESTNG, driven from the
 keyboard as a user would:
-  - signing in: a phone number, a wrong code (refused, asked again), the right
+  - signing in: the phone dialog's country (the time zone's, the list opened,
+    "uni" typed, picked; then France picked, its code in the number's place),
+    a phone number, a wrong code (refused, asked again), the right
     one (22222), a new account's name;
   - the chat list's rows (Atari Club pinned with one unread; the broadcast
     channel left out);
@@ -20,6 +22,7 @@ Make first: make -C atari (build/atari/ECHATT.PRG).
 """
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -41,7 +44,7 @@ RETURN, TAB, DOWN, UP, ESC = 0x1c, 0x0f, 0x50, 0x48, 0x01
 
 INF = """[OPTIONS]\r
 NATFEATS=1\r
-TZ=UTC\r
+TZ=Europe/London\r
 [SERVICES]\r
 TELEGRAM=1\r
 [TELEGRAM]\r
@@ -85,6 +88,7 @@ class Rig:
         disp = ":%d" % (70 + os.getpid() % 20)
         self.x = machines.xvfb(disp)
         env = self.m.env(dict(os.environ, DISPLAY=disp, SDL_VIDEODRIVER="x11"))
+        self.env = env
         args = ["hatari"] + self.m.args() + net + [
             "--natfeats", "yes", "--cmd-fifo", self.fifo, "--screenshot-dir", self.shots, "--log-level", "warn",
             "--statusbar", "no", "--borders", "no", "--zoom", "1", "--sound", "off", "--auto", "C:\\ECHAT.PRG"]
@@ -120,6 +124,33 @@ class Rig:
         new = sorted(set(os.listdir(self.shots)) - before)
         if new:
             os.rename(os.path.join(self.shots, new[-1]), os.path.join(self.shots, name + ".png"))
+
+    def xdo(self, *args):
+        return subprocess.run(["xdotool", *args], env=self.env, capture_output=True, text=True).stdout
+
+    def click(self, x, y, png):
+        """a click at the Atari's x, y: Hatari's window found, scaled from the screenshot png's size
+        (common/tests/dialog/run.py's way)"""
+        with open(png, "rb") as f:
+            sw, sh = struct.unpack(">II", f.read(24)[16:24])
+        win = None
+        for _ in range(50):
+            f = self.xdo("search", "--name", "Hatari").split()
+            if f:
+                win = f[-1]
+                break
+            time.sleep(0.2)
+        geo = dict(l.split("=") for l in self.xdo("getwindowgeometry", "--shell", win).split())
+        X = int(int(geo["X"]) + x * int(geo["WIDTH"]) / sw)
+        Y = int(int(geo["Y"]) + y * int(geo["HEIGHT"]) / sh)
+        self.xdo("mousemove", str(X - 3), str(Y))
+        time.sleep(0.2)
+        self.xdo("mousemove", str(X), str(Y))
+        time.sleep(0.4)
+        self.xdo("mousedown", "1")
+        time.sleep(0.15)
+        self.xdo("mouseup", "1")
+        time.sleep(0.5)
 
     def lines(self):
         try:
@@ -158,7 +189,28 @@ def run(work, spec, transport):
     try:
         # 1. signing in
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone")), "asked for the phone number")
+        btn = r.wait(lambda l: l.startswith("ECHAT country button "), 20)
+        r.expect(btn and btn.endswith(" United Kingdom"), "the country from the time zone: United Kingdom")
         r.shot("1-phone")
+        # the country list from its button: "uni" lands on United Kingdom (from the one chosen) or
+        # United States; Return picks it, its code at the number's start
+        bx, by, bw, bh = (int(v) for v in btn.split()[3:7]) if btn else (0, 0, 0, 0)
+        png = os.path.join(r.shots, "1-phone.png")
+        r.click(bx + bw // 2, by + bh // 2, png)
+        r.type("uni")
+        time.sleep(1)
+        r.shot("1b-country-uni")
+        r.key(RETURN)
+        got = r.wait(lambda l: l.startswith("ECHAT country ") and " field " in l and "button" not in l, 30)
+        r.expect(got in ("ECHAT country United Kingdom field +44", "ECHAT country United States field +1"),
+                 "\"uni\" picked United Kingdom or United States, the number starting with its code")
+        # again, France: its code in the place of the one there
+        r.click(bx + bw // 2, by + bh // 2, png)
+        r.type("fra")
+        r.key(RETURN)
+        got = r.wait(lambda l: l.startswith("ECHAT country ") and " field " in l, 30)
+        r.expect(got == "ECHAT country France field +33", "France picked, the number starting +33")
+        r.shot("1c-france")
         r.type("999662" + time.strftime("%M%S"))
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
