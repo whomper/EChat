@@ -71,6 +71,8 @@ static int h_open(const char *host, int port)
 static long h_read(int h, void *b, long max)
 {
 	ssize_t k = recv(h, b, (size_t)max, 0);
+	if (k > 0 && getenv("MTPLIVE_TRACE"))
+		fprintf(stderr, "  trace %lu ms: socket %d read %ld\n", ms_now(), h, (long)k);
 	if (k > 0)
 		return k;
 	if (k == 0)
@@ -81,6 +83,8 @@ static long h_read(int h, void *b, long max)
 static long h_write(int h, const void *b, long n)
 {
 	ssize_t k = send(h, b, (size_t)n, MSG_NOSIGNAL);
+	if (k > 0 && getenv("MTPLIVE_TRACE"))
+		fprintf(stderr, "  trace %lu ms: socket %d wrote %ld\n", ms_now(), h, (long)k);
 	if (k >= 0)
 		return k;
 	return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOTCONN || errno == EINPROGRESS ? 0 : -1;
@@ -250,6 +254,9 @@ static int run(const char *what, unsigned long limit_ms)
 						fclose(f);
 					}
 				}
+			} else if (ev.type == ECN_EV_WAIT) {	/* Telegram's pause: this run ends, nothing sent again */
+				printf("  wait   (%5lu ms): %s\n", ms_now() - t0, ev.text);
+				done = 1;
 			} else if (ev.type == ECN_EV_ERROR) {
 				printf("  error  (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				/* a wrong code is answered by asking again; anything else ends the run */
@@ -271,8 +278,23 @@ static int run(const char *what, unsigned long limit_ms)
 					printf("  a QR code to show (%d s; %s): %.24s...\n", ev.seconds, ev.hint, ev.text);
 					qr_seen += !strncmp(ev.text, "tg://login?token=", 17) && strlen(ev.text) > 40;
 					break;
-				case ECN_ASK_CODE:	/* a wrong code first: refused, asked again */
-					give = wrong_given++ ? "22222" : "11111";
+				case ECN_ASK_CODE: {	/* a wrong code first: refused, asked again (MTPLIVE_RIGHT=1: not) */
+					/* the test DCs' code is the DC's digit five times, or six (it has changed) */
+					static char code[8];
+					char d = phone[5];
+					if (!wrong_given && getenv("MTPLIVE_RIGHT"))
+						wrong_given = 1;
+					if (wrong_given > 2) {
+						printf("  the code refused in both lengths: given up\n");
+						done = 1;
+						break;
+					}
+					memset(code, wrong_given ? d : '1', sizeof code - 1);
+					code[wrong_given == 2 ? 6 : 5] = 0;
+					give = code;
+					wrong_given++;
+					break;
+				}
 					break;
 				case ECN_ASK_PASSWORD:	/* a wrong password first: refused, asked again */
 					give = pw_asked++ ? "hunter2" : "nope";
@@ -290,7 +312,7 @@ static int run(const char *what, unsigned long limit_ms)
 					break;
 				}
 				if (give) {
-					printf("  sign-in asks for step %d (%s): %s\n", ev.ask, ev.hint,
+					printf("  sign-in asks for step %d (%s) at %lu ms: %s\n", ev.ask, ev.hint, ms_now(),
 					       ev.ask == ECN_ASK_PHONE ? "a test number" : give);
 					if (t->sign_in(n, ev.ask, give) != ECN_OK)
 						printf("  sign_in refused\n");

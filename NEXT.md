@@ -1,6 +1,6 @@
-# EChat: where it stands, and what comes next (10 Dec 2026)
+# EChat: where it stands, and what comes next (12 Dec 2026)
 
-Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick it up.
+This page is where to pick the work up.
 
 ## Done: the design and phase 0
 
@@ -24,8 +24,9 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
 
 ## Waiting on others
 
-- **The owner:** the Telegram api_id, as `TG_API_ID` and `TG_API_HASH` in the environment's settings, never
-  in a file. Sign-in waits for it; everything else goes on without it.
+- **The owner:** the Telegram api_id is in the environment's settings (`TG_API_ID`, `TG_API_HASH`, never in
+  a file); a session started since then sees it. Sign-in on the real test DCs waits for such a session;
+  everything else goes on against the stand-in.
 
 ## Saturday: the first steps
 
@@ -57,9 +58,11 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
       decision 10 (services set in Settings).** Two rigs pass on Falcon-4: `tests/hatari/window/run.py` (the
       test DC: Online, then the no-api_id alert) and `standin_rig.py` (ECHATT.PRG against the stand-in,
       driven from the keyboard: sign-in with a wrong code and a new account's name, the chat list, Ann's
-      chat with its replies, a message sent and her answer pushed, a second start signed in). Left: the
-      country picker, QR sign-in, the code's resend countdown and "On the Gateway" for 2FA (common lacks
-      them: to the hub); mono and ST drawing; the speed rig (AESGAP); EChat's own icon; the help file.
+      chat with its replies, a message sent and her answer pushed, a second start signed in). Since then
+      (12 Dec): the country picker, QR sign-in (the drawn code read back by `zbarimg` in the rig) and the
+      code's "Send again in 0:59", all with common's code. Under way: photos in the chat (common's picture
+      decoding). Left: "On the Gateway" for 2FA; mono and ST drawing; the speed rig (AESGAP); EChat's own
+      icon (the owner's decision); the help file.
       The window: the chat list, the chat, the reply line, sign-in's dialogs and Settings (section 5),
       against the stand-in server, with the rigs on TT, Falcon and Falcon-4. Hebrew and the Font dialog are
       the family's (DESIGN 5.8): bidi everywhere, F10 and its badge, `fontsel.c`, `FONT=`.
@@ -68,16 +71,29 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
       photos. **The adapter's side is begun (12 Dec), checked against the stand-in by `make itest` on both
       transports:** sign-in (the code, a wrong one refused, a new account's name), kept across starts; the
       chat list; a chat's history with replies; sending, confirmed; new messages pushed by the server.
-      Left: the test DCs with the real api_id (a session that has `TG_API_ID`); another DC's number
-      (`PHONE_MIGRATE`); two-step verification (SRP and PBKDF2 in slices); `updates.getDifference` after
-      a gap; marking read; photos; on HTTP, a second connection so a call needn't wait behind the long
-      poll (5 s at most today).
+      Since then (12 Dec), all checked by `make itest`: another DC's number (`PHONE_MIGRATE`); QR
+      sign-in; two-step verification (SRP and PBKDF2 in slices); `updates.getDifference` after a gap;
+      marking read; photos, both sizes, in 64 KB parts, and those kept at another DC through a second
+      connection (its key, then the account's authorization exported and imported, once and kept); on
+      HTTP, the long poll on a link of its own, so a call goes at once (a fresh sign-in on HTTP: 3.5 s
+      to 0.45 s against the stand-in).
+      The real test DCs, with the api_id (12 Dec): the key, Online, `auth.sendCode` and `auth.signIn`
+      all answer, in about 250 ms on HTTP (they took 76 s: a POST of acknowledgements alone is held by
+      Telegram as a long poll, so acknowledgements now go in a container with the next message), and
+      FLOOD_WAIT stops sign-in calls for its seconds. But a made-up test number (99966 X yyyy) is no longer
+      given an account: Telegram sends an "SMS" code and refuses X five times and six times
+      (PHONE_CODE_INVALID), as others have reported since 2025. Signing in for real needs an account that
+      exists: one made on the test DCs from a Telegram app in test mode, or a real account on the main
+      DCs (the owner's decision).
+      Left: signing in on Telegram's DCs with a real account (above); `FILE_REFERENCE_EXPIRED`
+      (the message fetched again); the CDN (`upload.fileCdnRedirect`); sending photos.
 
 ## Things to know
 
 - This container's network passes only HTTP on ports 80 and 443. The live tests use MTProto's HTTP
   transport (`host/telegram/mtplive.c`).
-- `common/` is a subtree of AERA-Atari's `common` branch (713dab29 on 12 Dec, TLS.OVL 1.26 with
-  tlscrypto and the DSP's modexp); `tools/sync-common.sh` brings it up to date.
+- `common/` is a subtree of AERA-Atari's `common` branch (ad123726 on 12 Dec, TLS.OVL 1.30: tlscrypto,
+  the DSP's modexp, `tlsc_random`, IGE in 68030 assembly that wipes its blocks); `tools/sync-common.sh`
+  brings it up to date.
 - TDLib must be built in `debian:bullseye` (taken from archive.debian.org): a library built on Ubuntu
   24.04 won't load on Pi OS.

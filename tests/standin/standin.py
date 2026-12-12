@@ -363,7 +363,11 @@ class SRP:
         return m == M1
 
 
-CODE = "22222"          # the code every phone gets, as Telegram's test DC 2 gives its 99966 2 xxxx numbers
+CODE = "22222"          # a DC 2 number's code: as Telegram's test DCs do, 99966 X yyyy's is X five times
+
+
+def code_for(phone):
+    return phone[5] * 5 if phone.startswith("99966") and phone[5:6] in ("1", "2", "3") else CODE
 NAME = {v: k for k, v in C.items()}
 
 LOG = sys.stdout
@@ -535,6 +539,7 @@ class DC:
             s.out.append((True, i32(C["bad_server_salt"]) + i64(mid) + i32(seq) + i32(48) + i64(self.salts[kid])))
             log("bad salt: bad_server_salt")
         else:
+            s.waiting = False           # this packet's: an http_wait in it makes its POST the long poll
             s.handle(R(body), mid)
         return s.flush(), s
 
@@ -579,7 +584,7 @@ class Session:
         elif cid in (C["ping"], C["ping_delay_disconnect"]):
             self.out.append((False, i32(C["pong"]) + i64(mid) + i64(r.long())))
         elif cid in (C["msgs_ack"], C["http_wait"]):
-            self.waiting = cid == C["http_wait"]
+            self.waiting |= cid == C["http_wait"]
         elif cid in (C["invokeWithLayer"],):
             r.int()
             self.handle(r, mid)
@@ -618,7 +623,7 @@ class Session:
                 return
             if cid == C["auth_signIn"]:
                 code = r.bytes().decode() if flags & 1 else ""
-                if code != CODE:
+                if code != code_for(phone):
                     self.error(mid, 400, "PHONE_CODE_INVALID")
                     return
                 if len(phone) > 6 and phone.startswith("99966") and phone[6] == "9":
@@ -932,9 +937,11 @@ class HTTP(BaseHTTPRequestHandler):
         pkt = self.rfile.read(n)
         try:
             out, sess = DCS.packet(pkt)
-            # the long poll: with nothing to say, wait a while for something pushed
+            # the long poll: with nothing to say, wait a while for something pushed (or answered on
+            # another connection's POST)
+            wait = sess and sess.waiting
             end = time.time() + 3
-            while not out and sess and sess.waiting and time.time() < end:
+            while not out and wait and time.time() < end:
                 time.sleep(0.05)
                 out = sess.flush()
         except Exception as e:          # noqa: BLE001

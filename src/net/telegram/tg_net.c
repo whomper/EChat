@@ -86,6 +86,10 @@ typedef struct {
 	TG_LINK l;
 	MTP_KEYJOB job;
 	int state, linked;
+	/* HTTP, at home: the long poll's own link, so that a call goes at once
+	   instead of waiting behind it (one request at a time on each link) */
+	TG_LINK lp;
+	int lp_linked, to_poll;
 	char server[48];
 	unsigned long budget;		/* pq's steps in one slice, fitted to the slice's time */
 	unsigned long t_key;
@@ -135,6 +139,7 @@ struct ECN {
 	PHOTO dl;
 	int dl_on, dl_big, dl_conn;
 	int exporting;			/* auth.exportAuthorization asked for, for the file connection */
+	unsigned long wait_until;	/* FLOOD_WAIT: no sign-in call before this (ms; 0 none) */
 	unsigned char *dl_buf;
 	long dl_len, dl_max;
 };
@@ -177,6 +182,8 @@ static void failed(ECN *n, const char *why)
 	n->home.state = S_FAILED;
 	if (n->home.linked)
 		tg_link_close(&n->home.l);
+	if (n->home.lp_linked)
+		tg_link_close(&n->home.lp);
 	event_text(n, ECN_EV_ERROR, t);
 	status(n, "Offline");
 }
@@ -272,15 +279,58 @@ static void key_load(ECN *n, CONN *c)
 
 /* ---------------- sending ---------------- */
 
-static int t_send(void *c, const void *d, size_t len)
+static int t_send(void *ctx, const void *d, size_t len)
 {
-	return tg_link_send(&((CONN *)c)->l, d, len);
+	CONN *c = ctx;
+	return tg_link_send(c->to_poll ? &c->lp : &c->l, d, len);
 }
 
 static const ECN_HOST *now_host;
 static int64_t t_now(void)
 {
 	return now_host->now();
+}
+
+/* one message sent. On HTTP the acknowledgements waiting go with it, in
+   a container: a POST of acknowledgements alone is held by Telegram as a
+   long poll (25 s), and what follows on that link would wait behind it */
+static int send_msg(CONN *c, const unsigned char *b, size_t len, int content, uint64_t *id)
+{
+	unsigned char *buf;
+	uint64_t ida, idm;
+	size_t an = 12 + (size_t)c->nack * 8;	/* msgs_ack's body */
+	TLW w;
+	int i, r;
+	if (c->l.kind != LINK_HTTP || !c->nack || len > MTP_MAXPACKET - 4096 - an)
+		return mtp_send(&c->m, b, len, content, id);
+	buf = malloc(len + an + 40);
+	if (!buf)
+		return mtp_send(&c->m, b, len, content, id);
+	tlw_init(&w, buf, len + an + 40);
+	tlw_int(&w, (uint32_t)TL_MSG_CONTAINER);
+	tlw_int(&w, 2);
+	ida = mtp_msg_id(&c->m);
+	tlw_long(&w, ida);
+	tlw_int(&w, c->m.content_sent * 2);
+	tlw_int(&w, (uint32_t)an);
+	tlw_int(&w, (uint32_t)TL_msgs_ack);
+	tlw_int(&w, 0x1cb5c415UL);
+	tlw_int(&w, (uint32_t)c->nack);
+	for (i = 0; i < c->nack; i++)
+		tlw_long(&w, c->ack[i]);
+	idm = mtp_msg_id(&c->m);
+	tlw_long(&w, idm);
+	tlw_int(&w, content ? c->m.content_sent++ * 2 + 1 : c->m.content_sent * 2);
+	tlw_int(&w, (uint32_t)len);
+	tlw_raw(&w, b, len);
+	r = w.err ? -1 : mtp_send(&c->m, buf, tlw_len(&w), 0, 0);
+	free(buf);
+	if (r)
+		return r;
+	c->nack = 0;
+	if (id)
+		*id = idm;
+	return 0;
 }
 
 static REQ *last_req;			/* the request send_req last used */
@@ -300,7 +350,7 @@ static int send_req(CONN *c, int kind, const unsigned char *b, size_t len)
 	r->n = len <= sizeof r->body ? len : 0;	/* too big to keep: not sent again */
 	memcpy(r->body, b, r->n);
 	last_req = r;
-	return mtp_send(&c->m, b, len, 1, &r->id);
+	return send_msg(c, b, len, 1, &r->id);
 }
 
 static void send_again(CONN *c, uint64_t bad)
@@ -308,7 +358,7 @@ static void send_again(CONN *c, uint64_t bad)
 	int i;
 	for (i = 0; i < REQS; i++)
 		if (c->req[i].kind != R_NONE && c->req[i].id == bad && c->req[i].n)
-			mtp_send(&c->m, c->req[i].body, c->req[i].n, 1, &c->req[i].id);
+			send_msg(c, c->req[i].body, c->req[i].n, 1, &c->req[i].id);
 }
 
 static REQ *answered(CONN *c, uint64_t id)
@@ -342,6 +392,8 @@ static void send_acks(CONN *c)
 	int i;
 	if (!c->nack)
 		return;
+	if (c->l.kind == LINK_HTTP && c->nack < ACKS - 8)
+		return;		/* on HTTP they go with the next message (send_msg) */
 	tlw_init(&w, b, sizeof b);
 	tlw_int(&w, (uint32_t)TL_msgs_ack);
 	tlw_int(&w, 0x1cb5c415UL);
@@ -361,9 +413,13 @@ static void http_wait(CONN *c)
 	tlw_int(&w, (uint32_t)TL_http_wait);
 	tlw_int(&w, 0);
 	tlw_int(&w, 0);
-	tlw_int(&w, 5000);		/* max_wait: a call queued behind it waits at most this long
-					   (one request at a time on this transport; the TCP one has no such wait) */
-	mtp_send(&c->m, b, tlw_len(&w), 0, 0);
+	/* max_wait: on its own link (home) the poll may wait long, as nothing
+	   queues behind it; on a connection with one link a call queued behind it
+	   waits at most this long */
+	tlw_int(&w, c->lp_linked ? 25000 : 5000);
+	c->to_poll = c->lp_linked;
+	send_msg(c, b, tlw_len(&w), 0, 0);
+	c->to_poll = 0;
 }
 
 /* ---------------- signing in ---------------- */
@@ -726,6 +782,10 @@ static void migrate(ECN *n, int dc)
 		tg_link_free(&n->home.l);
 		n->home.linked = 0;
 	}
+	if (n->home.lp_linked) {
+		tg_link_free(&n->home.lp);
+		n->home.lp_linked = 0;
+	}
 	memset(n->home.m.auth_key, 0, sizeof n->home.m.auth_key);
 	n->home.m.have_key = 0;
 	n->home.m.dc = dc;
@@ -753,6 +813,9 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 		ev.seconds = atoi(msg + 11);
 		snprintf(ev.text, sizeof ev.text, "Telegram asks EChat to wait %d seconds.", ev.seconds);
 		push(n, &ev);
+		n->wait_until = n->h->ms() + (unsigned long)(ev.seconds > 0 ? ev.seconds : 1) * 1000UL;
+		if (!n->wait_until)
+			n->wait_until = 1;
 		ask(n, kind == R_SENDCODE ? ECN_ASK_PHONE : ECN_ASK_CODE, "");
 		return;
 	}
@@ -1673,6 +1736,8 @@ static void tg_destroy(ECN *n)
 	state_save(n, 1);
 	if (n->home.linked)
 		tg_link_free(&n->home.l);
+	if (n->home.lp_linked)
+		tg_link_free(&n->home.lp);
 	file_close(n);
 	memset(&n->file.m, 0, sizeof n->file.m);
 	tg_peers_free(&n->peers);
@@ -1797,14 +1862,24 @@ static int conn_read(ECN *n, CONN *c)
 {
 	unsigned char *p, *body;
 	size_t len, blen;
-	while (c->state == S_ONLINE && tg_link_packet(&c->l, &p, &len)) {
+	TG_LINK *l = &c->l;
+	for (;;) {
+		if (c->state != S_ONLINE)
+			break;
+		if (!tg_link_packet(&c->l, &p, &len)) {	/* the call link's, then the poll's */
+			if (!c->lp_linked || !tg_link_packet(&c->lp, &p, &len))
+				break;
+			l = &c->lp;
+		} else {
+			l = &c->l;
+		}
 		if (mtp_open(&c->m, p, len, &body, &blen)) {
-			tg_link_drop(&c->l);
+			tg_link_drop(l);
 			conn_failed(n, c, c->m.err);
 			return -1;
 		}
 		handle_body(n, c, body, blen, c->m.in_msg_id, c->m.in_seq, 0);
-		tg_link_drop(&c->l);
+		tg_link_drop(l);
 	}
 	send_acks(c);
 	return 0;
@@ -1836,8 +1911,21 @@ static void session_slices(ECN *n)
 		srp_slices(n, 20);
 	if (n->qr_on && !n->signed_in && (long)(n->h->ms() - n->qr_next) >= 0)
 		qr_export(n);		/* the token's end: a new one, a new code on the screen */
-	if (n->kind == LINK_HTTP && tg_link_idle(&n->home.l))
+	if (n->kind == LINK_HTTP && n->home.lp_linked && tg_link_idle(&n->home.lp))
 		http_wait(&n->home);
+}
+
+/* a kept key Telegram no longer knows (-404): a new one */
+static void key_refused(ECN *n, CONN *c)
+{
+	say(n, "the kept key was refused: a new one");
+	c->m.have_key = 0;
+	c->authed = 0;
+	c->l.err = c->lp.err = 0;
+	tg_link_close(&c->l);
+	if (c->lp_linked)
+		tg_link_close(&c->lp);
+	c->state = S_CONNECT;
 }
 
 /* a connection's turn: connected, its key made or taken, its packets
@@ -1872,15 +1960,26 @@ static int conn_step(ECN *n, CONN *c, unsigned ms)
 	}
 	if (c->state != S_KEY && c->state != S_ONLINE)
 		return -1;
+	if (home && n->kind == LINK_HTTP && c->state == S_ONLINE) {
+		if (!c->lp_linked) {
+			if (tg_link_init(&c->lp, n->h, n->kind, c->server)) {
+				conn_failed(n, c, "there isn't the memory for the connection");
+				return -1;
+			}
+			c->lp_linked = 1;
+		}
+		if (tg_link_step(&c->lp)) {
+			if (c->lp.err == -404) {
+				key_refused(n, c);
+				return -1;
+			}
+			conn_failed(n, c, c->lp.why);
+			return -1;
+		}
+	}
 	if (tg_link_step(&c->l)) {
-		/* a kept key Telegram no longer knows (-404): a new one */
 		if (c->l.err == -404 && c->state == S_ONLINE) {
-			say(n, "the kept key was refused: a new one");
-			c->m.have_key = 0;
-			c->authed = 0;
-			c->l.err = 0;
-			tg_link_close(&c->l);
-			c->state = S_CONNECT;
+			key_refused(n, c);
 			return -1;
 		}
 		conn_failed(n, c, c->l.why);
@@ -1965,6 +2064,19 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 	TLW w;
 	if (n->home.state != S_ONLINE || !n->said_online)
 		return ECN_E_STATE;
+	if (n->wait_until) {			/* nothing sent again before the pause is over (DESIGN 3.6) */
+		long left = (long)(n->wait_until - n->h->ms());
+		if (left > 0) {
+			ECN_EVENT ev;
+			memset(&ev, 0, sizeof ev);
+			ev.type = ECN_EV_WAIT;
+			ev.seconds = (int)((left + 999) / 1000);
+			snprintf(ev.text, sizeof ev.text, "Telegram asks EChat to wait %d seconds.", ev.seconds);
+			push(n, &ev);
+			return ECN_E_NOTYET;
+		}
+		n->wait_until = 0;
+	}
 	tlw_init(&w, b, sizeof b);
 	switch (what) {
 	case ECN_ASK_PASSWORD:			/* two-step verification's password */
