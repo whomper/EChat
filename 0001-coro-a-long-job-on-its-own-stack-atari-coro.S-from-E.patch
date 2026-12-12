@@ -1,0 +1,912 @@
+From b49786c25d3fa2cad47286b7f9148bc9f9121c82 Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Sat, 12 Dec 2026 15:19:34 +0000
+Subject: [PATCH 1/2] coro: a long job on its own stack (atari/coro.S, from
+ EPDF)
+
+For EChat's photos, and any program whose long job calls pic_poll: the
+job runs on a stack of its own and its pic_poll calls coro_yield(),
+which goes back to the main stack, so the GEM event loop takes its turns
+as it always does and resumes the job from its idle turn. No event turn
+is nested inside the job.
+
+coro_start(fn, arg, stack, size): 1, or 0 while a job is under way or
+under CORO_MIN (512 bytes); the stack filled with 0xA5 a long at a time
+(EPDF's coro_start_long) for coro_used. coro_resume(): 1 the job
+yielded, 0 it has ended or there was none (its stack may then be freed;
+from inside the job: 0, nothing done). coro_yield(): from the job,
+nothing outside one. One job at a time. A job is ended early by a flag
+its pic_poll answers 0 to and resumed until coro_resume says 0, so it
+gives back what it holds. Beneath them EPDF's coro_switch unchanged
+(d2-d7/a2-a6; fp2-fp7 on the FireBee's edition), and its CORO and
+CORO_WORDS, for a program with several jobs as EPDF has. Written in
+instructions the 68000, 68030 and ColdFire all have.
+
+tests/coro: make test on the build machine with coro_host.c (the same
+three calls on ucontext, UBSan): 27 checks, all passed. make test68k:
+the real coro.S under qemu-m68k as a 68000, a 68030 and a ColdFire V4e
+(built without a C library), with regs.S checking that each switch keeps
+d2-d7 and a2-a6 (and fp2-fp7 on the ColdFire): 31 checks each, all
+passed. A register clobbered in coro_switch, planted, was caught on the
+68000 and the ColdFire.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/README.md              |  17 ++
+ common/atari/coro.S           | 151 +++++++++++++++
+ common/atari/coro.h           |  92 ++++++++++
+ common/tests/coro/Makefile    |  35 ++++
+ common/tests/coro/coro_host.c |  58 ++++++
+ common/tests/coro/regs.S      | 124 +++++++++++++
+ common/tests/coro/test_coro.c | 335 ++++++++++++++++++++++++++++++++++
+ 7 files changed, 812 insertions(+)
+ create mode 100644 common/atari/coro.S
+ create mode 100644 common/atari/coro.h
+ create mode 100644 common/tests/coro/Makefile
+ create mode 100644 common/tests/coro/coro_host.c
+ create mode 100644 common/tests/coro/regs.S
+ create mode 100644 common/tests/coro/test_coro.c
+
+diff --git a/common/README.md b/common/README.md
+index 1957546..19c17ca 100644
+--- a/common/README.md
++++ b/common/README.md
+@@ -688,6 +688,23 @@ those there are; lengths past 213 refused. `qr_draw`'s fills against a stand-in
+ compiler and `qemu-m68k` are: `qr.o` and `qrdraw.o` built for the 68000 (sizes, no multiply or divide routine,
+ `oddaccess.py`), and the same codes made by the 68000 build under `qemu-m68k -cpu m68000`, byte for byte.
+ 
++## A long job on its own stack (12 Dec 2026, from EPDF, for EChat)
++
++A job too long for one turn (a photo's decode through `pic_decode`, whose `pic_poll` is called every
++block of a JPEG and every row of its scaler) runs on a stack of its own: its `pic_poll` calls
++`coro_yield()`, which goes back to the main stack, and the event loop resumes it from its idle turn. The
++loop's turns are its own, never nested inside the job's (keys, clicks and redraws found half way).
++
++| Files | From | What they are |
++|---|---|---|
++| `atari/coro.S`, `atari/coro.h` | EPDF (`src/gem/coro.S`, `coro.h`) | `coro_start(fn, arg, stack, size)` (1, or 0 while a job is under way or under `CORO_MIN`, 512 bytes; the stack filled with 0xA5 a long at a time), `coro_resume()` (1 the job yielded, 0 it has ended or there was none: its stack may then be freed), `coro_yield()` (from the job; nothing outside one), `coro_used(stack, size)`. One job at a time; it makes no event call. A job is ended early by a flag its `pic_poll` answers 0 to, then resumed until `coro_resume()` says 0, so it gives back what it holds. Beneath them EPDF's `coro_switch` unchanged (d2-d7 and a2-a6; fp2-fp7 too on the FireBee's edition), for a program with several jobs |
++
++`tests/coro`: `make test` on the build machine with `coro_host.c`, the same calls on ucontext (a program's
++host tests may link it too): turns between the job and the main stack, a yield 31 calls down, refusals, a
++job ended early and drained, a stack reused, `coro_used`. `make test68k`: the same with the real `coro.S`
++under `qemu-m68k` as a 68000, a 68030 and a ColdFire V4e (built without a C library), with `regs.S`
++checking that each switch keeps d2-d7, a2-a6 (and fp2-fp7 on the ColdFire).
++
+ ## Coming next
+ 
+ | Area | Files | Plan |
+diff --git a/common/atari/coro.S b/common/atari/coro.S
+new file mode 100644
+index 0000000..672852a
+--- /dev/null
++++ b/common/atari/coro.S
+@@ -0,0 +1,151 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++| coro.S - a long job on a stack of its own (coro.h), for the 68000 and
++| up and the ColdFire. coro_switch is EPDF's (its src/gem/coro.S): d2-d7
++| and a2-a6 are the registers a C function keeps for its caller: they go
++| on the stack being left, its stack pointer into *from, and the other
++| stack's come back from *to. coro_start, coro_resume and coro_yield are
++| one job's on top of it: EPDF's coro_start with the stack filled a long
++| at a time (coro_start_long), its job's "done" flag, and its two
++| switches, to the job and back.
++|
++| Written in instructions a 68000, a 68030 and a ColdFire all have, but
++| for coro_switch's movem (its ColdFire edition as EPDF's): no dbra, no
++| memory-to-memory move, no cmp.w.
++
++#if defined(__mcoldfire__) && defined(__mcffpu__)
++#define CORO_WORDS (11 + 12)
++#else
++#define CORO_WORDS 11
++#endif
++#define CORO_MIN 512
++
++	.text
++	.globl	coro_switch
++coro_switch:
++	move.l	4(%sp),%a0		| from
++	move.l	8(%sp),%a1		| to
++#ifdef __mcoldfire__
++| the FireBee's edition: a ColdFire's movem has no -(sp) or (sp)+, and
++| with its FPU fp2-fp7 are kept for the caller too (coro.h's CORO_WORDS)
++	lea	-44(%sp),%sp
++	movem.l	%d2-%d7/%a2-%a6,(%sp)
++#ifdef __mcffpu__
++	lea	-48(%sp),%sp
++	fmovem.d %fp2-%fp7,(%sp)
++#endif
++	move.l	%sp,(%a0)
++	move.l	(%a1),%sp
++#ifdef __mcffpu__
++	fmovem.d (%sp),%fp2-%fp7
++	lea	48(%sp),%sp
++#endif
++	movem.l	(%sp),%d2-%d7/%a2-%a6
++	lea	44(%sp),%sp
++	rts
++#else
++	movem.l	%d2-%d7/%a2-%a6,-(%sp)	| 11 registers, 44 bytes
++	move.l	%sp,(%a0)
++	move.l	(%a1),%sp
++	movem.l	(%sp)+,%d2-%d7/%a2-%a6
++	rts
++#endif
++
++| int coro_start(void (*fn)(void *), void *arg, void *stack, long size):
++| the stack filled with 0xA5 (for coro_used), then made so that the first
++| switch to it goes to coro_entry, which calls fn(arg). 1 done; 0 a job
++| under way, or too small a stack
++	.globl	coro_start
++coro_start:
++	tst.l	job_on
++	bne	.Lrefuse
++	move.l	16(%sp),%d0		| size
++	cmp.l	#CORO_MIN,%d0
++	blt	.Lrefuse
++	move.l	12(%sp),%d1		| stack
++	add.l	%d1,%d0
++	and.l	#-4,%d0
++	move.l	%d0,%a0			| its top, long-aligned
++	addq.l	#3,%d1
++	and.l	#-4,%d1
++	move.l	%d1,%a1			| its bottom, long-aligned
++	move.l	#0xA5A5A5A5,%d1
++.Lfill:
++	cmpa.l	%a0,%a1
++	bcc	.Lfilled
++	move.l	%d1,(%a1)+
++	bra	.Lfill
++.Lfilled:
++	clr.l	-(%a0)			| fn's return address: never used
++	move.l	#coro_entry,-(%a0)	| where coro_switch's rts goes
++	moveq	#CORO_WORDS-1,%d1
++.Lclear:
++	clr.l	-(%a0)			| d2-d7, a2-a6 (and fp2-fp7)
++	subq.l	#1,%d1
++	bpl	.Lclear
++	move.l	%a0,job_co
++	move.l	4(%sp),%d0
++	move.l	%d0,job_fn
++	move.l	8(%sp),%d0
++	move.l	%d0,job_arg
++	moveq	#1,%d0
++	move.l	%d0,job_on		| waiting for its first coro_resume
++	rts
++.Lrefuse:
++	moveq	#0,%d0
++	rts
++
++| the job's first instructions, on its own stack: fn(arg), then the job
++| has ended and goes back to the main stack for good
++coro_entry:
++	move.l	job_arg,-(%sp)
++	move.l	job_fn,%a0
++	jsr	(%a0)
++	addq.l	#4,%sp
++	clr.l	job_on			| ended: coro_resume never comes back here
++	pea	main_co
++	pea	job_co
++	bsr	coro_switch
++	bra	coro_entry		| (never reached)
++
++| int coro_resume(void): to the job's stack, until it yields (1) or ends (0)
++	.globl	coro_resume
++coro_resume:
++	move.l	job_on,%d0
++	subq.l	#1,%d0
++	bne	.Lnone			| none (0), or called from the job (2)
++	moveq	#2,%d0
++	move.l	%d0,job_on		| running
++	pea	job_co
++	pea	main_co
++	bsr	coro_switch
++	addq.l	#8,%sp
++	move.l	job_on,%d0		| 1 it yielded, 0 it ended
++	rts
++.Lnone:
++	moveq	#0,%d0
++	rts
++
++| void coro_yield(void): from the job, back to the main stack (its
++| coro_resume says 1); nothing when no job is running
++	.globl	coro_yield
++coro_yield:
++	moveq	#2,%d0
++	cmp.l	job_on,%d0
++	bne	.Lout
++	moveq	#1,%d0
++	move.l	%d0,job_on		| waiting again
++	pea	main_co
++	pea	job_co
++	bsr	coro_switch
++	addq.l	#8,%sp
++.Lout:
++	rts
++
++	.bss
++	.balign	4
++main_co:	.space	4		| the main stack's CORO, while the job runs
++job_co:		.space	4		| the job's, while the main stack runs
++job_fn:		.space	4
++job_arg:	.space	4
++job_on:		.space	4		| 0 none, 1 waiting, 2 running
+diff --git a/common/atari/coro.h b/common/atari/coro.h
+new file mode 100644
+index 0000000..daaccce
+--- /dev/null
++++ b/common/atari/coro.h
+@@ -0,0 +1,92 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * coro.h - a second stack for a long job that gives the machine back in
++ * the middle (atari/coro.S, from EPDF's src/gem/coro.S and coro.h, where
++ * doc.c reads a page and decodes its pictures this way). The job runs on
++ * a stack of its own; where it would hold the machine too long (pic.c's
++ * pic_poll, called every block of a JPEG and every row of its scaler and
++ * dither) it calls coro_yield(), which goes back to the main stack: the
++ * GEM event loop then takes its turn as it always does, and resumes the
++ * job from its idle turn with coro_resume(). No event turn is nested in
++ * the job, so the job never sees a key, a click or a redraw half way.
++ *
++ * Nothing in the job may make an event call (evnt_multi and the like) or
++ * start another job: it runs between the event loop's turns. One job at
++ * a time.
++ *
++ *	static char *stack;
++ *	if ((stack = malloc(16384)) && coro_start(job, &work, stack, 16384))
++ *		busy = 1;
++ *	...
++ *	(the event loop's idle turn)
++ *	if (busy && !coro_resume()) {
++ *		free(stack);		(the job has returned: its stack is free)
++ *		busy = 0;
++ *	}
++ *
++ * To end a job early, tell it to (a flag its pic_poll answers 0 to) and
++ * resume it until coro_resume() says 0: it gives back what it holds on
++ * its way out, as a C function does. A job's stack is never freed while
++ * the job is under way.
++ *
++ * The host's tests (tests/coro) build the same three calls on ucontext
++ * (coro_host.c), and the real coro.S under qemu-m68k as a 68000, a 68030
++ * and a ColdFire.
++ */
++#ifndef CORO_H
++#define CORO_H
++
++/* ---- the job: one at a time ---- */
++
++/* the job set up to run fn(arg) on the size bytes at stack (filled with
++   0xA5 a long at a time, for coro_used); it starts at the first
++   coro_resume. 1 done; 0 not: a job is under way already, or size is under
++   CORO_MIN. fn may return: the job has then ended */
++int coro_start(void (*fn)(void *), void *arg, void *stack, long size);
++
++/* the job run until it calls coro_yield or returns: 1 it yielded (resume it
++   again at a later turn), 0 it has ended, or there was none (called from
++   the job itself: 0, nothing done). Its stack may be freed once this says
++   0 */
++int coro_resume(void);
++
++/* from the job: back to the main stack, where coro_resume returns 1; the
++   job goes on from here at the next coro_resume. Called from the main
++   stack (no job under way, as a pic_poll used outside one is): nothing */
++void coro_yield(void);
++
++#define CORO_MIN 512		/* the least stack coro_start takes, in bytes */
++
++/* the bytes of a stack that were used: those past the 0xA5 still left at
++   its bottom (a job's stack sized from its worst case, as EPDF does) */
++static inline long coro_used(const void *mem, long size)
++{
++	const unsigned char *m = (const unsigned char *)mem;
++	long k = 0;
++
++	while (k < size && m[k] == 0xA5)
++		k++;
++	return size - k;
++}
++
++/* ---- the switch beneath it (EPDF's coro_switch, unchanged), for a
++   program with several jobs of its own: not on the host's stand-in ---- */
++
++typedef struct {
++	void *sp;			/* the stack pointer, saved */
++} CORO;
++
++/* the registers a C function keeps for its caller saved on the stack it
++   leaves, its stack pointer into *from; to's taken up where it was left */
++void coro_switch(CORO *from, CORO *to);
++
++/* the longs coro_switch keeps on a stack: d2-d7 and a2-a6, and on the
++   FireBee's edition fp2-fp7 too (six doubles) */
++#if defined(__mcoldfire__) && defined(__mcffpu__)
++#define CORO_WORDS (11 + 12)
++#else
++#define CORO_WORDS 11
++#endif
++
++#endif
+diff --git a/common/tests/coro/Makefile b/common/tests/coro/Makefile
+new file mode 100644
+index 0000000..3c2ac1b
+--- /dev/null
++++ b/common/tests/coro/Makefile
+@@ -0,0 +1,35 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Copyright (C) 2026 AERA | Erez Yaary
++# atari/coro.h's job (atari/coro.S): make test on the build machine, with
++# coro_host.c's stand-in on ucontext (UBSan; ASan doesn't follow a
++# switched stack); make test68k the real coro.S, with test_coro.c built
++# without a C library (-DCORO_BARE) and regs.S's check of the registers,
++# under qemu-m68k as a 68000, a 68030 and a ColdFire V4e (the FireBee's,
++# with its FPU: coro_switch's fp2-fp7 edition)
++A      := ../../atari
++CFLAGS := -O2 -g -Wall -Wextra -I$(A)
++B      := build
++X      := m68k-linux-gnu-gcc
++BARE   := -Os -Wall -Wextra -ffreestanding -fno-builtin -nostdlib -static -fno-pic -fno-pie -no-pie \
++          -Wl,--build-id=none -Wl,-z,noexecstack -DCORO_BARE -I$(A)
++SRC68  := test_coro.c $(A)/coro.S regs.S
++
++$(B)/test_coro: test_coro.c coro_host.c $(A)/coro.h | $(B)
++	cc $(CFLAGS) -fsanitize=undefined -fno-sanitize-recover=undefined -o $@ test_coro.c coro_host.c
++$(B)/coro_000: $(SRC68) $(A)/coro.h | $(B)
++	$(X) -m68000 $(BARE) -o $@ $(SRC68)
++$(B)/coro_030: $(SRC68) $(A)/coro.h | $(B)
++	$(X) -m68030 $(BARE) -o $@ $(SRC68)
++$(B)/coro_cf: $(SRC68) $(A)/coro.h | $(B)
++	$(X) -mcpu=5475 $(BARE) -o $@ $(SRC68)
++$(B):
++	mkdir -p $@
++test: $(B)/test_coro
++	./$(B)/test_coro
++test68k: $(B)/coro_000 $(B)/coro_030 $(B)/coro_cf
++	qemu-m68k -cpu m68000 $(B)/coro_000
++	qemu-m68k -cpu m68030 $(B)/coro_030
++	qemu-m68k -cpu cfv4e $(B)/coro_cf
++clean:
++	rm -rf $(B)
++.PHONY: test test68k clean
+diff --git a/common/tests/coro/coro_host.c b/common/tests/coro/coro_host.c
+new file mode 100644
+index 0000000..98348d0
+--- /dev/null
++++ b/common/tests/coro/coro_host.c
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * coro_host.c - atari/coro.h's job on the build machine: coro_start,
++ * coro_resume and coro_yield on ucontext, with atari/coro.S's rules (one
++ * job at a time, the stack filled with 0xA5, 0 from a resume made inside
++ * the job, a yield outside one does nothing), for a program's own host
++ * tests and tests/coro. coro_switch isn't here.
++ */
++#include <ucontext.h>
++#include <string.h>
++#include "coro.h"
++
++static ucontext_t main_uc, job_uc;
++static void (*job_fn)(void *);
++static void *job_arg;
++static int job_on;		/* 0 none, 1 waiting, 2 running */
++
++static void entry(void)
++{
++	job_fn(job_arg);
++	job_on = 0;		/* ended: back to coro_resume, which says 0 */
++	swapcontext(&job_uc, &main_uc);
++}
++
++int coro_start(void (*fn)(void *), void *arg, void *stack, long size)
++{
++	if (job_on || size < CORO_MIN)
++		return 0;
++	memset(stack, 0xA5, (size_t)size);
++	if (getcontext(&job_uc) != 0)
++		return 0;
++	job_uc.uc_stack.ss_sp = stack;
++	job_uc.uc_stack.ss_size = (size_t)size;
++	job_uc.uc_link = NULL;
++	makecontext(&job_uc, entry, 0);
++	job_fn = fn;
++	job_arg = arg;
++	job_on = 1;
++	return 1;
++}
++
++int coro_resume(void)
++{
++	if (job_on != 1)
++		return 0;
++	job_on = 2;
++	swapcontext(&main_uc, &job_uc);
++	return job_on;
++}
++
++void coro_yield(void)
++{
++	if (job_on != 2)
++		return;
++	job_on = 1;
++	swapcontext(&job_uc, &main_uc);
++}
+diff --git a/common/tests/coro/regs.S b/common/tests/coro/regs.S
+new file mode 100644
+index 0000000..96170df
+--- /dev/null
++++ b/common/tests/coro/regs.S
+@@ -0,0 +1,124 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++| regs.S - tests/coro's check that a switch keeps a C caller's registers:
++| long regs_call(int (*f)(void), long seed) sets d2-d7 and a2-a6 to seed,
++| seed + 1, ... seed + 10, calls f (coro_resume from the main stack,
++| coro_yield from the job) and looks at them after: 0 all kept, else the
++| number (1 to 11) of the first that wasn't. With a ColdFire's FPU (the
++| FireBee's edition) fp2-fp7 too, as seed + 11 ... seed + 16 (12 to 17).
++| In instructions a 68000 and a ColdFire both have.
++
++#if defined(__mcoldfire__) && defined(__mcffpu__)
++#define FPB 48			/* the caller's fp2-fp7 saved too */
++#else
++#define FPB 0
++#endif
++	.text
++	.globl	regs_call
++regs_call:
++	lea	-44(%sp),%sp
++	movem.l	%d2-%d7/%a2-%a6,(%sp)
++#if FPB
++	lea	-48(%sp),%sp
++	fmovem.d %fp2-%fp7,(%sp)
++	move.l	52+FPB(%sp),%d0
++	add.l	#11,%d0
++	fmove.l	%d0,%fp2
++	addq.l	#1,%d0
++	fmove.l	%d0,%fp3
++	addq.l	#1,%d0
++	fmove.l	%d0,%fp4
++	addq.l	#1,%d0
++	fmove.l	%d0,%fp5
++	addq.l	#1,%d0
++	fmove.l	%d0,%fp6
++	addq.l	#1,%d0
++	fmove.l	%d0,%fp7
++#endif
++	move.l	48+FPB(%sp),%a0		| f
++	move.l	52+FPB(%sp),%d0		| seed
++	move.l	%d0,%d2
++	addq.l	#1,%d0
++	move.l	%d0,%d3
++	addq.l	#1,%d0
++	move.l	%d0,%d4
++	addq.l	#1,%d0
++	move.l	%d0,%d5
++	addq.l	#1,%d0
++	move.l	%d0,%d6
++	addq.l	#1,%d0
++	move.l	%d0,%d7
++	addq.l	#1,%d0
++	move.l	%d0,%a2
++	addq.l	#1,%d0
++	move.l	%d0,%a3
++	addq.l	#1,%d0
++	move.l	%d0,%a4
++	addq.l	#1,%d0
++	move.l	%d0,%a5
++	addq.l	#1,%d0
++	move.l	%d0,%a6
++	jsr	(%a0)
++	move.l	52+FPB(%sp),%d0
++	moveq	#1,%d1
++	cmp.l	%d2,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%d3,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%d4,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%d5,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%d6,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%d7,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%a2,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%a3,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%a4,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%a5,%d0
++	bne	.Lbad
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	cmp.l	%a6,%d0
++	bne	.Lbad
++#if FPB
++	.irp	r,2,3,4,5,6,7
++	addq.l	#1,%d0
++	addq.l	#1,%d1
++	fmove.l	%fp\r,%d2
++	cmp.l	%d2,%d0
++	bne	.Lbad
++	.endr
++#endif
++	moveq	#0,%d1
++.Lbad:
++	move.l	%d1,%d0
++#if FPB
++	fmovem.d (%sp),%fp2-%fp7
++	lea	48(%sp),%sp
++#endif
++	movem.l	(%sp),%d2-%d7/%a2-%a6
++	lea	44(%sp),%sp
++	rts
+diff --git a/common/tests/coro/test_coro.c b/common/tests/coro/test_coro.c
+new file mode 100644
+index 0000000..7c48a1a
+--- /dev/null
++++ b/common/tests/coro/test_coro.c
+@@ -0,0 +1,335 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * atari/coro.h's job: started, resumed and yielding (from deep in its
++ * calls too, as pic_poll does), refused while one is under way or on too
++ * small a stack, ended early by a flag and drained, its stack reused, the
++ * bytes it used told; a resume from inside the job and a yield outside one
++ * do nothing. On the build machine with coro_host.c (ucontext); with
++ * -DCORO_BARE the same as a program of its own (no C library: Linux's
++ * write and exit) with the real atari/coro.S, under qemu-m68k as a 68000,
++ * a 68030 and a ColdFire, where regs.S also checks that each switch keeps
++ * the C caller's registers.
++ *   make test, make test68k
++ */
++#include "coro.h"
++
++#ifdef CORO_BARE
++/* ---- no C library: Linux's system calls (trap #0) ---- */
++static long sys(long n, long a, long b, long c)
++{
++	register long d0 __asm__("d0") = n;
++	register long d1 __asm__("d1") = a;
++	register long d2 __asm__("d2") = b;
++	register long d3 __asm__("d3") = c;
++	__asm__ volatile("trap #0" : "+r"(d0) : "r"(d1), "r"(d2), "r"(d3) : "memory");
++	return d0;
++}
++
++static void out(const char *s)
++{
++	long n = 0;
++	while (s[n])
++		n++;
++	sys(4, 1, (long)s, n);		/* write */
++}
++
++void *memset(void *p, int c, unsigned long n)
++{
++	unsigned char *q = p;
++	while (n--)
++		*q++ = (unsigned char)c;
++	return p;
++}
++
++long regs_call(int (*f)(void), long seed);	/* regs.S */
++#else
++#include <stdio.h>
++#include <string.h>
++static void out(const char *s)
++{
++	fputs(s, stdout);
++}
++#endif
++
++/* a number (by subtraction: a 68000's division needs libgcc) */
++static void out_num(unsigned long v)
++{
++	static const unsigned long ten[] = { 1000000000UL, 100000000UL, 10000000UL, 1000000UL, 100000UL,
++					     10000UL, 1000UL, 100UL, 10UL, 1UL };
++	char b[11];
++	int i, n = 0;
++	for (i = 0; i < 10; i++) {
++		char d = '0';
++		while (v >= ten[i]) {
++			v -= ten[i];
++			d++;
++		}
++		if (d != '0' || n || i == 9)
++			b[n++] = d;
++	}
++	b[n] = 0;
++	out(b);
++}
++
++static int checks, failed;
++
++static void check(int ok, const char *what)
++{
++	checks++;
++	if (!ok) {
++		failed++;
++		out("FAIL ");
++		out(what);
++		out("\n");
++	}
++}
++
++#define STACK 16384
++static long stack_a[STACK / 4 + 1], stack_b[STACK / 4];
++
++/* ---- a job that counts, yielding after each step ---- */
++
++struct count {
++	int n, upto, ended;
++	char log[40];
++	int at;
++};
++
++static void counter(void *arg)
++{
++	struct count *c = arg;
++	while (c->n < c->upto) {
++		c->n++;
++		c->log[c->at++] = (char)('0' + c->n);
++		coro_yield();
++	}
++	c->log[c->at++] = 'e';
++	c->ended = 1;
++}
++
++static void basic(void)
++{
++	struct count c;
++	int r, k = 0, a = 11, b = 22, d = 33;
++	memset(&c, 0, sizeof(c));
++	c.upto = 5;
++	check(coro_resume() == 0, "a resume with no job says 0");
++	coro_yield();			/* outside a job: nothing */
++	check(coro_start(counter, &c, stack_a, STACK) == 1, "started");
++	check(c.n == 0, "not run before its first resume");
++	check(coro_start(counter, &c, stack_b, STACK) == 0, "a second job refused while one waits");
++	while ((r = coro_resume()) == 1) {
++		k++;
++		c.log[c.at++] = 'm';	/* the main stack's turn between */
++		a += 1;
++		b += 2;
++		d += 3;
++		if (k > 20)
++			break;
++	}
++	check(r == 0, "the last resume says 0");
++	check(k == 5, "five yields");
++	check(c.ended == 1 && c.n == 5, "the job ran to its end");
++	c.log[c.at] = 0;
++	{
++		static const char want[] = "1m2m3m4m5me";
++		int i, same = 1;
++		for (i = 0; want[i] || c.log[i]; i++)
++			if (want[i] != c.log[i])
++				same = 0;
++		check(same, "the job and the main stack in turn");
++	}
++	check(a == 16 && b == 32 && d == 48, "the main stack's locals kept across the resumes");
++	check(coro_resume() == 0, "a resume after the end says 0");
++	check(coro_used(stack_a, STACK) > 0 && coro_used(stack_a, STACK) < 2048, "a few bytes of its stack used");
++}
++
++/* ---- deep in its calls, as pic_poll is (pic_decode -> TJpgDec -> poll) ---- */
++
++static int (*poll)(void);
++static int stop;
++static int polls;
++
++static int yielding_poll(void)
++{
++	polls++;
++	coro_yield();
++	return !stop;
++}
++
++static long deep(int depth, long seed)
++{
++	volatile long mine[16];
++	long s = 0;
++	int i;
++	for (i = 0; i < 16; i++)
++		mine[i] = seed + i;
++	if (depth > 0)
++		s = deep(depth - 1, seed + 100);
++	else if (poll)
++		poll();
++	for (i = 0; i < 16; i++)
++		s += mine[i] - (seed + i) + 1;	/* 16 a level while they are kept */
++	return s;
++}
++
++static long deep_sum;
++static char *job_local;
++
++static void deep_job(void *arg)
++{
++	char here;
++	(void)arg;
++	job_local = &here;
++	deep_sum = deep(30, 5);
++}
++
++static void depth(void)
++{
++	int k = 0;
++	long used30;
++	poll = yielding_poll;
++	polls = 0;
++	stop = 0;
++	check(coro_start(deep_job, 0, stack_b, STACK) == 1, "the deep job started (another stack)");
++	while (coro_resume())
++		k++;
++	check(k == 1 && polls == 1, "one yield from 31 calls down");
++	check(deep_sum == 31 * 16, "each level's locals kept across the yield");
++	check(job_local >= (char *)stack_b && job_local < (char *)stack_b + STACK, "the job ran on its own stack");
++	used30 = coro_used(stack_b, STACK);
++	check(coro_start(deep_job, 0, stack_b, STACK) == 1, "the same stack again once the job has ended");
++	while (coro_resume())
++		;
++	check(coro_used(stack_b, STACK) == used30, "the same depth, the same bytes used");
++	check(used30 > 31 * 64, "31 levels of 16 longs told by coro_used");
++	poll = 0;
++}
++
++/* ---- ended early: a flag its poll answers 0 to, then drained ---- */
++
++static int cleaned, loops;
++
++static void endless(void *arg)
++{
++	(void)arg;
++	while (yielding_poll())
++		loops++;
++	cleaned = 1;			/* what it holds given back on its way out */
++}
++
++static void early(void)
++{
++	int k, r = 1;
++	stop = 0;
++	loops = cleaned = 0;
++	check(coro_start(endless, 0, stack_a, STACK) == 1, "the endless job started");
++	for (k = 0; k < 3; k++)
++		coro_resume();
++	check(loops == 2 && !cleaned, "it runs while resumed");
++	stop = 1;
++	for (k = 0; k < 10 && (r = coro_resume()); k++)
++		;
++	check(r == 0 && k == 0, "told to stop, it ends at the next resume");
++	check(cleaned, "and gave back what it held");
++	check(coro_start(endless, 0, stack_a, STACK) == 1, "a job after one stopped");
++	stop = 1;
++	while (coro_resume())
++		;
++}
++
++/* ---- a resume from inside the job; odd stacks ---- */
++
++static int inner;
++
++static void resumer(void *arg)
++{
++	(void)arg;
++	inner = coro_resume();	/* (from the job: 0, nothing done) */
++	coro_yield();
++	inner += 10;
++}
++
++static void odd(void)
++{
++	inner = -1;
++	check(coro_start(resumer, 0, stack_a, CORO_MIN - 4) == 0, "too small a stack refused");
++	/* (an odd address: the frame long-aligned all the same, which a
++	   68000 needs) */
++	check(coro_start(resumer, 0, (char *)stack_a + 1, STACK + 1) == 1, "an odd stack taken");
++	check(coro_resume() == 1 && inner == 0, "a resume inside the job says 0");
++	check(coro_resume() == 0 && inner == 10, "and the job went on");
++}
++
++#ifdef CORO_BARE
++/* ---- the C caller's registers kept by each switch (regs.S) ---- */
++
++static long job_regs;
++
++static int do_yield(void)
++{
++	coro_yield();
++	return 0;
++}
++
++static void regs_job(void *arg)
++{
++	(void)arg;
++	job_regs = regs_call(do_yield, 0x20000000L);
++}
++
++/* which (1 d2 ... 6 d7, 7 a2 ... 11 a6) */
++static void lost(long r)
++{
++	if (r) {
++		out("  the first lost: register ");
++		out_num((unsigned long)r);
++		out("\n");
++	}
++}
++
++static void registers(void)
++{
++	long r;
++	job_regs = -1;
++	check(coro_start(regs_job, 0, stack_b, STACK) == 1, "the registers' job started");
++	r = regs_call(coro_resume, 0x10000000L);
++	check(r == 0, "d2-d7 and a2-a6 kept across a resume that yielded");
++	lost(r);
++	r = regs_call(coro_resume, 0x30000000L);
++	check(r == 0, "and across one that ended the job");
++	lost(r);
++	check(job_regs == 0, "the job's kept across its yield");
++	lost(job_regs);
++}
++#endif
++
++static int run(void)
++{
++	basic();
++	depth();
++	early();
++	odd();
++#ifdef CORO_BARE
++	registers();
++#endif
++	out("coro: ");
++	out_num((unsigned long)checks);
++	out(failed ? " checks, some FAILED\n" : " checks, all passed\n");
++	return failed != 0;
++}
++
++#ifdef CORO_BARE
++void _start(void)
++{
++	sys(1, run(), 0, 0);		/* exit */
++	for (;;)
++		;
++}
++#else
++int main(void)
++{
++	return run();
++}
++#endif
+-- 
+2.43.0
+

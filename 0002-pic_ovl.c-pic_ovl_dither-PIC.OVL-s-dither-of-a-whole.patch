@@ -1,0 +1,269 @@
+From 9d4ee9be341dda6b07a24ce2020c53c436fba268 Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Sat, 12 Dec 2026 15:19:52 +0000
+Subject: [PATCH 2/2] pic_ovl.c: pic_ovl_dither, PIC.OVL's dither of a whole
+ picture
+
+int pic_ovl_dither(const PIC *p, PIC_PAL *pal, unsigned char *out):
+PIC.OVL's dither entry (head.c's, there since 1.0) once pic_ovl_step
+said 1. 1 the DSP did it, 0 the program does it (no PIC.OVL, the
+68030's, a palette of 2, under 1024 pixels or a row over 1280, or the
+DSP stopped answering). The program's pic_poll is its poll, every 4
+rows, its answer not taken (the DSP's job ends cleanly, the pens whole).
+A program whose pic_poll yields (atari/coro.h) gives the event loop its
+turns there; the error is carried down every row, where dither_cells in
+bands starts each band afresh (EChat's photos). pic_poll is taken weakly,
+so a program that links pic_ovl.o without pic.c links as before. Last in
+its file; no change to PIC.OVL.
+
+tests/picsteps: a 96 x 64 picture across the colour cube dithered whole
+by pic_ovl_dither against the 68000's pic_dither (pic.c now linked, as
+EChat builds it), with its pic_poll answering 1, then 0. In Hatari:
+Falcon-4:16, 17 polls, the longest 10 ms between them, the same pens to
+the bit both times; Falcon-4:256, 17 polls, the longest 45 ms (the
+first dither's nearest pens worked out; 5 ms the second), the same
+pens; the check and chunky8's cases as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/README.md                 |  4 +-
+ common/atari/pic_ovl.c           | 12 ++++++
+ common/atari/pic_ovl.h           |  7 ++++
+ common/picovl/README.md          |  5 ++-
+ common/tests/picsteps/Makefile   | 12 +++++-
+ common/tests/picsteps/picsteps.c | 67 ++++++++++++++++++++++++++++++--
+ common/tests/picsteps/run.py     |  5 ++-
+ 7 files changed, 101 insertions(+), 11 deletions(-)
+
+diff --git a/common/README.md b/common/README.md
+index 19c17ca..05e773f 100644
+--- a/common/README.md
++++ b/common/README.md
+@@ -698,12 +698,14 @@ loop's turns are its own, never nested inside the job's (keys, clicks and redraw
+ | Files | From | What they are |
+ |---|---|---|
+ | `atari/coro.S`, `atari/coro.h` | EPDF (`src/gem/coro.S`, `coro.h`) | `coro_start(fn, arg, stack, size)` (1, or 0 while a job is under way or under `CORO_MIN`, 512 bytes; the stack filled with 0xA5 a long at a time), `coro_resume()` (1 the job yielded, 0 it has ended or there was none: its stack may then be freed), `coro_yield()` (from the job; nothing outside one), `coro_used(stack, size)`. One job at a time; it makes no event call. A job is ended early by a flag its `pic_poll` answers 0 to, then resumed until `coro_resume()` says 0, so it gives back what it holds. Beneath them EPDF's `coro_switch` unchanged (d2-d7 and a2-a6; fp2-fp7 too on the FireBee's edition), for a program with several jobs |
++| `atari/pic_ovl.c` `pic_ovl_dither` | EChat (12 Dec 2026) | PIC.OVL's `dither` of a whole picture once `pic_ovl_step` said 1: 1 the DSP did it, 0 the program does it. `pic_poll` every 4 rows, its answer not taken (the DSP's job ends cleanly); a yielding `pic_poll` gives the event loop its turns there. Its error carried down every row, where `dither_cells` in bands starts each band afresh |
+ 
+ `tests/coro`: `make test` on the build machine with `coro_host.c`, the same calls on ucontext (a program's
+ host tests may link it too): turns between the job and the main stack, a yield 31 calls down, refusals, a
+ job ended early and drained, a stack reused, `coro_used`. `make test68k`: the same with the real `coro.S`
+ under `qemu-m68k` as a 68000, a 68030 and a ColdFire V4e (built without a C library), with `regs.S`
+-checking that each switch keeps d2-d7, a2-a6 (and fp2-fp7 on the ColdFire).
++checking that each switch keeps d2-d7, a2-a6 (and fp2-fp7 on the ColdFire). `tests/picsteps`:
++`pic_ovl_dither` against the 68000's `pic_dither` in Hatari, the same pens with its poll answering 1 and 0.
+ 
+ ## Coming next
+ 
+diff --git a/common/atari/pic_ovl.c b/common/atari/pic_ovl.c
+index 653ef20..55fabc4 100644
+--- a/common/atari/pic_ovl.c
++++ b/common/atari/pic_ovl.c
+@@ -210,3 +210,15 @@ int pic_ovl_pens_held(void)
+ {
+ 	return pens_vdi >= 0;
+ }
++
++/* the whole picture's pens on the DSP (PIC.OVL's dither: pic_dither's
++   pens to the bit, its error carried down every row, where dither_cells
++   in bands starts each band afresh), once pic_ovl_step said 1. The
++   program's pic_poll is called every 4 rows, a stop not taken (the DSP's
++   job ends cleanly, out whole); the caller looks at its own flag after */
++#pragma weak pic_poll		/* (pic.c's: a program without it links pic_ovl.o all the same) */
++
++int pic_ovl_dither(const PIC *p, PIC_PAL *pal, unsigned char *out)
++{
++	return state == 2 && share(pal) && ov->dither(p, pal, out, &pic_poll ? pic_poll : NULL);
++}
+diff --git a/common/atari/pic_ovl.h b/common/atari/pic_ovl.h
+index 4216313..98b064d 100644
+--- a/common/atari/pic_ovl.h
++++ b/common/atari/pic_ovl.h
+@@ -48,4 +48,11 @@ void pic_ovl_quant_end(void *job);
+ int pic_ovl_pens_take(short vdi, int n, const short rgb[][3]);
+ void pic_ovl_pens_give(void);
+ int pic_ovl_pens_held(void);
++/* PIC.OVL's dither of a whole picture once pic_ovl_step said 1: 1 the DSP
++   did it, 0 the program does it (no PIC.OVL, the 68030's, a palette of 2,
++   fewer than 1024 pixels or a row over 1280, or the DSP stopped
++   answering). pic_poll is called every 4 rows, its answer not taken; a
++   program whose pic_poll yields (coro.h) gives the event loop its turns
++   there */
++int pic_ovl_dither(const PIC *p, PIC_PAL *pal, unsigned char *out);
+ #endif
+diff --git a/common/picovl/README.md b/common/picovl/README.md
+index 487f3f8..7d8a49d 100644
+--- a/common/picovl/README.md
++++ b/common/picovl/README.md
+@@ -11,11 +11,12 @@ a program without it does the same work its own way, as it did before.
+ same pens to the bit, at 4, 16 and 256 colours and the shares 16, 12, 8 and 4, and (`-P`) the check in
+ steps against the check in one. `tests/picsteps` times both stretches a
+ call at a time in Hatari, the one before against this one, and compares
+-chunky8's screen byte for byte.
++chunky8's screen byte for byte, and `pic_ovl_dither`'s pens with the
++68000's.
+ 
+ | Entry | What | Who may use it |
+ |---|---|---|
+-| `prepare`, `dither`, `dither_state` | a picture's pens on the DSP (`dsp/dither.a56`), checked once against the 68030's | any program with PIC.OVL that dithers with `pic.c` |
++| `prepare`, `dither`, `dither_state` | a picture's pens on the DSP (`dsp/dither.a56`), checked once against the 68030's; `dither` through `atari/pic_ovl.c`'s `pic_ovl_dither` (12 Dec 2026), its poll the program's `pic_poll` | any program with PIC.OVL that dithers with `pic.c` (EChat's photos, its `pic_poll` yielding: `atari/coro.h`) |
+ | `near_load`, `near_save` | `pic.c`'s table of nearest pens (32 KB) kept in a file between starts, for its palette | any program dithering in 16 or 256 colours (EContact: `cache\near.dat`) |
+ | `dither_cells` | small picture cells shown at another size, dithered on the DSP, with a mask of one span a row | a small picture shown smaller or larger than kept (EContact's round contact photos) |
+ | `chunky8` | an 8-bit chunky picture to an 8-plane screen in two copies (a mask, the picture) | a small picture in 256 colours, transparent where it isn't (EContact's photos) |
+diff --git a/common/tests/picsteps/Makefile b/common/tests/picsteps/Makefile
+index 358250c..3697f8a 100644
+--- a/common/tests/picsteps/Makefile
++++ b/common/tests/picsteps/Makefile
+@@ -1,7 +1,8 @@
+ # SPDX-License-Identifier: GPL-2.0-or-later
+ # Copyright (C) 2026 AERA | Erez Yaary
+ # PICSTEPS.PRG: PIC.OVL's check and chunky8's copies a step at a time
+-# (atari/pic_ovl.c), timed and compared: make, then
++# (atari/pic_ovl.c), timed and compared, and pic_ovl_dither's whole
++# picture against the 68000's pic_dither: make, then
+ #   python3 run.py WORK MACHINE [--nvdi] [--before OLD_PIC.OVL]
+ CROSS   ?= m68k-linux-gnu-
+ CC      := $(CROSS)gcc
+@@ -19,8 +20,15 @@ RT      := $(B)/crt0.o $(B)/tos.o $(B)/libc.o $(B)/nf.o
+ all: $(B)/PICSTEPS.PRG
+ $(B)/%.PRG: $(B)/%.elf ../../tools/elf2tos.py
+ 	python3 ../../tools/elf2tos.py $< $@
+-$(B)/PICSTEPS.elf: $(RT) $(B)/picsteps.o $(B)/pic_ovl.o $(B)/ovl.o $(B)/util.o $(B)/gem.o
++$(B)/PICSTEPS.elf: $(RT) $(B)/picsteps.o $(B)/pic_ovl.o $(B)/ovl.o $(B)/util.o $(B)/gem.o \
++		$(B)/pic.o $(B)/jpegdc.o $(B)/tjpgd.o
+ 	$(CC) $(LDFLAGS) -o $@ $^ -lgcc
++# pic.c as a 68000 program has it (EChat's: TJpgDec alone), for the 68000's
++# dither that pic_ovl_dither's pens are compared with
++PICFLAGS := -DPIC_NO_PNG -DPIC_NO_GIF -I../../third_party/tjpgd -I../../third_party/nsgif/include
++$(B)/pic.o $(B)/jpegdc.o $(B)/tjpgd.o: CFLAGS += $(PICFLAGS)
++$(B)/tjpgd.o: ../../third_party/tjpgd/tjpgd.c stub/plat.h | $(B)
++	$(CC) $(CFLAGS) -fwrapv -c -o $@ $<
+ $(B)/%.o: %.c stub/plat.h | $(B)
+ 	$(CC) $(CFLAGS) -c -o $@ $<
+ $(B)/%.o: $(A)/%.c stub/plat.h | $(B)
+diff --git a/common/tests/picsteps/picsteps.c b/common/tests/picsteps/picsteps.c
+index 34e4bcb..c06256c 100644
+--- a/common/tests/picsteps/picsteps.c
++++ b/common/tests/picsteps/picsteps.c
+@@ -10,8 +10,11 @@
+  * drawing call), and with the after one the same made beforehand by
+  * pic_ovl_chunky8_prepare (each call's time, then the draw's), and once
+  * after a single step; the screen read back each time and compared with
+- * the first, byte for byte. Lines go to the emulator's console as "PST
+- * ...", the last "PST done".
++ * the first, byte for byte. Then, with the after one, a picture dithered
++ * whole by pic_ovl_dither (PIC.OVL's dither entry, pic_poll every 4 rows)
++ * against the 68000's pic_dither, the same pens to the bit, with pic_poll
++ * answering 1 and then 0 (a stop isn't taken: the picture is whole). Lines
++ * go to the emulator's console as "PST ...", the last "PST done".
+  */
+ #include <stdio.h>
+ #include <string.h>
+@@ -97,7 +100,7 @@ static void palette(void)
+ }
+ 
+ /* pic_ovl_step to its answer: each call timed */
+-static void check(const char *which)
++static int check(const char *which)
+ {
+ 	unsigned long t, most = 0, all = 0;
+ 	int r, n = 0;
+@@ -117,6 +120,7 @@ static void check(const char *which)
+ 	snprintf(line, sizeof(line), "PST %s check: %d (%d calls, longest %lu ms, all %lu ms):%s", which, r, n,
+ 		 most, all, b);
+ 	say(line);
++	return r;
+ }
+ 
+ /* the ground under the photo: a pattern of two pens */
+@@ -196,6 +200,57 @@ static void draw_prepared(const char *which, long key, int most_steps, unsigned
+ 	say(line);
+ }
+ 
++/* pic_ovl_dither's whole picture (a gradient across the colour cube, 96
++   x 64) against the 68000's pic_dither: polled every 4 rows, the longest
++   stretch between the polls told */
++#define DW 96
++#define DH 64
++static unsigned short dpx[DW * DH];
++static unsigned char by_dsp[DW * DH], by_cpu[DW * DH];
++static int dpolls, dstop;
++static unsigned long dlast, dmost;
++
++static int dpoll(void)
++{
++	unsigned long t = tos_ms();
++	if (t - dlast > dmost)
++		dmost = t - dlast;
++	dlast = t;
++	dpolls++;
++	return !dstop;
++}
++
++static void whole(int stop)
++{
++	PIC p;
++	unsigned long t;
++	int r, x, y;
++	for (y = 0; y < DH; y++)
++		for (x = 0; x < DW; x++)
++			dpx[y * DW + x] = (unsigned short)((((x * 21) >> 6) << 11) | (y << 5) |
++							    ((x + y * 3) & 31));
++	memset(&p, 0, sizeof(p));
++	p.w = DW;
++	p.h = DH;
++	p.px = dpx;
++	pic_poll = 0;
++	pic_dither(&p, &pal, by_cpu);
++	memset(by_dsp, 0, sizeof(by_dsp));
++	dpolls = 0;
++	dmost = 0;
++	dstop = stop;
++	pic_poll = dpoll;
++	dlast = t = tos_ms();
++	r = pic_ovl_dither(&p, &pal, by_dsp);
++	t = tos_ms() - t;
++	pic_poll = 0;
++	snprintf(line, sizeof(line), "PST dither whole%s: %d (%d polls, longest between them %lu ms, all %lu ms): %s",
++		 stop ? ", its poll saying stop" : "", r, dpolls, dmost, t,
++		 !r ? "not the DSP's: DIFFER" : dpolls < DH / 4 ? "too few polls: DIFFER" :
++		 memcmp(by_dsp, by_cpu, sizeof(by_dsp)) ? "the 68000's pens DIFFER" : "the 68000's pens, the same");
++	say(line);
++}
++
+ static void same(const char *what)
+ {
+ 	snprintf(line, sizeof(line), "PST %s: %s", what, memcmp(grab_a, grab_b, gbytes) ? "DIFFER" : "the same");
+@@ -241,7 +296,11 @@ int main(void)
+ 	/* after: C:\A\pic.ovl */
+ 	str_copy(tls_ovl_path, "C:\\A\\TLS.OVL", sizeof(tls_ovl_path));
+ 	palette();
+-	check("after");
++	if (check("after") == 1) {
++		whole(0);
++		whole(1);
++	} else
++		say("PST dither whole: not tried (the check said the 68030's)");
+ 	if (planes == 8) {
+ 		draw_whole("after", 1, grab_b);
+ 		same("after's draw against before's");
+diff --git a/common/tests/picsteps/run.py b/common/tests/picsteps/run.py
+index 49e527e..cb910de 100644
+--- a/common/tests/picsteps/run.py
++++ b/common/tests/picsteps/run.py
+@@ -5,8 +5,9 @@
+ machines: PIC.OVL's check (pic_ovl_step) and chunky8's copies a call at
+ a time, the one before (C:\\B, --before FILE: by default the committed
+ pic.ovl) against picovl/build/pic.ovl (C:\\A), with each call's time and
+-the photo's screen compared byte for byte. Exit 1 when a draw differs or
+-the program didn't end.
++the photo's screen compared byte for byte; then pic_ovl_dither's whole
++picture against the 68000's pic_dither. Exit 1 when a draw or the pens
++differ, or the program didn't end.
+ 
+     run.py WORK MACHINE [--nvdi] [--before FILE]
+ """
+-- 
+2.43.0
+
