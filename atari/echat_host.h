@@ -12,5 +12,8 @@ extern char echat_dir[160];
 extern int echat_tz_minutes;
 /* a network's setting (net.h: transport, test, server, api_id ...) */
 void echat_set(const char *name, const char *value);
+/* TLS.OVL 1.28 or later loaded: its cryptography and random bytes (asked
+   once, the answer kept by the caller: G 7.4, tlsc_have's note) */
+int echat_crypto_ready(void);
 
 #endif

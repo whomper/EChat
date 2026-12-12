@@ -116,8 +116,9 @@ int main(void)
 	}
 	strcpy(tls_ovl_path, "TLS.OVL");
 	tls_ovl_dsp(0, 1);
-	if (!tls_ovl_load(err, sizeof err) || !tlsc_have()) {
-		sprintf(line, "TGN TLS.OVL 1.26 or later is needed: %s", err);
+	err[0] = 0;
+	if (!tls_ovl_load(err, sizeof err) || !echat_crypto_ready()) {
+		sprintf(line, "TGN TLS.OVL 1.28 or later is needed: %s", err);
 		say(line);
 		ok = 0;
 		goto out;

@@ -113,8 +113,8 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
 - **The TL schema is pinned:** `src/net/telegram/schema/PIN` names TDLib's commit and layer.
   `tl_gen.c` and `tl_gen.h` are written by `tools/telegram/tlgen.py` (committed, and a build
   writes them again byte for byte); the calls EChat uses are in `tools/telegram/tl-subset.txt`.
-- **TLS.OVL 1.26 or newer** has the crypto MTProto uses (`tlscrypto`: hashes, IGE, modexp on the DSP,
-  PBKDF2). Ask `tlsc_have()` once and keep the answer: while TLS.OVL is missing, every call searches
+- **TLS.OVL 1.28 or newer** has the crypto MTProto uses (`tlscrypto`: hashes, IGE, modexp on the DSP,
+  PBKDF2, and random bytes from its HMAC-DRBG, `tlsc_random`). Ask `tlsc_have()` once and keep the answer: while TLS.OVL is missing, every call searches
   the disk for it again.
 - **Tests:** `make test` (no cross compiler); `make` for the Atari build; TGBENCH on Hatari with
   `tests/tgbench/run.py WORK Falcon-4 TT`; the adapter on the Atari, without a window, with

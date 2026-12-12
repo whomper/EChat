@@ -223,49 +223,19 @@ void mc_pbkdf2_end(MC_PBKDF2 *j, unsigned char out[64])
 	tlsc_pbkdf2_end((TLSC_PBKDF2 *)j, out);
 }
 
-/* STOPGAP until TLS.OVL has tlsc_random (asked of the hub, 12 Dec 2026):
-   timer jitter (pf_entropy) hashed with a counter and a pool that every call
-   stirs, the pool started from a seed file in the program's folder that is
-   replaced at the first use in each run, as tls.c's get_seed does */
-static unsigned char pool[32];
-static unsigned long pool_n;
-static int pool_ready;
-
-static void pool_start(void)
-{
-	char path[200];
-	unsigned char raw[64], next[32];
-	long n = 0;
-	char *old;
-	snprintf(path, sizeof path, "%sECHAT.RND", echat_dir);
-	old = pf_load(path, &n);
-	pf_entropy(raw, sizeof raw);
-	tlsc_sha256("start", 5, old ? old : "", old ? (size_t)n : 0, raw, sizeof raw, pool);
-	if (old) {
-		memset(old, 0, (size_t)n);
-		free(old);
-	}
-	tlsc_sha256("file", 4, pool, 32, 0, 0, next);
-	pf_save(path, next, sizeof next);
-	memset(raw, 0, sizeof raw);
-	pool_ready = 1;
-}
-
+/* TLS.OVL 1.28's HMAC-DRBG (tlsc_random). The program checks for it before
+   any network starts (echat_crypto_ready); were it missing after all, the
+   bytes are zeros and the log says so, and nothing it makes is kept */
 void mc_random(void *out, size_t n)
 {
-	unsigned char *o = out, raw[16], blk[32];
-	if (!pool_ready)
-		pool_start();
-	while (n) {
-		size_t k = n < 32 ? n : 32;
-		pf_entropy(raw, sizeof raw);
-		pool_n++;
-		tlsc_sha256(pool, 32, raw, sizeof raw, &pool_n, sizeof pool_n, blk);
-		memcpy(o, blk, k);
-		/* the pool moves on, never what was given out */
-		tlsc_sha256("next", 4, pool, 32, blk, 32, pool);
-		o += k;
-		n -= k;
+	if (tlsc_random(out, n)) {
+		memset(out, 0, n);
+		pf_debug("EChat: no random bytes (TLS.OVL older than 1.28)");
 	}
-	memset(blk, 0, sizeof blk);
+}
+
+int echat_crypto_ready(void)
+{
+	unsigned char b[4];
+	return tlsc_have() && tlsc_random(b, sizeof b) == 0;
 }
