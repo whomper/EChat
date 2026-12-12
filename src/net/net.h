@@ -44,7 +44,8 @@ enum {
 	ECN_ASK_PHONE,			/* a phone number, international */
 	ECN_ASK_CODE,			/* a code sent elsewhere (hint: where, its length) */
 	ECN_ASK_PASSWORD,		/* a password (hint: the account's own hint) */
-	ECN_ASK_QR,			/* show the event's text as a QR code (hint: the seconds it lasts),
+	ECN_ASK_QR,			/* show the event's text as a QR code (hint: the steps on the
+					   phone, in the network's words; seconds: how long it lasts),
 					   wait; a new one may follow. sign_in(ECN_ASK_QR, "") asks for one
 					   in place of the phone number */
 	ECN_ASK_USER,			/* a user name and a password, together */

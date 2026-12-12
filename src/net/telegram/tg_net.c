@@ -675,7 +675,8 @@ static void qr_token(ECN *n, TLR *r)
 		if (left > 30)
 			left = 30;
 		n->qr_next = n->h->ms() + (unsigned long)left * 1000UL;
-		snprintf(ev.hint, sizeof ev.hint, "%ld", (long)left);
+		ev.seconds = (int)left;
+		snprintf(ev.hint, sizeof ev.hint, "Settings > Devices > Link Desktop Device.");
 		push(n, &ev);
 	} else if (o.ctor == TLC_auth_loginTokenSuccess) {
 		tl_field(&o, TLF_auth_loginTokenSuccess_authorization);

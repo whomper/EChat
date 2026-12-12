@@ -268,7 +268,7 @@ static int run(const char *what, unsigned long limit_ms)
 					give = phone;
 					break;
 				case ECN_ASK_QR:
-					printf("  a QR code to show (%s s): %.24s...\n", ev.hint, ev.text);
+					printf("  a QR code to show (%d s; %s): %.24s...\n", ev.seconds, ev.hint, ev.text);
 					qr_seen += !strncmp(ev.text, "tg://login?token=", 17) && strlen(ev.text) > 40;
 					break;
 				case ECN_ASK_CODE:	/* a wrong code first: refused, asked again */

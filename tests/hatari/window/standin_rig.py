@@ -12,7 +12,9 @@ keyboard as a user would:
     channel left out);
   - Ann's chat opened from the list, her messages and ours with the reply
     between them, a reply typed and sent, confirmed, and her answer pushed;
-  - a second start finds itself signed in.
+  - a second start finds itself signed in;
+  - then a fresh account by its QR code: "Use a QR code instead", the code
+    drawn and read back (zbarimg), the stand-in's "phone" scanning it.
 It reads the window's NatFeats lines (ECHAT status, ask, row, open, msg,
 sent) and leaves a screenshot of each step in WORK.
 
@@ -214,6 +216,8 @@ def run(work, spec, transport):
         r.type("999662" + time.strftime("%M%S"))
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
+        time.sleep(2)
+        r.shot("1d-code-countdown")                 # "Send again in 0:5x", greyed
         r.type("11111")
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT alert") and "code" in l, 60), "a wrong code refused")
@@ -283,12 +287,65 @@ def run(work, spec, transport):
     return r.ok
 
 
+def run_qr(work, spec, transport):
+    """a fresh account by its QR code: the phone dialog's "Use a QR code instead", the code drawn (and
+    read back with zbarimg where it is), the stand-in's "phone" scanning it, signed in"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-qr")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    print("ECHATT on %s, %s to the stand-in: QR sign-in" % (r.m.describe(), transport))
+    r.start()
+    try:
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone")), "asked for the phone number")
+        btn = r.wait(lambda l: l.startswith("ECHAT qr button "), 20)
+        r.expect(btn, "the phone dialog's QR button")
+        r.shot("q1-phone")
+        if btn:
+            bx, by, bw, bh = (int(v) for v in btn.split()[3:7])
+            r.click(bx + bw // 2, by + bh // 2, os.path.join(r.shots, "q1-phone.png"))
+        qr = r.wait(lambda l: l.startswith("ECHAT ask qr "), 60)
+        r.expect(qr and qr.split()[4].startswith("tg://login?token="), "a QR code's question: %s" % qr)
+        box = r.wait(lambda l: l.startswith("ECHAT qr dialog "), 20)
+        r.xdo("mousemove", "0", "0")                # the pointer off the code
+        time.sleep(1)
+        r.shot("q2-qr")
+        if box:
+            x, y, w_, h_ = (int(v) for v in box.split()[3:7])
+            got = zbar(os.path.join(r.shots, "q2-qr.png"), (x, y, w_, h_))
+            if got is not None:
+                r.expect(got.startswith("tg://login?token=") and qr and got[:24] == qr.split()[4][:24],
+                         "the drawn code reads back: %s" % got[:40])
+        r.expect(r.wait(lambda l: l == "ECHAT status Signed in", 60), "signed in by the QR code")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT row "), 30), "its chat list")
+        r.shot("q3-signed-in")
+    finally:
+        r.stop()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
+def zbar(png, box):
+    """the QR code in box (x, y, w, h) of the screenshot, read by zbarimg; None where it isn't there"""
+    if not shutil.which("zbarimg"):
+        return None
+    from PIL import Image
+    x, y, w, h = box
+    crop = png[:-4] + "-code.png"
+    im = Image.open(png).convert("L").crop((x - 4, y - 4, x + w + 4, y + h + 4))
+    im.resize((im.width * 4, im.height * 4), Image.NEAREST).save(crop)
+    out = subprocess.run(["zbarimg", "--raw", "-q", crop], capture_output=True, text=True).stdout.strip()
+    print("  zbarimg: %s" % (out or "nothing read"))
+    return out
+
+
 def main():
     transport = opt("--transport", "tcp")
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     specs = sys.argv[2:] or ["Falcon-4"]
-    bad = [s for s in specs if not run(sys.argv[1], s, transport)]
+    bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport))]
     print("window with the stand-in: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
     sys.exit(1 if bad else 0)
 

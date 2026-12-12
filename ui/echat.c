@@ -56,6 +56,8 @@
 #include "net.h"
 #include "echat_host.h"
 #include "country.h"
+#include "qr.h"
+#include "qrdraw.h"
 /* fontsel.h brings ui/ui.h's names for the shared blocks' drawing calls;
    echat.c's own fill(), frame() and so on take other arguments */
 #undef fill
@@ -2038,6 +2040,18 @@ static void on_resize(void);
 static void inf_path(char *out, short size, const char *name);
 static short ask_pending;		/* a service's sign-in question (ECN_ASK_...) */
 static short ask_svc = -1;		/* which service asks */
+/* QR sign-in (5.4): the code's text (ECN_ASK_QR's, "tg://login?token=..."),
+   the dialog's state while it is up, and the services whose QR sign-in
+   was dropped (Cancel, the phone number instead): their fresh tokens,
+   every 30 s until the service hears otherwise, open no dialog */
+static char qr_text[sizeof(((ECN_EVENT *)0)->text)];
+static short qr_open = -1;		/* the service whose QR dialog is up, else -1 */
+static short qr_new;			/* a fresh token came: the code drawn again */
+static short qr_end;			/* signed in, or another question: the dialog closes */
+static short qr_off[NSVC];
+/* when the code was last sent (a code question with its hint, or "Send it
+   again"): the button counts down the rest of 60 s (dlg_countdown) */
+static unsigned long code_sent_at;
 static char ask_hint[ECN_NAME];
 
 /* a line for the rigs on the emulator's console (NATFEATS=1 in ECHAT.INF;
@@ -2442,11 +2456,28 @@ static void net_event(short i, const ECN_EVENT *ev)
 		break;
 	case ECN_EV_ERROR:		/* the family's alert */
 		to_atari(ev->text, t, sizeof(t), 0);
-		flush_dirty();
+		if (qr_open < 0)	/* over a dialog: the window under it is drawn after */
+			flush_dirty();
 		NF_LINE("ECHAT alert %s\n", t);
 		alert(1, "[1][%s][ OK ]", t);	/* wrapped, Hebrew in order */
 		break;
 	case ECN_EV_SIGNIN:
+		if (qr_open == i && ev->ask != ECN_ASK_QR)
+			qr_end = 1;		/* signed in, or another question: the QR dialog closes */
+		if (ev->ask == ECN_ASK_QR) {	/* a QR code's text, a fresh one every 30 s */
+			if (qr_off[i])
+				break;		/* dropped: no dialog */
+			strlcpy_(qr_text, ev->text, sizeof(qr_text));
+			NF_LINE("ECHAT ask qr %s %.24s\n", svc[i].net->name, qr_text);
+			to_atari(ev->hint, ask_hint, sizeof(ask_hint), 0);
+			if (qr_open == i)
+				qr_new = 1;	/* drawn again in the open dialog */
+			else {
+				ask_pending = ECN_ASK_QR;
+				ask_svc = i;
+			}
+			break;
+		}
 		if (ev->ask == ECN_ASK_NONE) {	/* signed in (5.4): the chats */
 			svc[i].signed_in = 1;
 			strcpy(svc[i].status, "Signed in");
@@ -2529,6 +2560,8 @@ static short signin_band(DLGB *b, short w, const char *title)
 /* the dialog shown, run and put away: the object it ended on. c: the
    phone number's country button (country.c), its list opened over the
    dialog when it is pressed, the pick's code put in num (size bytes) */
+static short signin_qrb;	/* the phone dialog's "Use a QR code instead", for the rigs' line */
+
 static short signin_run(DLGB *b, const char *name, short field, short cancel, COUNTRY *c, char *num, short size)
 {
 	short x, y, w, h, r;
@@ -2541,6 +2574,10 @@ static short signin_run(DLGB *b, const char *name, short field, short cancel, CO
 		objc_offset(b->tree, c->obj, &x, &y);
 		NF_LINE("ECHAT country button %d %d %d %d %s\n", x, y, b->tree[c->obj].ob_width,
 			b->tree[c->obj].ob_height, c->sel >= 0 ? country_name(c->sel) : "none");
+	}
+	if (signin_qrb > 0) {
+		objc_offset(b->tree, signin_qrb, &x, &y);
+		NF_LINE("ECHAT qr button %d %d %d %d\n", x, y, b->tree[signin_qrb].ob_width, b->tree[signin_qrb].ob_height);
 	}
 	for (;;) {
 		r = (short)(dlg_do(b->tree, field, cancel) & 0x7fff);
@@ -2575,12 +2612,156 @@ static void code_hint(char *where, short wn, char *len, short ln)
 		snprintf(len, ln, "It has %s digits.", d + 10);
 }
 
+/* ---- the QR code's dialog (5.4): common's qr.c and qrdraw.c, the code in
+   a white box of the dialog at the largest scale that fits; the services
+   stepped meanwhile (dlg_idle), a fresh token drawn in place ---- */
+static void net_turn(void);
+static unsigned char qr_mod[QR_BUF];
+static int qr_size;
+static OBJECT *qr_tree;
+static short qr_area, qr_wake, qr_poked;
+
+/* the code drawn in its box, cut to cx, cy, cw_, ch_ (the AES's piece, or
+   the whole box) */
+static void qr_paint(short cx, short cy, short cw_, short ch_)
+{
+	short x, y, w, h, sc, ew, eh;
+	GRECT c;
+	if (!qr_tree || qr_size <= 0)
+		return;
+	objc_offset(qr_tree, qr_area, &x, &y);
+	w = qr_tree[qr_area].ob_width;
+	h = qr_tree[qr_area].ob_height;
+	sc = qr_scale_for(qr_size, w, h);
+	if (!sc)
+		return;
+	qr_extent(qr_size, sc, &ew, &eh);
+	c.x = cx > x ? cx : x;
+	c.y = cy > y ? cy : y;
+	c.w = (cx + cw_ < x + w ? cx + cw_ : x + w) - c.x;
+	c.h = (cy + ch_ < y + h ? cy + ch_ : y + h) - c.y;
+	if (c.w <= 0 || c.h <= 0)
+		return;
+	ec_ui_clip_on(&c);
+	graf_mouse(M_OFF, 0);
+	ec_ui_fill(&c, 0);
+	qr_draw(qr_mod, qr_size, x + (w - ew) / 2, y + (h - eh) / 2, sc);
+	graf_mouse(M_ON, 0);
+	ec_ui_clip_off();
+}
+
+/* the dialog's wait: the services' turn; a fresh token's code drawn; what
+   closes the dialog handed to dlg_do as a press on its hidden object */
+static void qr_idle(void)
+{
+	net_turn();
+	if (qr_new && qr_tree) {
+		short x, y, w, h;
+		qr_new = 0;
+		if (qr_encode((const unsigned char *)qr_text, strlen(qr_text), qr_mod, &qr_size))
+			qr_size = 0;
+		objc_offset(qr_tree, qr_area, &x, &y);
+		w = qr_tree[qr_area].ob_width;
+		h = qr_tree[qr_area].ob_height;
+		if (dlg_cut(&x, &y, &w, &h))
+			qr_paint(x, y, w, h);
+	}
+	if (qr_end && !qr_poked && qr_tree) {
+		short x, y;
+		objc_offset(qr_tree, qr_wake, &x, &y);
+		dlg_press_later(x + 1, y + 1, 0);
+		qr_poked = 1;
+	}
+}
+
+/* the QR code's dialog for service i: until signed in (or another
+   question), Cancel, or the phone number instead */
+static void qr_dialog(short i, const char *title)
+{
+	static char line1[64];
+	const ECN_NET *n = svc[i].net;
+	short x, y, w, h, r, cancel, phone, rows, cols_ = 50, sc;
+	DLGB b;
+	if (qr_encode((const unsigned char *)qr_text, strlen(qr_text), qr_mod, &qr_size))
+		return;
+	/* the box: the largest scale the screen leaves room for, 4 at most */
+	{
+		short room_h = desk_h - 11 * sys_ch, room_w = (cols_ - 4) * sys_cw, ew, eh;
+		sc = qr_scale_for(QR_MAX_SIZE, room_w, room_h);
+		if (sc > 4)
+			sc = 4;
+		if (!sc)
+			sc = 1;
+		qr_extent(QR_MAX_SIZE, sc, &ew, &eh);
+		rows = (eh + sys_ch - 1) / sys_ch;
+		w = (ew + sys_cw - 1) / sys_cw;
+	}
+	if (!db_alloc(&b, 12, 6, 0, 0, 0))
+		return;
+	snprintf(line1, sizeof(line1), "Scan this with %s on your phone:", n->title);
+	db_begin(&b, cols_, rows + 10);
+	signin_band(&b, cols_, title);
+	db_text(&b, 2, 2, line1);
+	/* the steps on the phone, in the network's words (the question's hint) */
+	db_text(&b, 2, 3, ask_hint);
+	qr_area = db_add(&b, G_BOX, 0, 0, 0x00001100L, (cols_ - w) / 2, 5, w, rows);
+	phone = db_button(&b, cols_ - 36, rows + 7, 22, "Use the phone number", EXIT);
+	cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT | DEFAULT);
+	/* a corner no one clicks: pressed by qr_idle when the dialog is to close */
+	qr_wake = db_add(&b, G_IBOX, TOUCHEXIT, 0, 0, cols_ - 1, rows + 9, 1, 1);
+	db_end(&b);
+	qr_tree = b.tree;
+	qr_open = i;
+	qr_new = qr_end = qr_poked = 0;
+	dlg_name(title);
+	dlg_band(b.band);
+	flush_dirty();
+	dlg_more(qr_paint);
+	dlg_open(b.tree, &x, &y, &w, &h);
+	objc_offset(b.tree, qr_area, &x, &y);
+	qr_paint(x, y, b.tree[qr_area].ob_width, b.tree[qr_area].ob_height);
+	{
+		short ax, ay;
+		objc_offset(b.tree, qr_area, &ax, &ay);
+		objc_offset(b.tree, phone, &x, &y);
+		NF_LINE("ECHAT qr dialog %d %d %d %d phone %d %d\n", ax, ay, b.tree[qr_area].ob_width,
+			b.tree[qr_area].ob_height, x + b.tree[phone].ob_width / 2, y + b.tree[phone].ob_height / 2);
+	}
+	dlg_idle = qr_idle;
+	for (;;) {
+		r = (short)(dlg_do(b.tree, 0, cancel) & 0x7fff);
+		if (r == qr_wake && !qr_end)
+			continue;		/* a click in that corner */
+		break;
+	}
+	dlg_idle = 0;
+	dlg_more(0);
+	dlg_close();
+	qr_tree = 0;
+	qr_open = -1;
+	db_free(&b);
+	dirty |= D_ALL | D_WHOLE;	/* what the dialog covered */
+	NF_LINE("ECHAT asked\n");
+	if (qr_end)
+		return;			/* signed in, or the next question waits (ask_pending) */
+	qr_off[i] = 1;			/* its fresh tokens open nothing now */
+	if (r == phone) {		/* the phone number's dialog instead */
+		ask_pending = ECN_ASK_PHONE;
+		ask_svc = i;
+		ask_hint[0] = 0;
+		return;
+	}
+	strcpy(svc[i].status, "Not signed in");
+	last_svc = i;
+	status_update();
+}
+
 /* a step of signing in to service i: its dialog, the answer to the
    service. Cancel leaves the service signed out (until the next start) */
 static void ask_sign_in(void)
 {
 	static char a[64], b2[40], title[48], line1[64], line2[64];
-	short ask = ask_pending, i = ask_svc, r, field, ok, cancel, back = -1, again = -1;
+	short ask = ask_pending, i = ask_svc, r, field, ok, cancel, back = -1, again = -1, qrb = -1;
 	const ECN_NET *n;
 	COUNTRY country;
 	DLGB b;
@@ -2590,6 +2771,10 @@ static void ask_sign_in(void)
 	n = svc[i].net;
 	snprintf(title, sizeof(title), "Sign in to %s", n->title);
 	a[0] = b2[0] = 0;
+	if (ask == ECN_ASK_QR) {	/* its own dialog (its line printed with its token) */
+		qr_dialog(i, title);
+		return;
+	}
 	NF_LINE("ECHAT ask %s %s\n", ask < 8 ? ask_word[ask] : "?", n->name);
 again_phone:
 	if (!db_alloc(&b, 24, 14, 0, 3, 0))
@@ -2607,6 +2792,8 @@ again_phone:
 		country_button(&b, 11, 5, 39, &country);
 		db_text(&b, 2, 7, "Number");
 		field = db_framed(&b, db_long(&b, 11, 7, a, 24, 31, 0));
+		qrb = db_button(&b, 2, 10, 24, "Use a QR code instead", EXIT);
+		signin_qrb = qrb;
 		cancel = db_button(&b, 52 - 24, 10, 10, "Cancel", EXIT);
 		ok = db_button(&b, 52 - 12, 10, 10, "Next", EXIT | DEFAULT);
 		break;
@@ -2621,7 +2808,7 @@ again_phone:
 		db_text(&b, 2, 5, "Code");
 		field = db_framed(&b, db_long(&b, 11, 5, a, 12, 16, 0));
 		db_text(&b, 2, 7, "No code?");
-		again = db_button(&b, 11, 7, 16, "Send it again", EXIT);
+		again = db_button(&b, 11, 7, 20, "Send it again", EXIT);
 		back = db_button(&b, 56 - 36, 10, 10, "Back", EXIT);
 		cancel = db_button(&b, 56 - 24, 10, 10, "Cancel", EXIT);
 		ok = db_button(&b, 56 - 12, 10, 10, "Sign in", EXIT | DEFAULT);
@@ -2660,7 +2847,20 @@ again_phone:
 		set_status("Can't sign in here yet");
 		return;
 	}
+	if (ask == ECN_ASK_CODE) {
+		/* "Send it again" counts down the rest of a minute from the code's
+		   sending (a question with its hint is a new one) */
+		unsigned long gone;
+		if (ask_hint[0] || !code_sent_at)
+			code_sent_at = tos_ms();
+		gone = (tos_ms() - code_sent_at) / 1000;
+		if (gone < 60)
+			dlg_countdown(b.tree, again, (unsigned)(60 - gone), "Send again in %u:%02u", "Send it again");
+	}
 	r = signin_run(&b, title, field, cancel, ask == ECN_ASK_PHONE ? &country : 0, a, 32);
+	signin_qrb = 0;
+	if (again > 0)		/* its countdown ended before the tree goes: dlg_do would tick it in the next dialog */
+		dlg_countdown(b.tree, again, 0, "Send again in %u:%02u", "Send it again");
 	if (ask == ECN_ASK_PASSWORD)
 		for (field = 0; field < b.nlf; field++)
 			memset(b.lf[field].view, 0, sizeof(b.lf[field].view));
@@ -2672,8 +2872,14 @@ again_phone:
 		goto again_phone;
 	}
 	NF_LINE("ECHAT asked\n");
-	if (r == again) {		/* a new code */
+	if (r == again) {		/* a new code: the countdown from now */
+		code_sent_at = tos_ms();
 		svc[i].net->sign_in(svc[i].acct, ECN_ASK_CODE, "");
+		return;
+	}
+	if (r == qrb) {			/* a QR code instead: its token comes as a question */
+		qr_off[i] = 0;
+		svc[i].net->sign_in(svc[i].acct, ECN_ASK_QR, "");
 		return;
 	}
 	if (r != ok || !a[0]) {
