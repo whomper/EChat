@@ -33,6 +33,7 @@ help.getCdnConfig
 auth.sendCode
 auth.resendCode
 auth.signIn
+auth.signUp
 auth.checkPassword
 auth.exportLoginToken
 auth.importLoginToken

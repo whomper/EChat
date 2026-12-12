@@ -42,7 +42,7 @@ typedef struct {
 	size_t n;
 	unsigned char body[256];
 } REQ;
-enum { R_NONE, R_SALTS, R_PING, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_OTHER };
 
 struct ECN {
 	const ECN_HOST *h;
@@ -57,6 +57,9 @@ struct ECN {
 	uint64_t ack[ACKS];
 	int nack;
 	int got_salts, got_pong, said_online;
+	int inited;			/* initConnection went with a call this session */
+	int signed_in;			/* the key is an account's (kept with it) */
+	char phone[24], code_hash[80];
 	ECN_EVENT q[QLEN];
 	int qhead, qn;
 };
@@ -124,18 +127,19 @@ static uint64_t get64(const unsigned char *p)
 	return v;
 }
 
-#define KEYLEN (4 + 2 + 8 + 8 + 256)
+#define KEYLEN (4 + 2 + 8 + 8 + 256 + 1)
 
-/* "TGK1", the DC, test or not, the key's id, the salt, the key */
+/* "TGK2", the DC, test or not, the key's id, the salt, the key, signed in or not */
 static void key_save(ECN *n)
 {
 	unsigned char b[KEYLEN];
-	memcpy(b, "TGK1", 4);
+	memcpy(b, "TGK2", 4);
 	b[4] = (unsigned char)n->m.dc;
 	b[5] = (unsigned char)n->m.test;
 	put64(b + 6, n->m.auth_key_id);
 	put64(b + 14, n->m.salt);
 	memcpy(b + 22, n->m.auth_key, 256);
+	b[278] = (unsigned char)n->signed_in;
 	if (n->h->save)
 		n->h->save(KEYFILE, b, sizeof b);
 	memset(b, 0, sizeof b);
@@ -145,11 +149,12 @@ static void key_load(ECN *n)
 {
 	long len = 0;
 	unsigned char *b = n->h->load ? (unsigned char *)n->h->load(KEYFILE, &len) : 0;
-	if (b && len == KEYLEN && !memcmp(b, "TGK1", 4) && b[4] == n->m.dc && b[5] == n->m.test) {
+	if (b && len == KEYLEN && !memcmp(b, "TGK2", 4) && b[4] == n->m.dc && b[5] == n->m.test) {
 		n->m.auth_key_id = get64(b + 6);
 		n->m.salt = get64(b + 14);
 		memcpy(n->m.auth_key, b + 22, 256);
 		n->m.have_key = 1;
+		n->signed_in = b[278] == 1;
 	}
 	if (b) {
 		memset(b, 0, (size_t)len);
@@ -248,6 +253,155 @@ static void http_wait(ECN *n)
 	mtp_send(&n->m, b, tlw_len(&w), 0, 0);
 }
 
+/* ---------------- signing in ---------------- */
+
+static void ask(ECN *n, int what, const char *hint)
+{
+	ECN_EVENT ev;
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_SIGNIN;
+	ev.ask = what;
+	snprintf(ev.hint, sizeof ev.hint, "%s", hint ? hint : "");
+	push(n, &ev);
+}
+
+/* an API call: the first of a session goes inside invokeWithLayer(initConnection) */
+static int api_call(ECN *n, int kind, const unsigned char *q, size_t qn)
+{
+	unsigned char b[256];
+	const char *v;
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	if (!n->inited) {
+		tlw_int(&w, (uint32_t)TL_invokeWithLayer);
+		tlw_int(&w, TL_LAYER);
+		tlw_int(&w, (uint32_t)TL_initConnection);
+		tlw_int(&w, 0);				/* flags: no proxy, no params */
+		tlw_int(&w, (uint32_t)atol(setting(n, "api_id")));
+		v = setting(n, "device");
+		tlw_string(&w, v[0] ? v : "Atari");
+		v = setting(n, "system");
+		tlw_string(&w, v[0] ? v : "TOS");
+		v = setting(n, "app_version");
+		tlw_string(&w, v[0] ? v : "EChat");
+		tlw_string(&w, "en");			/* system_lang_code */
+		tlw_string(&w, "");			/* lang_pack */
+		tlw_string(&w, "en");			/* lang_code */
+	}
+	tlw_raw(&w, q, qn);
+	if (w.err)
+		return -1;
+	return send_req(n, kind, b, tlw_len(&w));
+}
+
+static void send_code(ECN *n)
+{
+	unsigned char b[200];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_auth_sendCode);
+	tlw_string(&w, n->phone);
+	tlw_int(&w, (uint32_t)atol(setting(n, "api_id")));
+	tlw_string(&w, setting(n, "api_hash"));
+	tlw_int(&w, (uint32_t)TL_codeSettings);
+	tlw_int(&w, 0);					/* no flash calls, no tokens */
+	api_call(n, R_SENDCODE, b, tlw_len(&w));
+}
+
+static void signed_in(ECN *n, const char *name)
+{
+	n->signed_in = 1;
+	key_save(n);
+	status(n, "Signed in");
+	ask(n, ECN_ASK_NONE, name);
+}
+
+/* auth.sentCode, or auth.authorization (signed in, or a new account's name wanted) */
+static void sign_in_answer(ECN *n, int kind, uint32_t id, TLR *r)
+{
+	TLOBJ o;
+	if (kind == R_SENDCODE && id == (uint32_t)TL_auth_sentCode) {
+		char hint[ECN_NAME];
+		TLR t;
+		uint32_t how;
+		long digits = 0;
+		if (tl_open(&o, r, TLT_auth_SentCode) || !tl_field(&o, TLF_auth_sentCode_type)) {
+			event_text(n, ECN_EV_ERROR, "Telegram: an answer EChat can't read.");
+			return;
+		}
+		t = *r;
+		how = tlr_int(&t);
+		if (how == 0x3dbb5986UL || how == 0xc000bba2UL || how == 0x5353e5a7UL)
+			digits = (long)tlr_int(&t);	/* the app's, an SMS's or a call's length */
+		if (!tl_field(&o, TLF_auth_sentCode_phone_code_hash)) {
+			event_text(n, ECN_EV_ERROR, "Telegram: an answer EChat can't read.");
+			return;
+		}
+		tlr_string(r, n->code_hash, sizeof n->code_hash);
+		snprintf(hint, sizeof hint, "%s%s%ld", how == 0x3dbb5986UL ? "in Telegram on another device" :
+			 how == 0xc000bba2UL ? "by SMS" : how == 0x5353e5a7UL ? "by a call" : "elsewhere",
+			 digits ? ", digits: " : "", digits);
+		if (!digits)
+			hint[strlen(hint) - 1] = 0;
+		ask(n, ECN_ASK_CODE, hint);
+		return;
+	}
+	if ((kind == R_SIGNIN || kind == R_SIGNUP) && id == (uint32_t)TL_auth_authorizationSignUpRequired) {
+		ask(n, ECN_ASK_NAME, "");
+		return;
+	}
+	if ((kind == R_SIGNIN || kind == R_SIGNUP) && id == (uint32_t)TL_auth_authorization) {
+		char name[ECN_NAME];
+		TLOBJ u;
+		name[0] = 0;
+		if (!tl_open(&o, r, TLT_auth_Authorization) && tl_field(&o, TLF_auth_authorization_user) &&
+		    !tl_open(&u, r, TLT_User) && tl_field(&u, TLF_user_first_name))
+			tlr_string(r, name, sizeof name);
+		memset(n->code_hash, 0, sizeof n->code_hash);
+		signed_in(n, name);
+		return;
+	}
+	event_text(n, ECN_EV_ERROR, "Telegram: an answer to signing in that EChat doesn't know.");
+}
+
+static void sign_in_error(ECN *n, int kind, int code, const char *msg)
+{
+	char t[160];
+	if (!strncmp(msg, "FLOOD_WAIT_", 11)) {
+		ECN_EVENT ev;
+		memset(&ev, 0, sizeof ev);
+		ev.type = ECN_EV_WAIT;
+		ev.seconds = atoi(msg + 11);
+		snprintf(ev.text, sizeof ev.text, "Telegram asks EChat to wait %d seconds.", ev.seconds);
+		push(n, &ev);
+		ask(n, kind == R_SENDCODE ? ECN_ASK_PHONE : ECN_ASK_CODE, "");
+		return;
+	}
+	if (!strcmp(msg, "SESSION_PASSWORD_NEEDED")) {
+		event_text(n, ECN_EV_ERROR, "Telegram: this account has two-step verification, which EChat can't "
+					    "do yet.");
+		return;
+	}
+	if (!strncmp(msg, "PHONE_MIGRATE_", 14) || !strncmp(msg, "NETWORK_MIGRATE_", 16) ||
+	    !strncmp(msg, "USER_MIGRATE_", 13)) {
+		snprintf(t, sizeof t, "Telegram: this number belongs to data centre %s, which EChat can't reach "
+				      "yet.", strrchr(msg, '_') + 1);
+		event_text(n, ECN_EV_ERROR, t);
+		return;
+	}
+	snprintf(t, sizeof t, "Telegram: %s.",
+		 !strcmp(msg, "PHONE_NUMBER_INVALID") ? "that phone number isn't valid" :
+		 !strcmp(msg, "PHONE_CODE_INVALID") ? "that code isn't right" :
+		 !strcmp(msg, "PHONE_CODE_EXPIRED") ? "the code has expired: ask for a new one" :
+		 !strcmp(msg, "PHONE_NUMBER_BANNED") ? "that phone number is banned" :
+		 !strcmp(msg, "FIRSTNAME_INVALID") ? "that name isn't accepted" :
+		 !strcmp(msg, "API_ID_INVALID") ? "this EChat's api_id isn't accepted" : msg);
+	event_text(n, ECN_EV_ERROR, t);
+	(void)code;
+	ask(n, kind == R_SENDCODE || !strcmp(msg, "PHONE_CODE_EXPIRED") ? ECN_ASK_PHONE :
+	    kind == R_SIGNUP ? ECN_ASK_NAME : ECN_ASK_CODE, "");
+}
+
 /* ---------------- what comes ---------------- */
 
 static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth);
@@ -286,16 +440,26 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 		inner = tlr_int(r);
 		if (!q)
 			break;
-		if (inner == (uint32_t)TL_rpc_error) {
-			char t[120], msg[80];
-			uint32_t code = tlr_int(r);
-			tlr_string(r, msg, sizeof msg);
-			snprintf(t, sizeof t, "rpc_error %lu %s", (unsigned long)code, msg);
-			say(n, t);
-		} else if (q->kind == R_SALTS && inner == (uint32_t)TL_future_salts) {
-			n->got_salts = 1;
+		{
+			int kind = q->kind;
+			q->kind = R_NONE;
+			if (kind >= R_SENDCODE)
+				n->inited = 1;		/* answered: initConnection went through */
+			if (inner == (uint32_t)TL_rpc_error) {
+				char t[120], msg[80];
+				uint32_t code = tlr_int(r);
+				tlr_string(r, msg, sizeof msg);
+				snprintf(t, sizeof t, "rpc_error %lu %s", (unsigned long)code, msg);
+				say(n, t);
+				if (kind >= R_SENDCODE)
+					sign_in_error(n, kind, (int)code, msg);
+			} else if (kind == R_SALTS && inner == (uint32_t)TL_future_salts) {
+				n->got_salts = 1;
+			} else if (kind == R_SENDCODE || kind == R_SIGNIN || kind == R_SIGNUP) {
+				r->p -= 4;
+				sign_in_answer(n, kind, inner, r);
+			}
 		}
-		q->kind = R_NONE;
 		break;
 	}
 	case TL_future_salts:			/* it comes bare too, not in an rpc_result */
@@ -396,6 +560,7 @@ static void online(ECN *n)
 {
 	n->state = S_ONLINE;
 	n->got_salts = n->got_pong = n->said_online = 0;
+	n->inited = 0;
 	check_session(n);
 }
 
@@ -459,12 +624,11 @@ static void session_slices(ECN *n)
 		if (!setting(n, "api_id")[0]) {
 			event_text(n, ECN_EV_ERROR,
 				   "Telegram: this EChat has no api_id yet, so it can't sign in. The connection works.");
+		} else if (n->signed_in) {
+			status(n, "Signed in");
+			ask(n, ECN_ASK_NONE, "");
 		} else {
-			ECN_EVENT ev;
-			memset(&ev, 0, sizeof ev);
-			ev.type = ECN_EV_SIGNIN;
-			ev.ask = ECN_ASK_PHONE;
-			push(n, &ev);
+			ask(n, ECN_ASK_PHONE, "");
 		}
 	}
 	if (n->kind == LINK_HTTP && tg_link_idle(&n->l))
@@ -529,7 +693,54 @@ static int tg_poll(ECN *n, ECN_EVENT *ev)
 }
 
 /* phase 1a, step 6 */
-static int tg_sign_in(ECN *n, int ask, const char *text) { (void)n; (void)ask; (void)text; return ECN_E_NOTYET; }
+/* the answer to an ECN_EV_SIGNIN: the phone number, the code, a new account's name */
+static int tg_sign_in(ECN *n, int what, const char *text)
+{
+	unsigned char b[256];
+	TLW w;
+	if (n->state != S_ONLINE || !n->said_online)
+		return ECN_E_STATE;
+	tlw_init(&w, b, sizeof b);
+	switch (what) {
+	case ECN_ASK_PHONE: {
+		int i, k = 0;
+		for (i = 0; text[i] && k < (int)sizeof n->phone - 1; i++)	/* digits only: "+44 7700 900123" */
+			if (text[i] >= '0' && text[i] <= '9')
+				n->phone[k++] = text[i];
+		n->phone[k] = 0;
+		if (k < 5)
+			return ECN_E_STATE;
+		send_code(n);
+		return ECN_OK;
+	}
+	case ECN_ASK_CODE:
+		if (!text[0]) {			/* "send it again": a new sendCode */
+			send_code(n);
+			return ECN_OK;
+		}
+		tlw_int(&w, (uint32_t)TL_auth_signIn);
+		tlw_int(&w, 1);				/* flags: phone_code there */
+		tlw_string(&w, n->phone);
+		tlw_string(&w, n->code_hash);
+		tlw_string(&w, text);
+		return api_call(n, R_SIGNIN, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+	case ECN_ASK_NAME: {
+		char first[ECN_NAME], *sp;
+		snprintf(first, sizeof first, "%s", text);
+		sp = strchr(first, ' ');
+		if (sp)
+			*sp++ = 0;
+		tlw_int(&w, (uint32_t)TL_auth_signUp);
+		tlw_int(&w, 0);
+		tlw_string(&w, n->phone);
+		tlw_string(&w, n->code_hash);
+		tlw_string(&w, first);
+		tlw_string(&w, sp ? sp : "");
+		return api_call(n, R_SIGNUP, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+	}
+	}
+	return ECN_E_NOTSUP;
+}
 static int tg_sign_out(ECN *n) { (void)n; return ECN_E_NOTYET; }
 static int tg_list(ECN *n, int off, int cnt) { (void)n; (void)off; (void)cnt; return ECN_E_NOTYET; }
 static int tg_open(ECN *n, const char *c, const char *b, int cnt) { (void)n; (void)c; (void)b; (void)cnt; return ECN_E_NOTYET; }

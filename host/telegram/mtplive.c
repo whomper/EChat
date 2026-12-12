@@ -8,9 +8,11 @@
  *   1. a fresh start: the auth key made in slices, kept (in memory here),
  *      then the session checked (get_future_salts, ping) until "Online";
  *   2. a second start with the kept key: "Online" without a key exchange.
- * Nothing is signed in without an api_id; with TG_API_ID set in the
- * environment the adapter asks for the phone number, and the check stops
- * there. The transport is MTProto's HTTP one by default (this container
+ * Nothing is signed in without an api_id. With one (TG_API_ID and
+ * TG_API_HASH from the environment, never printed; the stand-in's made-up
+ * pair under make itest) it signs in as a user would: a test number
+ * (99966 2 xxxx, DC 2's), a wrong code first, then the right one (22222), a
+ * name if the account is new; the second start finds itself signed in. The transport is MTProto's HTTP one by default (this container
  * passes only HTTP); MTPLIVE_TRANSPORT=tcp tries the TCP one.
  * usage: mtplive [DC_IP]   (default: test DC 2, 149.154.167.40)
  * Built with -DTG_STANDIN (build/itest_live) and MTPLIVE_STANDIN=1 it runs
@@ -132,10 +134,18 @@ static const char *h_setting(const char *name)
 		return server;
 	if (!strcmp(name, "standin"))		/* a stand-in DC (make itest): its own key, in a -DTG_STANDIN build */
 		return (v = getenv("MTPLIVE_STANDIN")) ? v : "";
-	if (!strcmp(name, "api_id"))		/* only whether it is set: never printed */
-		return getenv("TG_API_ID") && getenv("TG_API_ID")[0] ? "set" : "";
+	/* from the environment only, never printed; the stand-in takes any pair */
+	if (!strcmp(name, "api_id"))
+		return getenv("MTPLIVE_STANDIN") ? "12345" : (v = getenv("TG_API_ID")) ? v : "";
+	if (!strcmp(name, "api_hash"))
+		return getenv("MTPLIVE_STANDIN") ? "0123456789abcdef0123456789abcdef" : (v = getenv("TG_API_HASH")) ? v : "";
+	if (!strcmp(name, "app_version"))
+		return "mtplive";
 	return "";
 }
+
+static char phone[16];
+static int signed_in, wrong_given, asked_name;
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
 
@@ -161,10 +171,33 @@ static int run(const char *what, unsigned long limit_ms)
 				online |= !strcmp(ev.text, "Online");
 			} else if (ev.type == ECN_EV_ERROR) {
 				printf("  error  (%5lu ms): %s\n", ms_now() - t0, ev.text);
-				done = 1;
+				/* a wrong code is answered by asking again; anything else ends the run */
+				done = !strstr(ev.text, "code isn't right");
 			} else if (ev.type == ECN_EV_SIGNIN) {
-				printf("  sign-in asks for step %d (the phone number)\n", ev.ask);
-				done = 1;
+				const char *give = 0;
+				switch (ev.ask) {
+				case ECN_ASK_PHONE:
+					give = phone;
+					break;
+				case ECN_ASK_CODE:	/* a wrong code first: refused, asked again */
+					give = wrong_given++ ? "22222" : "11111";
+					break;
+				case ECN_ASK_NAME:
+					asked_name = 1;
+					give = "Ada Lovelace";
+					break;
+				case ECN_ASK_NONE:
+					printf("  signed in%s%s\n", ev.hint[0] ? " as " : "", ev.hint);
+					signed_in++;
+					done = 1;
+					break;
+				}
+				if (give) {
+					printf("  sign-in asks for step %d (%s): %s\n", ev.ask, ev.hint,
+					       ev.ask == ECN_ASK_PHONE ? "a test number" : give);
+					if (t->sign_in(n, ev.ask, give) != ECN_OK)
+						printf("  sign_in refused\n");
+				}
 			}
 		}
 		usleep(2000);
@@ -178,6 +211,7 @@ int main(int argc, char **argv)
 {
 	int bad = 0;
 	server = argc > 1 ? argv[1] : "149.154.167.40";
+	snprintf(phone, sizeof phone, "999662%04d", (int)(time(0) % 10000));
 	printf("mtplive: EChat's Telegram adapter against %s at %s\n",
 	       getenv("MTPLIVE_STANDIN") ? "the stand-in DC" : "the test DC", server);
 	bad |= run("1. a fresh start: the key made, then the session", 120000);
@@ -186,6 +220,12 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	bad |= run("2. again with the kept key", 60000);
+	if (h_setting("api_id")[0]) {
+		printf("signing in: %s, a wrong code refused %s, a new account's name %s\n",
+		       signed_in == 2 ? "both starts" : signed_in ? "the first start only" : "NOT",
+		       wrong_given >= 2 ? "yes" : "NO", asked_name ? "asked" : "not asked (an old account)");
+		bad |= signed_in != 2 || wrong_given < 2;
+	}
 	printf("mtplive: %s\n", bad ? "FAIL" : "PASS");
 	return bad;
 }

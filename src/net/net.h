@@ -46,7 +46,8 @@ enum {
 	ECN_ASK_PASSWORD,		/* a password (hint: the account's own hint) */
 	ECN_ASK_QR,			/* show text as a QR code (hint: the text), wait */
 	ECN_ASK_USER,			/* a user name and a password, together */
-	ECN_ASK_SERVER			/* a server address (networks with many servers) */
+	ECN_ASK_SERVER,			/* a server address (networks with many servers) */
+	ECN_ASK_NAME			/* a new account's name: "First Last" (Telegram's sign-up) */
 };
 
 /* ---------------- what the program lends an adapter ---------------- */

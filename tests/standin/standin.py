@@ -193,8 +193,11 @@ C = dict(
     new_session_created=0x9ec20908, get_future_salts=0xb921bd04, future_salts=0xae500895,
     future_salt=0x0949d9dc, ping=0x7abe77ec, ping_delay_disconnect=0xf3427b8c, pong=0x347773c5,
     http_wait=0x9299359f, bad_server_salt=0xedab447b, invokeWithLayer=0xda9b0d0d,
-    initConnection=0xc1cd5ea9,
+    initConnection=0xc1cd5ea9, auth_sendCode=0xa677244f, auth_signIn=0x8d52a951, auth_signUp=0xaac7b717,
+    codeSettings=0xad253d78, auth_sentCode=0x5e002502, auth_sentCodeTypeApp=0x3dbb5986,
+    auth_authorization=0x2ea2c0d4, auth_authorizationSignUpRequired=0x44747e9a, user=0xb1b8cc83,
 )
+CODE = "22222"          # the code every phone gets, as Telegram's test DC 2 gives its 99966 2 xxxx numbers
 NAME = {v: k for k, v in C.items()}
 
 LOG = sys.stdout
@@ -218,6 +221,9 @@ class DC:
         self.sessions = {}          # (auth_key_id, session_id) -> Session
         self.last_id = 0
         self.calls = []             # what the client asked, for the rigs: (name, ...)
+        self.accounts = {}          # phone -> dict(id, first, last)
+        self.codes = {}             # phone_code_hash -> phone
+        self.signed = {}            # auth_key_id -> the account's phone
 
     def msg_id(self, answer):
         """a server's msg_id: 1 mod 4 for an answer, 3 for others, rising"""
@@ -384,7 +390,54 @@ class Session:
             r.int()
             self.handle(r, mid)
         elif cid == C["initConnection"]:
-            self.error(mid, 400, "METHOD_NOT_IN_STANDIN")
+            flags, api_id = r.int(), r.int()
+            for _ in range(6):
+                r.bytes()               # device, system, app version, languages
+            if flags & 3:
+                self.error(mid, 400, "INIT_CONNECTION_FIELDS_NOT_IN_STANDIN")
+                return
+            self.api_id = api_id
+            self.handle(r, mid)
+        elif cid == C["auth_sendCode"]:
+            phone, api_id, api_hash = r.bytes().decode(), r.int(), r.bytes()
+            if not api_id or len(api_hash) != 32:
+                self.error(mid, 400, "API_ID_INVALID")
+                return
+            if not phone.isdigit() or len(phone) < 5:
+                self.error(mid, 400, "PHONE_NUMBER_INVALID")
+                return
+            h = os.urandom(9).hex()
+            self.dc.codes[h] = phone
+            self.result(mid, i32(C["auth_sentCode"]) + i32(0) + i32(C["auth_sentCodeTypeApp"]) + i32(len(CODE)) +
+                        tlbytes(h.encode()))
+        elif cid in (C["auth_signIn"], C["auth_signUp"]):
+            flags = r.int()
+            phone, h = r.bytes().decode(), r.bytes().decode()
+            if self.dc.codes.get(h) != phone:
+                self.error(mid, 400, "PHONE_CODE_EXPIRED")
+                return
+            if cid == C["auth_signIn"]:
+                code = r.bytes().decode() if flags & 1 else ""
+                if code != CODE:
+                    self.error(mid, 400, "PHONE_CODE_INVALID")
+                    return
+                if phone not in self.dc.accounts:
+                    self.result(mid, i32(C["auth_authorizationSignUpRequired"]) + i32(0))
+                    return
+            else:
+                first, last = r.bytes().decode(), r.bytes().decode()
+                if not first.strip():
+                    self.error(mid, 400, "FIRSTNAME_INVALID")
+                    return
+                self.dc.accounts[phone] = dict(id=1000 + len(self.dc.accounts), first=first, last=last)
+            a = self.dc.accounts[phone]
+            self.dc.codes.pop(h, None)
+            self.dc.signed[self.kid] = phone
+            self.dc.calls.append(("signed_in", phone))
+            user = (i32(C["user"]) + i32(1 << 0 | 1 << 1 | 1 << 2 | 1 << 4 | 1 << 10) + i32(0) + i64(a["id"]) +
+                    i64(0x5eed) + tlbytes(a["first"].encode()) + tlbytes(a["last"].encode()) +
+                    tlbytes(phone.encode()))
+            self.result(mid, i32(C["auth_authorization"]) + i32(0) + user)
         else:
             self.error(mid, 400, "METHOD_NOT_IN_STANDIN")
 
