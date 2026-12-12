@@ -81,15 +81,14 @@ figures scale by about 0.64, and the DSP's don't change.
 
 ## 5. common/ (for the hub)
 
-- **`patches/0001-common-TLS.OVL-s-cryptography-on-its-own-tlscrypto-f.patch`** (against AERA-Atari
-  8bd99ce): `src/tlscrypto.c/.h` and nine TLS.OVL entries at the table's end.
+- **The first patch** (against AERA-Atari 8bd99ce; landed 12 Dec 2026 as 7ff91108): `src/tlscrypto.c/.h` and nine TLS.OVL entries at the table's end.
   - The entries: `tlsc_sha1`, `tlsc_sha256`, `tlsc_sha512`, `tlsc_aes_ige`, `tlsc_modexp` (the DSP, then
     rsa030.c, then i31), `tlsc_modexp_by`, and `tlsc_pbkdf2_begin`/`step`/`end`.
   - All three TLS.OVL builds succeed: +1.6 KB.
   - EChat's tests run through it on the build machine (`host/crypto_tlsc.c`).
-  - VERSION and the `.ovl` files are left for `make release` (1.26).
-- **`patches/0002-common-the-DSP-s-x-e-mod-n-for-any-exponent-rsa.a56-.patch`** (on top of 0001; written
-  10 Dec 2026 at the hub's request): `rsa.a56` takes the exponent in chunks of 23 bits.
+  - TLS.OVL 1.26 carries both (AERA-Atari 768ed567).
+- **The second patch** (on top of the first; written 10 Dec 2026 at the hub's request; landed 12 Dec 2026
+  as 19334ced): `rsa.a56` takes the exponent in chunks of 23 bits.
   - The streamed mode is signalled by bit 23 of ecnt, which no host sets today. Without it, the program runs
     as before.
   - `src/dspmodexp.c` is portable and works through a port; `dsp_modexp()` is added at the end of

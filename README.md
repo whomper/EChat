@@ -48,7 +48,7 @@ make test       # unit tests on this computer
 make dist       # dist/ECHAT-x.y.zip, as on the Releases page
 ```
 
-`make` fetches AERA-Atari's common into `build/aera` (`tools/fetch-common.sh`) when it is not there.
+`common/` is AERA-Atari's shared code, brought up to date with `tools/sync-common.sh`.
 `binary/` and `dist/` are what make builds; they are never committed, and a build changes no tracked
 file. A release: `tools/bump.py`, commit and push, then **Actions > Release > Run workflow** on `main`
 with what is new. Builds in between are never handed out: to try a change, release it.
@@ -62,6 +62,7 @@ host/telegram/      the build machine's side: crypto for the tests, the live che
 tests/              host unit tests; tests/tgbench, the measuring program and its Hatari rig
 tools/              the TL generator, the version bump, common's fetch
 ci/                 the TDLib build for the Gateway (arm64, armhf, amd64)
+common/             AERA-Atari's shared code (TLS.OVL, the Atari runtime, the DSP)
 docs/               the design (DESIGN.md) and phase 0's report (PHASE0.md)
 ```
 

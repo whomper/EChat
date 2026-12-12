@@ -10,19 +10,12 @@ SAN = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextr
 B = build
 TG = src/net/telegram
 TGT = tools/telegram
-# common: AERA-Atari's, fetched at tools/common.pin with patches/ on top
-# (tools/fetch-common.sh) until it is a subtree here
-COMMON ?= build/aera/common
+# common/: AERA-Atari's shared code, a subtree (tools/sync-common.sh)
+COMMON ?= common
 VERSION_STR := $(shell cat VERSION)
 
 all: binary/TGBENCH.TOS
 
-ifeq ($(COMMON),build/aera/common)
-ifeq ($(wildcard $(COMMON)/src/tlscrypto.c),)
-$(info fetching common: tools/fetch-common.sh)
-$(if $(shell tools/fetch-common.sh >&2 && echo ok),,$(error tools/fetch-common.sh failed))
-endif
-endif
 
 # ---- TGBENCH: TGB030.PRG, the 68030's, as a TOS program ----
 binary/TGBENCH.TOS: FORCE $(TG)/tl_gen.c
@@ -72,7 +65,7 @@ $(B)/libbear.a: $(BEAR_OBJ)
 $(B)/test_mtp: tests/telegram/mtp/test_mtp.c $(MTP_SRC) $(TG)/mtp.h $(TG)/mtp_crypto.h $(B)/libbear.a | $(B)
 	$(CC) $(SAN) $(HOSTINC) -o $@ tests/telegram/mtp/test_mtp.c $(MTP_SRC) $(B)/libbear.a
 
-# the same tests through common's tlscrypto.c (TLS.OVL 1.26's entries: patches/0001)
+# the same tests through common's tlscrypto.c (TLS.OVL 1.26's entries)
 TLSC_SRC = $(MTP_CORE) host/telegram/crypto_tlsc.c $(COMMON)/src/tlscrypto.c
 $(B)/test_mtp_tlsc: tests/telegram/mtp/test_mtp.c $(TLSC_SRC) $(TG)/mtp.h $(TG)/mtp_crypto.h $(B)/libbear.a | $(B)
 	$(CC) $(SAN) $(HOSTINC) -I$(COMMON)/src -o $@ tests/telegram/mtp/test_mtp.c $(TLSC_SRC) $(B)/libbear.a

@@ -4,7 +4,7 @@
 CROSS   ?= m68k-linux-gnu-
 CC      := $(CROSS)gcc
 GCCINC  := $(shell $(CC) -print-file-name=include 2>/dev/null)
-COMMON  ?= ../../build/aera/common
+COMMON  ?= ../../common
 VERSION_STR := $(shell cat ../../VERSION 2>/dev/null)
 A       := $(COMMON)/atari
 S       := $(COMMON)/src

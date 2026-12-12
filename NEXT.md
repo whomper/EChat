@@ -24,9 +24,6 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
 
 ## Waiting on others
 
-- **The hub:** `patches/0001` (TLS.OVL's crypto on its own) and `patches/0002` (the DSP's modexp for any
-  exponent) are for AERA-Atari's common. They `git am` onto 8bd99ce. The hub reviews them on Saturday, lands
-  them and makes TLS.OVL 1.26.
 - **The owner:** the Telegram api_id, as `TG_API_ID` and `TG_API_HASH` in the environment's settings, never
   in a file. Sign-in waits for it; everything else goes on without it.
 
@@ -42,8 +39,8 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
    - The owner runs it and sends `TGBENCH.LOG`. Its `dsp_modexp` and `dsp e=...` lines settle the DSP's
      real time: Hatari gives 1.5 or 3.1 s per 320-bit exponentiation.
 2. **The repository the family's way:** README (G 1.4), CLAUDE.md and the help file's skeleton
-   (`docs/GUIDE.md`) are in (12 Dec). Left: `common/` as a subtree from AERA-Atari, once 0001 and 0002
-   have landed, with `tools/sync-common.sh`; the icon and the screenshot, once there is a window.
+   (`docs/GUIDE.md`) are in (12 Dec). `common/` is a subtree since 12 Dec. Left: the icon and the screenshot, once
+   there is a window.
 3. **Phase 1a, in this order:**
    1. The Atari build: ECHAT.PRG, the 68030 program with TLS.OVL 1.26 and PIC.OVL. Telegram's adapter
       sizes `MTP_MAXPACKET` to 64 KB parts.
@@ -62,9 +59,7 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
 
 - This container's network passes only HTTP on ports 80 and 443. The live tests use MTProto's HTTP
   transport (`host/telegram/mtplive.c`).
-- `make` and `make test` take common from `build/aera/common`: `tools/fetch-common.sh` fetches AERA-Atari at
-  `tools/common.pin` and applies `patches/` on top (the Makefile runs it when common is missing).
-  `COMMON=` points elsewhere. Once 0001 and 0002 have landed, common becomes a subtree (step 2) and the pin,
-  the script and `patches/` go.
+- `common/` is a subtree of AERA-Atari's `common` branch (713dab29 on 12 Dec, TLS.OVL 1.26 with
+  tlscrypto and the DSP's modexp); `tools/sync-common.sh` brings it up to date.
 - TDLib must be built in `debian:bullseye` (taken from archive.debian.org): a library built on Ubuntu
   24.04 won't load on Pi OS.
