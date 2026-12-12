@@ -41,6 +41,7 @@ RETURN, TAB, DOWN, UP, ESC = 0x1c, 0x0f, 0x50, 0x48, 0x01
 
 INF = """[OPTIONS]\r
 NATFEATS=1\r
+TZ=UTC\r
 [SERVICES]\r
 TELEGRAM=1\r
 [TELEGRAM]\r
@@ -149,6 +150,7 @@ def run(work, spec, transport):
     w = os.path.join(work, spec.replace(":", "-") + "-standin")
     shutil.rmtree(w, ignore_errors=True)
     tcp, http = standin.serve()
+    os.makedirs(work, exist_ok=True)
     standin.LOG = open(os.path.join(work, "standin.log"), "a")
     r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
     print("ECHATT on %s, %s to the stand-in" % (r.m.describe(), transport))
@@ -185,16 +187,15 @@ def run(work, spec, transport):
         r.expect(any("Atari Club" in l and " 1 " in l for l in rows), "Atari Club's row, one unread")
         r.expect(any("Ann Levi" in l for l in rows), "Ann's row")
         r.expect(not any("Falcon News" in l for l in rows), "the broadcast channel left out")
-        # 3. Ann's chat: down the list to her row, Return
-        titles = []
-        for l in rows:
-            t = l.split(" ", 5)[5] if len(l.split(" ", 5)) > 5 else ""
-            if t not in titles:
-                titles.append(t)
-        for _ in range(titles.index("Ann Levi") if "Ann Levi" in titles else 0):
-            r.key(DOWN)
-        r.key(RETURN)
-        r.expect(r.wait(lambda l: l.startswith("ECHAT open") and "u2001" in l, 30), "Ann's chat opened")
+        # 3. Ann's chat: Tab moves the list's cursor a row; Return, with the reply line empty, opens it
+        opened = None
+        for _ in range(len(rows) + 2):
+            r.key(TAB)
+            r.key(RETURN)
+            opened = r.wait(lambda l: l.startswith("ECHAT open"), 20)
+            if opened and "u2001" in opened:
+                break
+        r.expect(opened and "u2001" in opened, "Ann's chat opened from the list")
         msgs = []
         while True:
             l = r.wait(lambda l: l.startswith("ECHAT msg "), 10)

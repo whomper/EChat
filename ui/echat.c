@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * EChat - the window: an unofficial client using the Telegram API, for the
- * Atari ST, STE, TT, Falcon and FireBee.
+ * EChat - the window: chats on your Atari (ST, STE, TT, Falcon and
+ * FireBee), through the services this build has (src/net/nets.c).
  *
  * A single GEM window, ClaudeST's (its st/claudest.c, copied: the family's
  * window, never drawn from words; decided 9 Nov 2026): the chat list on the
@@ -10,9 +10,11 @@
  * status area at the bottom left. Its menus, About box, Font dialog,
  * Settings, Hebrew, help, iconify and keys are ClaudeST's and common's.
  * ClaudeST's bridge (its line protocol to the Gateway) is replaced by
- * EChat's networks: the window knows only src/net/net.h, and reaches
- * Telegram through ecn_find("telegram") and the Atari's ECN_HOST
- * (atari/echat_host.c), a slice of work on every event turn.
+ * EChat's services: the window knows only src/net/net.h. It runs every
+ * service of ecn_nets[] that ECHAT.INF switches on ([SERVICES]), each one
+ * account lent the Atari's ECN_HOST (atari/echat_host.c), a slice of each
+ * one's work on every event turn. No service is named here: their names,
+ * words and settings are their own.
  */
 #include <string.h>
 #include <stdlib.h>
@@ -46,8 +48,10 @@
 #include "tooltip.h"
 #include "dlgbuild.h"
 #include "settings.h"
+#include "field.h"
 #include "charset.h"
 #include "ctime.h"
+#include "tz.h"
 #include "secret.h"
 #include "net.h"
 #include "echat_host.h"
@@ -74,6 +78,7 @@
 void tls_ovl_dsp(int ec, int use);
 int tls_ovl_load(char *err, int errlen);
 extern char tls_ovl_path[200];
+extern int tls_tz_minutes;		/* its clock's zone (tls_ovl.c) */
 
 
 /* copy at most n-1 characters and always end the string (ClaudeST's;
@@ -174,6 +179,9 @@ static short status_y;
 #define HEAD_FX   8		/* a date heading with too few colours for grey: underlined */
 #define MK_CODE   0x13		/* a line of a code block, in blue */
 #define MK_INL    0x14		/* starts or ends inline code, in red */
+#define MK_CENTRE 0x15		/* a centred paragraph: a day's heading, a service line */
+#define MK_ROLE   0x16		/* a message's paragraph: its role ('A' theirs, 'U' yours) follows */
+#define TIMEW     9		/* a message's time at its last line's end: "10:42 \x08\x08" */
 
 static char *tb;
 static long tlen, tcap;
@@ -193,6 +201,7 @@ typedef struct {
 #define L_TYPE   0x0f
 #define L_INL    0x20		/* the line starts inside inline code */
 #define L_RTL    0x40		/* line of a right-to-left (Hebrew) paragraph */
+#define L_CENTRE 0x80		/* centred (MK_CENTRE) */
 
 static LINE *lines;
 static short nlines, maxlines;
@@ -204,16 +213,19 @@ static long hdr_off;		/* begin_message's last header in tb */
 static short last_slider_pos = -1, last_slider_size = -1;
 static short slider_due;	/* the slider is set in a pass that draws nothing else */
 
-/* the chat list (DESIGN 5.1): the network's chat rows (ECN_EV_CHAT), each
+/* the chat list (DESIGN 5.1): the services' chat rows (ECN_EV_CHAT), each
    drawn as two lines, the bold name and the time, then the last message
-   and the unread count */
+   and the unread count; pinned chats first, then the newest. A row is its
+   service's and its id (ids are unique only within a service) */
 typedef struct {
 	char id[ECN_ID];
+	short svc;			/* the service it came from (svc[]) */
 	char label[ECN_NAME];		/* the chat's name, in the Atari's characters */
 	char preview[ECN_NAME];		/* its last message, a line */
 	char when[8];			/* "10:42", "Tue", "12/11" */
+	int64_t time;			/* of its last message: the list's order */
 	short unread;
-	char pinned, muted;
+	char pinned, muted, group;
 	char heading;			/* 0: EChat's list has no date headings (ClaudeST's code keeps the test) */
 } ITEM;
 
@@ -222,17 +234,44 @@ static ITEM items[MAXITEMS];
 static short nitems, list_top;
 static short lcur = -1;			/* keyboard cursor in the list */
 static short menu_target = -1;		/* item the open popup menu acts on */
+static short list_hold;			/* a press or a menu on the list: its rows don't move */
+static short resort_due;		/* a row changed: the list put in order when nothing holds it */
 static char notice[64];			/* a passing message (in grey, the header's right) */
 static long notice_until;
 static short title_cut;			/* the chat title didn't fit */
 static short title_xr;			/* where the title area ends */
 static char list_title[48] = "Chats";
-static char cur_id[ECN_ID];		/* the open chat */
+static char cur_id[ECN_ID];		/* the open chat: its id */
+static short cur_svc = -1;		/* and its service */
+static short cur_group;			/* a group: senders' names over their runs */
 static char chat_title[ECN_NAME];
-static char status[64] = "Starting...";
+static char status[96] = "Starting...";
 static short online;
 static short win_icon;			/* shown as EChat's icon (WM_ICONIFY) */
 static short norm_x, norm_y, norm_w, norm_h;	/* where it was before */
+
+/* the open chat's messages (DESIGN 5.1), in the order of their ids (older
+   ones loaded later go above), one of each id: tb is made from them
+   (render_pane) */
+typedef struct {
+	char id[ECN_ID], reply_to[ECN_ID];
+	char from[ECN_NAME];		/* the sender, Atari characters; "" yours */
+	int64_t time;
+	unsigned flags;			/* ECN_MSG_... */
+	short kind;			/* ECN_KIND_... */
+	char *text;			/* Atari characters (malloc), 0 none */
+	long beg, end;			/* its paragraphs in tb, as last made */
+} MSG;
+#define MAXMSG 160
+static MSG msgs[MAXMSG];
+static short nmsg;
+static char read_upto[ECN_ID];		/* the other side read up to (ECN_EV_READ) */
+static short pane_due;			/* the messages changed: tb made again */
+static short new_in;			/* messages of the open chat this turn */
+static char marked[ECN_ID];		/* mark_read sent up to */
+/* replying (5.1): to this message of the open chat, its sender's name */
+static char reply_id[ECN_ID], reply_name[ECN_NAME];
+static short reply_x0 = -1;		/* where the reply bar's x is, for a click */
 
 /* input line */
 #define INMAX 1000
@@ -273,20 +312,39 @@ static struct {
 static short text_diff;			/* draw_text: rows as shown are left alone */
 static short pending_scroll;		/* lines auto-scrolled since last redraw */
 
-/* the network (src/net/net.h): Telegram's adapter, one account */
-static const ECN_NET *net;
-static ECN *acct;
+/* the services (src/net/nets.c's ecn_nets[]): each one switched on in
+   ECHAT.INF's [SERVICES] runs one account; its section ([NAME]) holds its
+   settings, handed to echat_set before its create (net.h's names: the
+   keys in lower case). echat_host.c keeps one table of settings for all:
+   the tables per service come with the second service */
+#define NSVC 4
+#define SVC_SETS 8
+static struct {
+	const ECN_NET *net;
+	ECN *acct;
+	short on;			/* switched on ([SERVICES] NAME=1) */
+	short dsp;			/* Settings > its page: the DSP for the key exchange */
+	short gateway;			/* through the Gateway (phase 1b): 0 for now */
+	short online, signed_in;
+	char status[64];		/* its own words, Atari characters */
+	short nset;
+	char key[SVC_SETS][16], val[SVC_SETS][64];	/* its INF section, as read */
+} svc[NSVC];
+static short nsvc;			/* the services this build has */
+static short last_svc = -1;		/* the one that spoke last (the status line) */
 static long ticks;			/* turns of the event loop */
 static short net_started;		/* net_begin ran (after the first draw) */
 static short crypto_ok;			/* TLS.OVL 1.28's crypto: asked once, kept (G 7.4) */
-/* the network's settings (ECHAT.INF: TRANSPORT=, TEST=, SERVER=), handed
-   to the adapter with echat_set; the api_id is never in the INF */
-static char set_transport[8], set_server[64];
-static short set_test;
-static short use_dsp = 1;		/* Settings > Connection: the DSP for the key exchange */
-/* the open chat's messages: who wrote the run shown last (a header goes
-   over each run: DESIGN 5.1), and "Loading..." shown until the first */
-static char last_from[ECN_NAME + 2];
+static short secret_done;
+/* a pause a service asked for (ECN_EV_WAIT): its words on the status
+   line until then */
+static char wait_text[96];
+static unsigned long wait_until;
+/* the time zone: TZ= in ECHAT.INF (an IANA name, "Europe/London"), else
+   the environment's TZ, else UTC (common's tz.c) */
+static char tz_name[40];
+static const TZONE *zone;
+/* "Loading..." shown until the open chat's first message */
 static short loading_shown;
 
 static void save_config(void);
@@ -385,6 +443,11 @@ static void log_menu(void)
 	if (o >= 0)
 		menu_icheck(mb.tree, o, log_on);
 }
+
+/* the status line's words: the service that spoke last, its title with
+   them where several are on; a pause asked for, while it lasts; none on,
+   where to switch one on */
+static void status_update(void);
 
 static void set_status(const char *s)
 {
@@ -985,7 +1048,7 @@ static void layout(void)
 
 	row_h = ch + (ch >= 16 ? 4 : 2);
 	title_h = ch + (ch >= 16 ? 8 : 4);
-	input_h = ch + (ch >= 16 ? 10 : 6);
+	input_h = ch + (ch >= 16 ? 10 : 6) + (reply_id[0] ? ch + 2 : 0);	/* "Reply to" over it (5.1) */
 
 	px = wx + sb_w + 1;
 	pw = ww - sb_w - 1;
@@ -1121,14 +1184,26 @@ static void draw_status(short full)
 	vswr_mode(vh, 2);
 }
 
+/* grey words (DESIGN 5.1: times, service lines, the muted mark): TOS's
+   dark grey where the screen has it, else the light effect, as ClaudeST's
+   grey lines */
+static void grey_text(short x, short y, const char *s, short n)
+{
+	if (ncolors >= 16)
+		text(x, y, s, n, 0, tos_pen[9]);
+	else
+		text(x, y, s, n, 2, 1);
+}
+
 /* a chat-list row's words, in its two lines (DESIGN 5.1): the name in
-   bold and the time at the right, then the last message and the unread
-   count. sel: the row is chosen, its words white on the selection's
-   colour (fg 0); fast, on TOS's own screen in monochrome, they are drawn
-   black and the row turned over after (ClaudeST's way, scr_xor) */
+   bold and the time at the right, ClaudeST's diamond for a pinned chat
+   before it; then the last message, the muted mark (the Atari's bell,
+   0x0A) and the unread count. fg 0: the row is chosen, white on the
+   selection's colour; fast, on TOS's own screen in monochrome, black and
+   the row turned over after (ClaudeST's way, scr_xor) */
 static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 {
-	short lmaxc = (lr + 1 - x) / cw, wn = strlen(it->when), n, un = 0, k;
+	short lmaxc = (lr + 1 - x) / cw, wn = strlen(it->when), n, un = 0, k, mn = it->muted ? 2 : 0;
 	short y1 = y + (lrow_h - 2 * ch) / 2 - 1, y2 = y1 + ch;
 	char u[8];
 
@@ -1139,10 +1214,14 @@ static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 	if (n > k)
 		n = k > 0 ? k : 0;
 	text_bidi(x, y1, it->label, n, 1, fg, lr - 1 - (wn ? (wn + 1) * cw : 0) - (it->pinned ? 2 * cw : 0));
-	if (wn)
-		text(lr + 1 - wn * cw, y1, it->when, wn, 0, fg);
+	if (wn) {
+		if (fg)
+			grey_text(lr + 1 - wn * cw, y1, it->when, wn);
+		else
+			text(lr + 1 - wn * cw, y1, it->when, wn, 0, 0);
+	}
 	if (it->pinned) {
-		/* a small filled diamond: pinned (ClaudeST's) */
+		/* a small filled diamond: pinned (ClaudeST's mark) */
 		short cx = lr + 1 - (wn ? wn + 1 : 0) * cw - cw + 3, cy = y1 + ch / 2, j;
 		for (j = 0; j <= 3; j++) {
 			line(cx - 3 + j, cy - j, cx + 3 - j, cy - j, fg ? accent() : 0);
@@ -1157,10 +1236,17 @@ static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 			un = 0;
 	}
 	n = strlen(it->preview);
-	k = lmaxc - (un ? un + 1 : 0);
+	k = lmaxc - (un ? un + 1 : 0) - mn;
 	if (n > k)
 		n = k > 0 ? k : 0;
-	text_bidi(x, y2, it->preview, n, it->muted ? 2 : 0, fg, lr - 1 - (un ? (un + 1) * cw : 0));
+	text_bidi(x, y2, it->preview, n, it->muted ? 2 : 0, fg, lr - 1 - (un ? (un + 1) * cw : 0) - mn * cw);
+	if (it->muted) {
+		short mx = lr + 1 - (un ? un + 1 : 0) * cw - 2 * cw;
+		if (fg)
+			grey_text(mx, y2, "\x0a", 1);
+		else
+			text(mx, y2, "\x0a", 1, 0, 0);
+	}
 	if (un)
 		text(lr + 1 - un * cw, y2, u, un, it->muted ? 2 : 1, fg);
 }
@@ -1226,13 +1312,11 @@ static void draw_sidebar(void)
 				line(box[2], box[3], box[0], box[3], 1);
 				line(box[0], box[3], box[0], box[1], 1);
 			}
-			/* a dot in the left margin for an unread chat (ClaudeST's
-			   "updated since last read" dot, blue) */
-			if (it->unread > 0) {
-				short ry = sys_ch >= 16 ? 2 : 1, dx = wx + (cw + 2) / 2, dy = y + lrow_h / 2 - 1;
-				short colour = ncolors >= 16;
-				ring(dx, dy, 2, ry, 2, 100, sel ? 0 : colour ? tos_pen[4] : accent(), 0, 0, 0);
-			}
+			/* an unread chat: a bar at its left edge (5.1), the
+			   family's blue (theme's selection colour), black in
+			   monochrome; white over a chosen row */
+			if (it->unread > 0)
+				fill(wx + 1, y - 1, wx + 3, y + lrow_h - 3, sel ? 0 : colour ? pen[P_SEL] : 1);
 		}
 		if (list_top + i == lcur) {
 			short x1 = wx + 3, x2 = lr + 1, y1 = y - 2, y2 = y + lrow_h - 2;
@@ -1272,24 +1356,77 @@ static void text_font_as(short id, short w, short h);
 static void draw_title(void)
 {
 	short n = strlen(chat_title), maxc = pw / cw - 2, xr = px + pw;
-	short ty0 = wy + (title_h - ch) / 2;
+	short ty0 = wy + (title_h - ch) / 2, badge = hebrew_kbd ? 4 : 0;
+	const char *t = notice[0] ? notice : cur_id[0] && cur_group ? "group" : 0;
+	short tl = t ? strlen(t) : 0;
 
 	fill(px, wy, px + pw - 1, wy + title_h, 0);
+	maxc -= badge;
 	title_cut = n > maxc;
-	title_xr = xr;
+	title_xr = xr - badge * cw;
 	if (n > maxc)
 		n = maxc;
 	text_bidi(tx, ty0, chat_title, n, 1, 1, 0);
-	{
-		/* a passing notice, right-aligned, in grey */
-		const char *t = notice[0] ? notice : 0;
-		short tl = t ? strlen(t) : 0;
-		if (t && tl <= maxc - n - 1)	/* whole, or not at all */
-			text(xr - (tl + 1) * cw, ty0, t, tl, 2, 1);
-	}
+	/* a passing notice, else "group", right-aligned in grey: whole, or
+	   not at all */
+	if (t && tl <= maxc - n - 1)
+		grey_text(title_xr - (tl + 1) * cw, ty0, t, tl);
+	/* the keyboard types Hebrew: the family's badge at the right end of
+	   the window's info line, here the chat's header (5.8; common's
+	   hebrew_badge_right; nothing while it is off) */
+	hebrew_badge_right(vh, px + 1, wy + 1, pw - 2, title_h - 2, 1);
 	line(px, wy + title_h, px + pw - 1, wy + title_h, 1);
 }
 
+/* the message whose paragraphs hold tb's offset off, else -1 */
+static short msg_at(long off)
+{
+	short lo = 0, hi = nmsg - 1;
+	while (lo <= hi) {
+		short m = (lo + hi) / 2;
+		if (off < msgs[m].beg)
+			hi = m - 1;
+		else if (off >= msgs[m].end)
+			lo = m + 1;
+		else
+			return m;
+	}
+	return -1;
+}
+
+static int id_cmp(const char *a, const char *b);
+
+/* a message's last line: its time at the right in grey (5.1), and yours
+   ticked: \x08 (the Atari's check mark) sent, two read */
+static void draw_time(short li, short y)
+{
+	short m = msg_at(lines[li].off), n;
+	char t[TIMEW + 1];
+	DT d;
+	if (m < 0 || (li + 1 < nlines && lines[li + 1].off < msgs[m].end))
+		return;
+	ct_split(zone ? tz_to_local(zone, (CTIME)(msgs[m].time / 60)) : (CTIME)(msgs[m].time / 60), &d);
+	snprintf(t, sizeof(t), "%02d:%02d", d.hour, d.min);
+	if (msgs[m].flags & ECN_MSG_OUT) {
+		short read = (msgs[m].flags & ECN_MSG_READ) || (read_upto[0] && id_cmp(msgs[m].id, read_upto) <= 0);
+		strcat(t, msgs[m].flags & ECN_MSG_SENDING ? "" : read ? " \x08\x08" : " \x08");
+	}
+	n = strlen(t);
+	grey_text(tx + (cols - TIMEW) * cw, y, t, n);
+}
+
+/* a group's sender's colour (5.1): one of six by the name, the same name
+   always the same; black where there are too few (and underlined) */
+static short sender_pen(const char *name, short n)
+{
+	static const short six[6] = { 2, 3, 4, 5, 7, 9 };
+	unsigned short h = 0;
+	if (ncolors < 16)
+		return 1;
+	while (n-- > 0)
+		h = (unsigned short)(h * 31 + (u8)*name++);
+	return tos_pen[six[h % 6]];
+}
 
 /* row r of the chat (line li) at y: from column col on when it only grew,
    else the whole row, its ground first */
@@ -1313,29 +1450,36 @@ static void draw_row(short r, short li, short y, short col)
 	l = &lines[li];
 	x = tx;
 	if ((l->kind & L_TYPE) == L_HEADER) {
-		/* the header's words after its mark and role: the sender and the
-		   time ("You" and the time for yours, at the right) */
+		/* a group's sender over their run (5.1): bold, in one of six
+		   colours by the name, underlined where there are too few */
 		const char *name = tb + l->off + 2;
 		short n = l->len - 2;
 		if (n < 0)
 			n = 0;
 		if (n > cols)
 			n = cols;
-		if (l->role == 'U')	/* yours at the right, over the bar */
-			x = tx + cols * cw - n * cw;
-		text_bidi(x, y, name, n, 1, 1, 0);
+		text_bidi(x, y, name, n, ncolors >= 16 ? 1 : 1 | 8, sender_pen(name, n), 0);
 		return;
 	}
+	if (l->kind & L_CENTRE) {
+		/* a day's heading, a service line: centred, in grey */
+		short n = l->len > cols ? cols : l->len;
+		grey_text(tx + (cols - n) / 2 * cw, y, tb + l->off, n);
+		return;
+	}
+	draw_time(li, y);
 	if (l->role == 'U') {
-		/* yours right-aligned (30 Nov 2026): the bar at the right, the text
-		   ending three cells before it, the column the wrap left free */
-		short bx = tx + cols * cw - cw / 2 - 2, k, vis = l->len;
-		line(bx, y, bx, y + ch - 1, accent());
-		line(bx + 1, y, bx + 1, y + ch - 1, accent());
+		/* yours right-aligned (5.1; ClaudeST's 30 Nov 2026), before the
+		   time's columns */
+		short k, vis = l->len;
 		for (k = 0; k < l->len; k++)	/* inline code's marks take no cell */
 			if (tb[l->off + k] == MK_INL)
 				vis--;
-		x = tx + (cols - 3) * cw - vis * cw;
+		x = tx + (cols - TIMEW - 1) * cw - vis * cw;
+	}
+	if ((l->kind & L_TYPE) == L_GREY && ncolors >= 16 && !bidi_has_rtl(tb + l->off, l->len)) {
+		grey_text(x, y, tb + l->off, l->len);	/* a quoted line, a photo's place */
+		return;
 	}
 	{
 		short fx = (l->kind & L_TYPE) == L_BOLD ? 1 : (l->kind & L_TYPE) == L_GREY ? 2 : 0;
@@ -1387,7 +1531,7 @@ static void draw_row(short r, short li, short y, short col)
 				n = BIDI_MAX;
 			bidi_visual(t, n, rtl, vis);
 			if (rtl)	/* right-aligned, like dir="rtl" */
-				x = tx + (l->role == 'U' ? cols - 3 : cols) * cw - n * cw;
+				x = tx + (l->role == 'U' || l->role == 'A' ? cols - TIMEW - 1 : cols) * cw - n * cw;
 			text_white(x, y, vis, n, fx, colour);
 		} else {
 			text_white(x, y, t, n, fx, colour);
@@ -1649,13 +1793,30 @@ static void draw_input(void)
 	short x1 = px + cw / 2, x2 = px + pw - cw / 2 - 1;
 	short y1 = y + 2, y2 = wy + wh - 3;
 	const char *prompt = "> ";
+	short ry = y;
 	short pl = strlen(prompt);
-	short avail = (x2 - x1) / cw - pl - 2 - (hebrew_kbd ? 3 : 0);
+	short avail = (x2 - x1) / cw - pl - 2;
 	short tyy = y1 + (y2 - y1 - ch) / 2 + 1;
 	short tx0 = on_byte(x1 + cw / 2, x1);
 
 	fill(px, y, px + pw - 1, wy + wh - 1, 0);
 	line(px, y, px + pw - 1, y, 1);
+	if (reply_id[0]) {
+		/* "Reply to Dana x" over the field (5.1): a click on the x, or
+		   Esc in an empty field, drops it */
+		char r[ECN_NAME + 12];
+		short n, maxn = (x2 - x1) / cw - 3;
+		snprintf(r, sizeof(r), "Reply to %s", reply_name);
+		n = strlen(r);
+		if (n > maxn)
+			n = maxn;
+		grey_text(on_byte(x1 + cw / 2, x1), ry + 2, r, n);
+		reply_x0 = on_byte(x1 + cw / 2, x1) + (n + 1) * cw;
+		text(reply_x0, ry + 2, "x", 1, 1, 1);
+		y1 += ch + 2;
+		tyy = y1 + (y2 - y1 - ch) / 2 + 1;
+	} else
+		reply_x0 = -1;
 	line(x1, y1, x2, y1, 1);
 	line(x2, y1, x2, y2, 1);
 	line(x2, y2, x1, y2, 1);
@@ -1672,9 +1833,6 @@ static void draw_input(void)
 		edit_draw(input, inlen, in_cur, &in_start, tx0 + pl * cw, tyy,
 			  avail + 1);
 	}
-	/* the keyboard types Hebrew: the family's badge at the field's right
-	   end (common's hebrew_badge_right, guideline 5.3; nothing while off) */
-	hebrew_badge_right(vh, x1 + 1, y1 + 1, x2 - x1 - 1, y2 - y1 - 1, 1);
 }
 
 static short rc_intersect(const short *a, short *b)
@@ -1870,14 +2028,23 @@ static void flush_dirty(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* the network: src/net/net.h (what ClaudeST's bridge protocol was)    */
+/* the services: src/net/net.h (what ClaudeST's bridge protocol was)   */
 /* ------------------------------------------------------------------ */
 
 static void redraw_item_row(short i);
 static void icon_window(GRECT *area);
-static short text_dialog(const char *title, const char *ok_label, char *buf, short max);
-static short ask_pending;		/* the network's sign-in question (ECN_ASK_...) */
+static void on_resize(void);
+static void inf_path(char *out, short size, const char *name);
+static short ask_pending;		/* a service's sign-in question (ECN_ASK_...) */
+static short ask_svc = -1;		/* which service asks */
 static char ask_hint[ECN_NAME];
+
+/* a line for the rigs on the emulator's console (NATFEATS=1 in ECHAT.INF;
+   nothing otherwise), as ClaudeST's QUITSTEP lines */
+static char nf_buf[160];
+#define NF_LINE(...) do { if (nf_on) { snprintf(nf_buf, sizeof(nf_buf), __VA_ARGS__); nf_debug(nf_buf); } } while (0)
+
+static const char *const ask_word[] = { "none", "phone", "code", "password", "qr", "user", "server", "name" };
 
 /* the network's UTF-8 in the Atari's characters (common's charset.c: its
    Hebrew at 0xC2-0xDC, what bidi.c and the fonts take), at most size - 1;
@@ -1905,6 +2072,14 @@ static void to_atari(const char *utf8, char *out, short size, short keep_lines)
 	free(a);
 }
 
+/* a Unix time on the local clock, in minutes (ctime.h's CTIME): the zone's
+   own offset at that moment, summer time with it */
+static CTIME local_ct(int64_t t)
+{
+	CTIME u = (CTIME)(t / 60);
+	return zone ? tz_to_local(zone, u) : u;
+}
+
 /* a Unix time as the list shows it (DESIGN 5.1): the time today, the
    day's name this week, else the date; "" for none */
 static void when_text(int64_t t, char *out, short size, short time_only)
@@ -1915,9 +2090,9 @@ static void when_text(int64_t t, char *out, short size, short time_only)
 		*out = 0;
 		return;
 	}
-	ct_split((CTIME)(t / 60) + echat_tz_minutes, &d);
-	day = ct_days((CTIME)(t / 60) + echat_tz_minutes);
-	today = ct_days((CTIME)(echat_host.now() / 60) + echat_tz_minutes);
+	ct_split(local_ct(t), &d);
+	day = ct_days(local_ct(t));
+	today = ct_days(local_ct(echat_host.now()));
 	if (time_only || day == today)
 		snprintf(out, size, "%02d:%02d", d.hour, d.min);
 	else if (day < today && day > today - 7)
@@ -1926,106 +2101,340 @@ static void when_text(int64_t t, char *out, short size, short time_only)
 		snprintf(out, size, "%d/%d", d.day, d.mon);
 }
 
-static short find_item(const char *id)
+/* a day's heading in the chat (5.1): "Today", "Yesterday", else the date */
+static void day_words(int64_t t, char *out, short size)
+{
+	DT d;
+	long day = ct_days(local_ct(t)), today = ct_days(local_ct(echat_host.now()));
+	ct_split(local_ct(t), &d);
+	if (day == today)
+		snprintf(out, size, "Today");
+	else if (day == today - 1)
+		snprintf(out, size, "Yesterday");
+	else
+		snprintf(out, size, "%d %s %d", d.day, month_names[d.mon - 1], d.year);
+}
+
+/* ---- the chat list ---- */
+
+static short find_item(short sv, const char *id)
 {
 	short i;
 	for (i = 0; i < nitems; i++)
-		if (!strcmp(items[i].id, id))
+		if (items[i].svc == sv && !strcmp(items[i].id, id))
 			return i;
 	return -1;
 }
 
-/* a chat row, new or changed (ECN_EV_CHAT): changed in place, a new one
-   at the list's end */
-static void take_chat(const ECN_CHAT *c)
+/* the list's order (5.1): pinned chats first, then the newest */
+static short item_before(const ITEM *a, const ITEM *b)
 {
-	short i = find_item(c->id);
+	if (a->pinned != b->pinned)
+		return a->pinned;
+	return a->time > b->time;
+}
+
+/* the rows put in order, the keyboard's cursor kept on its chat; only
+   when nothing holds the list (a press, a menu: list_hold) */
+static void resort(void)
+{
+	static ITEM t;
+	char lid[ECN_ID];
+	short lsv = -1, i, j;
+	if (lcur >= 0 && lcur < nitems) {
+		strcpy(lid, items[lcur].id);
+		lsv = items[lcur].svc;
+	}
+	for (i = 1; i < nitems; i++) {
+		t = items[i];
+		for (j = i; j > 0 && item_before(&t, &items[j - 1]); j--)
+			items[j] = items[j - 1];
+		items[j] = t;
+	}
+	if (lsv >= 0)
+		lcur = find_item(lsv, lid);
+	resort_due = 0;
+	dirty |= D_LIST;
+}
+
+/* a chat row, new or changed (ECN_EV_CHAT): it takes its place in the
+   order at the next turn that nothing holds the list (resort) */
+static void take_chat(short sv, const ECN_CHAT *c)
+{
+	short i = find_item(sv, c->id);
 	ITEM *it;
 	if (i < 0) {
 		if (nitems >= MAXITEMS)
 			return;
 		i = nitems++;
-		dirty |= D_LIST;
 	}
 	it = &items[i];
 	strlcpy_(it->id, c->id, sizeof(it->id));
+	it->svc = sv;
 	to_atari(c->title, it->label, sizeof(it->label), 0);
 	to_atari(c->preview, it->preview, sizeof(it->preview), 0);
 	when_text(c->time, it->when, sizeof(it->when), 0);
+	it->time = c->time;
 	it->unread = c->unread;
 	it->pinned = (c->flags & ECN_CHAT_PINNED) != 0;
 	it->muted = (c->flags & ECN_CHAT_MUTED) != 0;
+	it->group = (c->flags & ECN_CHAT_GROUP) != 0;
 	it->heading = 0;
-	if (!strcmp(it->id, cur_id) && strcmp(chat_title, it->label)) {
-		strlcpy_(chat_title, it->label, sizeof(chat_title));
-		dirty |= D_TITLE;
+	NF_LINE("ECHAT row %s %s %d %s\n", svc[sv].net->name, it->id, it->unread, it->label);
+	if (sv == cur_svc && !strcmp(it->id, cur_id)) {
+		if (strcmp(chat_title, it->label) || cur_group != it->group) {
+			strlcpy_(chat_title, it->label, sizeof(chat_title));
+			cur_group = it->group;
+			dirty |= D_TITLE;
+		}
 	}
-	if (!(dirty & (D_LIST | D_SIDEBAR)))
-		redraw_item_row(i);
+	resort_due = 1;
 }
 
-/* a message of the open chat (ECN_EV_MESSAGE): a header over each run of
-   one sender's (theirs at the left, yours at the right, as ClaudeST has
-   Claude's and yours), then its text; a service line, a photo's place or
-   what can't be shown, in grey */
-static void add_message(const ECN_MSG *m)
+/* ---- the open chat's messages ---- */
+
+/* ids are numbers as text (a network's own may be longer): the shorter
+   one is the smaller, else as text */
+static int id_cmp(const char *a, const char *b)
+{
+	size_t la = strlen(a), lb = strlen(b);
+	if (la != lb)
+		return la < lb ? -1 : 1;
+	return strcmp(a, b);
+}
+
+static short find_msg(const char *id)
+{
+	short i;
+	for (i = 0; i < nmsg; i++)
+		if (!strcmp(msgs[i].id, id))
+			return i;
+	return -1;
+}
+
+static void free_msgs(void)
+{
+	short i;
+	for (i = 0; i < nmsg; i++)
+		free(msgs[i].text);
+	nmsg = 0;
+	read_upto[0] = marked[0] = 0;
+	pane_due = 0;
+}
+
+/* a message of the open chat (ECN_EV_MESSAGE): in the order of the ids,
+   one of each (a message again, changed or confirmed, takes the place of
+   the one before); the pane made again at the turn's end */
+static void store_msg(const ECN_MSG *m)
 {
 	static char t[2048];
-	char from[ECN_NAME + 2], hdr[ECN_NAME + 16], when[8];
-	char role = m->flags & ECN_MSG_OUT ? 'U' : 'A';
-	if (loading_shown) {		/* "Loading..." until the first */
-		loading_shown = 0;
-		clear_text();
-		last_from[0] = 0;
-	}
-	if (m->flags & ECN_MSG_SERVICE) {
-		char g = MK_GREY;
-		to_atari(m->text ? m->text : "", t, sizeof(t), 0);
-		if (tlen > 0 && tb[tlen - 1] != '\n')
-			append("\n", 1);
-		append("\n", 1);
-		append(&g, 1);
-		append(t, strlen(t));
-		append("\n", 1);
-		last_from[0] = 0;
-		return;
-	}
-	from[0] = role;
-	if (role == 'U')
-		strcpy(from + 1, "You");
-	else
-		to_atari(m->sender[0] ? m->sender : chat_title, from + 1, sizeof(from) - 1, 0);
-	if (strcmp(from, last_from)) {
-		when_text(m->time, when, sizeof(when), 1);
-		snprintf(hdr, sizeof(hdr), "%s  %s", from + 1, when);
-		begin_message(role, hdr);
-		strcpy(last_from, from);
-	} else if (tlen > 0 && tb[tlen - 1] != '\n')
-		append("\n", 1);
-	if (m->kind != ECN_KIND_TEXT) {
-		char g = MK_GREY;
-		const char *w = m->kind == ECN_KIND_PHOTO ? "[Photo]" : m->what ? m->what : "";
-		to_atari(w, t, sizeof(t), 0);
-		append(&g, 1);
-		append(t, strlen(t));
-		append("\n", 1);
-	}
-	if (m->text && m->text[0]) {
+	char *copy = 0;
+	short i;
+	MSG *g;
+	t[0] = 0;
+	if (m->text && m->text[0])
 		to_atari(m->text, t, sizeof(t), 1);
-		append(t, strlen(t));
-		append("\n", 1);
+	else if (m->kind == ECN_KIND_OTHER && m->what && m->what[0])
+		to_atari(m->what, t, sizeof(t), 0);
+	if (t[0] && (copy = malloc(strlen(t) + 1)) != 0)
+		strcpy(copy, t);
+	for (i = 0; i < nmsg && id_cmp(msgs[i].id, m->id) < 0; i++)
+		;
+	if (i < nmsg && !strcmp(msgs[i].id, m->id))
+		free(msgs[i].text);
+	else {
+		if (nmsg == MAXMSG) {		/* full: the oldest goes, or this one */
+			if (i == 0) {
+				free(copy);
+				return;
+			}
+			free(msgs[0].text);
+			memmove(msgs, msgs + 1, (nmsg - 1) * sizeof(MSG));
+			nmsg--;
+			i--;
+		}
+		memmove(msgs + i + 1, msgs + i, (nmsg - i) * sizeof(MSG));
+		nmsg++;
 	}
+	g = &msgs[i];
+	strlcpy_(g->id, m->id, sizeof(g->id));
+	strlcpy_(g->reply_to, m->reply_to, sizeof(g->reply_to));
+	g->from[0] = 0;
+	if (!(m->flags & ECN_MSG_OUT))
+		to_atari(m->sender, g->from, sizeof(g->from), 0);
+	g->time = m->time;
+	g->flags = m->flags;
+	g->kind = m->kind;
+	g->text = copy;
+	g->beg = g->end = -1;
+	pane_due = new_in = 1;
+	NF_LINE("ECHAT msg %s %s %s %.40s\n", g->id, m->flags & ECN_MSG_OUT ? "out" : "in",
+		g->reply_to[0] ? g->reply_to : "-", t);
 }
 
-/* what the network said happened */
-static void net_event(const ECN_EVENT *ev)
+static void delete_msg(const char *id)
+{
+	short i = find_msg(id);
+	if (i < 0)
+		return;
+	free(msgs[i].text);
+	memmove(msgs + i, msgs + i + 1, (nmsg - i - 1) * sizeof(MSG));
+	nmsg--;
+	pane_due = 1;
+}
+
+/* one paragraph into tb: its marks, its words and the line's end (what
+   doesn't fit the buffer is left out) */
+static void para(const char *marks, short mn, const char *t, long n)
+{
+	if (tlen + mn + n + 2 >= tcap)
+		return;
+	memcpy(tb + tlen, marks, mn);
+	tlen += mn;
+	memcpy(tb + tlen, t, n);
+	tlen += n;
+	tb[tlen++] = '\n';
+}
+
+/* who a message is from, as the chat shows it */
+static const char *msg_from(const MSG *m)
+{
+	return m->flags & ECN_MSG_OUT ? "You" : m->from[0] ? m->from : chat_title;
+}
+
+/* the open chat's text made again from its messages (5.1): a day's
+   heading centred where the day changes, a group's sender over their run,
+   a reply's quoted line, a photo's place, the words; then wrapped. The
+   message at the top stays at the top, or the end stays in view */
+static void render_pane(void)
+{
+	short i, k, follow = at_bottom(), top_m = -1, lastrun = -1, r;
+	char top_id[ECN_ID], mk[3];
+	long lastday = -0x7fffffffL, d;
+
+	pane_due = 0;
+	if (!nmsg && loading_shown)
+		return;
+	if (top_line < nlines && (top_m = msg_at(lines[top_line].off)) >= 0)
+		strcpy(top_id, msgs[top_m].id);
+	loading_shown = 0;
+	forget_shown();
+	for (r = 0; r < SHOWN_MAX; r++)	/* the times and ticks aren't in the rows' sums */
+		shown[r].off = -1;
+	tlen = 0;
+	reply_off = -1;
+	/* what doesn't fit the buffer: the oldest messages go */
+	{
+		long need = 0;
+		for (i = nmsg - 1; i >= 0; i--) {
+			need += (msgs[i].text ? strlen(msgs[i].text) : 0) + ECN_NAME + 48;
+			if (need > tcap - 1024)
+				break;
+		}
+		for (k = 0; k <= i; k++)
+			free(msgs[k].text);
+		if (i >= 0) {
+			memmove(msgs, msgs + i + 1, (nmsg - i - 1) * sizeof(MSG));
+			nmsg -= i + 1;
+		}
+	}
+	for (i = 0; i < nmsg; i++) {
+		MSG *m = &msgs[i];
+		char role = m->flags & ECN_MSG_OUT ? 'U' : 'A';
+		d = ct_days(local_ct(m->time));
+		if (d != lastday) {
+			char w[40];
+			day_words(m->time, w, sizeof(w));
+			if (tlen)
+				para("", 0, "", 0);
+			mk[0] = MK_CENTRE;
+			para(mk, 1, w, strlen(w));
+			lastday = d;
+			lastrun = -1;
+		}
+		if (m->flags & ECN_MSG_SERVICE) {	/* "Avi joined": centred, grey */
+			const char *t = m->text ? m->text : "";
+			m->beg = tlen;
+			mk[0] = MK_CENTRE;
+			para(mk, 1, t, strlen(t));
+			m->end = tlen;
+			lastrun = -1;
+			continue;
+		}
+		if (lastrun < 0 || ((msgs[lastrun].flags ^ m->flags) & ECN_MSG_OUT) || strcmp(msgs[lastrun].from, m->from)) {
+			para("", 0, "", 0);	/* a row between runs */
+			if (cur_group && role == 'A' && m->from[0]) {
+				mk[0] = MK_HEADER;
+				mk[1] = 'A';
+				para(mk, 2, m->from, strlen(m->from));
+			}
+		}
+		lastrun = i;
+		m->beg = tlen;
+		mk[0] = MK_ROLE;
+		mk[1] = role;
+		mk[2] = MK_GREY;
+		if (m->reply_to[0] && (k = find_msg(m->reply_to)) >= 0) {
+			/* the quoted line (5.1): who and the start of what */
+			char q[ECN_NAME + 64];
+			const char *qt = msgs[k].text ? msgs[k].text : msgs[k].kind == ECN_KIND_PHOTO ? "[Photo]" : "";
+			short n;
+			snprintf(q, sizeof(q), "\x03 %s: %s", msg_from(&msgs[k]), qt);
+			for (n = 0; q[n] && q[n] != '\n'; n++)
+				;
+			if (n > cols - TIMEW - 4 && cols - TIMEW - 4 > 8)
+				n = cols - TIMEW - 4;
+			para(mk, 3, q, n);
+		}
+		if (m->kind == ECN_KIND_PHOTO)		/* its place, for now */
+			para(mk, 3, "[Photo]", 7);
+		if (m->text && m->kind == ECN_KIND_OTHER) {	/* "Sticker", "Voice message 0:12" */
+			para(mk, 3, m->text, strlen(m->text));
+		} else if (m->text) {
+			const char *p = m->text, *e;
+			for (;;) {
+				for (e = p; *e && *e != '\n'; e++)
+					;
+				para(mk, 2, p, e - p);
+				if (!*e)
+					break;
+				p = e + 1;
+			}
+		} else if (m->kind == ECN_KIND_TEXT)
+			para(mk, 2, "", 0);
+		m->end = tlen;
+	}
+	rewrap_all();
+	if (follow || top_m < 0 || (k = find_msg(top_id)) < 0)
+		top_line = nlines - rows;
+	else
+		for (top_line = 0; top_line < nlines - 1 && lines[top_line].off < msgs[k].beg; top_line++)
+			;
+	clamp_top();
+	pending_scroll = 0;
+	text_dirty_row = 0;
+	dirty |= D_TEXT;
+	slider_due = 1;
+}
+
+/* ---- what the services say ---- */
+
+static void svc_stop(short i);
+
+/* what a service said happened */
+static void net_event(short i, const ECN_EVENT *ev)
 {
 	char t[sizeof(ev->text)];
+	short open = i == cur_svc && cur_id[0] && !strcmp(ev->msg.chat, cur_id);
 	switch (ev->type) {
-	case ECN_EV_STATUS:		/* the connection's words, the dot green when online */
-		to_atari(ev->text, t, sizeof(t), 0);
-		online = !strncmp(t, "Online", 6);
-		set_status(t);
+	case ECN_EV_STATUS:		/* its words, the dot green when online */
+		to_atari(ev->text, svc[i].status, sizeof(svc[i].status), 0);
+		/* the green dot: connected ("Online"), or signed in on top of it */
+		svc[i].online = !strncmp(svc[i].status, "Online", 6) || !strncmp(svc[i].status, "Signed in", 9);
+		if (svc[i].online && svc[i].signed_in)
+			strcpy(svc[i].status, "Signed in");
+		last_svc = i;
+		status_update();
 		dirty |= D_LIST;	/* "Not connected" or "No chats yet" */
 		if (win_icon)
 			icon_window(0);
@@ -2033,99 +2442,305 @@ static void net_event(const ECN_EVENT *ev)
 	case ECN_EV_ERROR:		/* the family's alert */
 		to_atari(ev->text, t, sizeof(t), 0);
 		flush_dirty();
-		nf_debug("ECHAT alert ");
-		nf_debug(t);
-		nf_debug("\n");
+		NF_LINE("ECHAT alert %s\n", t);
 		alert(1, "[1][%s][ OK ]", t);	/* wrapped, Hebrew in order */
 		break;
 	case ECN_EV_SIGNIN:
-		if (ev->ask == ECN_ASK_NONE) {	/* signed in: the chats */
-			set_status("Signed in");
-			if (acct)
-				net->list(acct, 0, 50);
+		if (ev->ask == ECN_ASK_NONE) {	/* signed in (5.4): the chats */
+			svc[i].signed_in = 1;
+			strcpy(svc[i].status, "Signed in");
+			last_svc = i;
+			status_update();
+			if (svc[i].acct)
+				svc[i].net->list(svc[i].acct, 0, 50);
 		} else {
-			/* asked from the main loop, not from inside the network's
+			/* asked from the main loop, not from inside the services'
 			   turn (which a press or a dialog may be in) */
 			ask_pending = ev->ask;
+			ask_svc = i;
 			to_atari(ev->hint, ask_hint, sizeof(ask_hint), 0);
 		}
 		break;
 	case ECN_EV_CHAT:
-		take_chat(&ev->chat);
+		take_chat(i, &ev->chat);
 		break;
 	case ECN_EV_MESSAGE:
-		if (cur_id[0] && !strcmp(ev->msg.chat, cur_id))
-			add_message(&ev->msg);
+		if (open)
+			store_msg(&ev->msg);
+		break;
+	case ECN_EV_DELETED:
+		if (open)
+			delete_msg(ev->msg.id);
+		break;
+	case ECN_EV_READ:		/* yours read up to here: two ticks */
+		if (open) {
+			short r;
+			strlcpy_(read_upto, ev->msg.id, sizeof(read_upto));
+			for (r = 0; r < SHOWN_MAX; r++)
+				shown[r].off = -1;
+			text_dirty_row = 0;
+			dirty |= D_TEXT;
+		}
+		break;
+	case ECN_EV_WAIT:		/* a pause asked for: its words, for its seconds */
+		to_atari(ev->text, wait_text, sizeof(wait_text), 0);
+		wait_until = tos_ms() + (unsigned long)(ev->seconds > 0 ? ev->seconds : 1) * 1000UL;
+		status_update();
 		break;
 	}
 }
 
-/* the network's sign-in question (DESIGN 5.4), for now in ClaudeST's
-   text box, a step at a time: its title says what is asked. The family's
-   sign-in dialogs (the country, the code's resend, the QR code) come
-   later. Cancel leaves EChat signed out until the next start */
+static void status_update(void)
+{
+	char t[sizeof(status)];
+	short i, on = 0;
+	for (i = 0; i < nsvc; i++)
+		on += svc[i].on;
+	if (wait_text[0] && (long)(wait_until - tos_ms()) > 0)
+		strlcpy_(t, wait_text, sizeof(t));
+	else if (!on)
+		strcpy(t, "No service switched on: Options > Settings > Services");
+	else if (last_svc < 0 || !svc[last_svc].on)
+		return;			/* none has spoken yet: the words as they are */
+	else if (on == 1)
+		strlcpy_(t, svc[last_svc].status, sizeof(t));
+	else
+		snprintf(t, sizeof(t), "%s: %s", svc[last_svc].net->title, svc[last_svc].status);
+	if (!(wait_text[0] && (long)(wait_until - tos_ms()) > 0))
+		wait_text[0] = 0;
+	online = on && last_svc >= 0 && svc[last_svc].on && svc[last_svc].online;
+	if (strcmp(t, status))
+		set_status(t);
+	dirty |= D_STATUS;
+}
+
+/* ---- signing in (DESIGN 5.4): common's builder and dialog loop, as its
+   askpass.c builds the family's password prompt ---- */
+
+static short signin_band(DLGB *b, short w, const char *title)
+{
+	static char band[48];
+	snprintf(band, sizeof(band), " %s", title);
+	db_band(b, w, band);
+	return b->band;
+}
+
+/* the dialog shown, run and put away: the object it ended on */
+static short signin_run(DLGB *b, const char *name, short field, short cancel)
+{
+	short x, y, w, h, r;
+	db_end(b);
+	dlg_name(name);
+	dlg_band(b->band);
+	flush_dirty();
+	dlg_open(b->tree, &x, &y, &w, &h);
+	r = (short)(dlg_do(b->tree, field, cancel) & 0x7fff);
+	dlg_close();
+	return r;
+}
+
+/* the hint a code's question carries ("in the app on another device,
+   digits: 5"): where it went, and its length */
+static void code_hint(char *where, short wn, char *len, short ln)
+{
+	const char *d = strstr(ask_hint, ", digits: ");
+	short n = d ? d - ask_hint : (short)strlen(ask_hint);
+	if (n > wn - 1)
+		n = wn - 1;
+	memcpy(where, ask_hint, n);
+	where[n] = 0;
+	len[0] = 0;
+	if (d)
+		snprintf(len, ln, "It has %s digits.", d + 10);
+}
+
+/* a step of signing in to service i: its dialog, the answer to the
+   service. Cancel leaves the service signed out (until the next start) */
 static void ask_sign_in(void)
 {
-	char a[80], *u;
-	long n;
-	short ask = ask_pending;
-	const char *title = ask == ECN_ASK_PHONE ? "Sign in: your phone number, +country first" :
-			    ask == ECN_ASK_CODE ? "Sign in: the code Telegram sent" :
-			    ask == ECN_ASK_PASSWORD ? "Sign in: your password" :
-			    ask == ECN_ASK_NAME ? "Sign up: your name (First Last)" : 0;
+	static char a[64], b2[40], title[48], line1[64], line2[64];
+	short ask = ask_pending, i = ask_svc, r, field, ok, cancel, back = -1, again = -1;
+	const ECN_NET *n;
+	DLGB b;
 	ask_pending = 0;
-	if (!title || !acct) {
+	if (i < 0 || !svc[i].acct)
+		return;
+	n = svc[i].net;
+	snprintf(title, sizeof(title), "Sign in to %s", n->title);
+	a[0] = b2[0] = 0;
+	NF_LINE("ECHAT ask %s %s\n", ask < 8 ? ask_word[ask] : "?", n->name);
+again_phone:
+	if (!db_alloc(&b, 24, 14, 0, 3, 0))
+		return;
+	switch (ask) {
+	case ECN_ASK_PHONE:		/* the phone number (the country's pop-up: later) */
+		db_begin(&b, 52, 10);
+		signin_band(&b, 52, title);
+		db_text(&b, 2, 2, n->about);
+		db_text(&b, 2, 3, "Your phone number, with its country code:");
+		db_text(&b, 2, 5, "Number");
+		field = db_framed(&b, db_long(&b, 11, 5, a, 24, 31, 0));
+		cancel = db_button(&b, 52 - 24, 8, 10, "Cancel", EXIT);
+		ok = db_button(&b, 52 - 12, 8, 10, "Next", EXIT | DEFAULT);
+		break;
+	case ECN_ASK_CODE: {		/* the code, and where it went */
+		static char where[48], len[32];
+		code_hint(where, sizeof(where), len, sizeof(len));
+		snprintf(line1, sizeof(line1), "%s sent a code%s%s.", n->title, where[0] ? " " : "", where);
+		db_begin(&b, 56, 12);
+		signin_band(&b, 56, title);
+		db_text(&b, 2, 2, line1);
+		db_text(&b, 2, 3, len);
+		db_text(&b, 2, 5, "Code");
+		field = db_framed(&b, db_long(&b, 11, 5, a, 12, 16, 0));
+		db_text(&b, 2, 7, "No code?");
+		again = db_button(&b, 11, 7, 16, "Send it again", EXIT);
+		back = db_button(&b, 56 - 36, 10, 10, "Back", EXIT);
+		cancel = db_button(&b, 56 - 24, 10, 10, "Cancel", EXIT);
+		ok = db_button(&b, 56 - 12, 10, 10, "Sign in", EXIT | DEFAULT);
+		break;
+	}
+	case ECN_ASK_PASSWORD:		/* two-step verification's password, masked */
+		snprintf(line2, sizeof(line2), "Hint: %s", ask_hint);
+		db_begin(&b, 52, 11);
+		signin_band(&b, 52, title);
+		db_text(&b, 2, 2, "Your account has a password (two-step");
+		db_text(&b, 2, 3, "verification).");
+		if (ask_hint[0])
+			db_text(&b, 2, 4, line2);
+		db_text(&b, 2, 6, "Password");
+		field = db_framed(&b, db_pass(&b, 11, 6, a, 24, 63));
+		back = db_button(&b, 52 - 36, 9, 10, "Back", EXIT);
+		cancel = db_button(&b, 52 - 24, 9, 10, "Cancel", EXIT);
+		ok = db_button(&b, 52 - 12, 9, 10, "Sign in", EXIT | DEFAULT);
+		break;
+	case ECN_ASK_NAME:		/* a new account: its name */
+		snprintf(line1, sizeof(line1), "This number has no %s account yet:", n->title);
+		db_begin(&b, 52, 12);
+		signin_band(&b, 52, title);
+		db_text(&b, 2, 2, line1);
+		db_text(&b, 2, 3, "a new one is made with your name.");
+		db_text(&b, 2, 5, "First name");
+		field = db_framed(&b, db_long(&b, 14, 5, a, 24, 40, 0));
+		db_text(&b, 2, 7, "Last name");
+		db_framed(&b, db_long(&b, 14, 7, b2, 24, 39, 0));
+		cancel = db_button(&b, 52 - 24, 10, 10, "Cancel", EXIT);
+		ok = db_button(&b, 52 - 12, 10, 10, "Sign up", EXIT | DEFAULT);
+		break;
+	default:			/* a QR code, a user name, a server: not yet */
+		db_free(&b);
+		NF_LINE("ECHAT asked\n");
 		set_status("Can't sign in here yet");
 		return;
 	}
-	a[0] = 0;
-	flush_dirty();
-	if (!text_dialog(title, ask == ECN_ASK_NAME ? "Sign up" : "Next", a, sizeof(a)) || !a[0]) {
-		set_status("Not signed in");
+	r = signin_run(&b, title, field, cancel);
+	if (ask == ECN_ASK_PASSWORD)
+		for (field = 0; field < b.nlf; field++)
+			memset(b.lf[field].view, 0, sizeof(b.lf[field].view));
+	db_free(&b);
+	dirty |= D_ALL | D_WHOLE;	/* what the dialog covered */
+	if (r == back) {		/* the number again */
+		ask = ECN_ASK_PHONE;
+		a[0] = 0;
+		goto again_phone;
+	}
+	NF_LINE("ECHAT asked\n");
+	if (r == again) {		/* a new code */
+		svc[i].net->sign_in(svc[i].acct, ECN_ASK_CODE, "");
 		return;
 	}
-	u = atari_to_utf8(a, strlen(a), &n);
-	if (!u || net->sign_in(acct, ask, u) != ECN_OK)
-		set_status("Not signed in");
-	free(u);
+	if (r != ok || !a[0]) {
+		memset(a, 0, sizeof(a));
+		strcpy(svc[i].status, "Not signed in");
+		last_svc = i;
+		status_update();
+		return;
+	}
+	{
+		char whole[112], *u;
+		long un;
+		snprintf(whole, sizeof(whole), "%s%s%s", a, ask == ECN_ASK_NAME && b2[0] ? " " : "",
+			 ask == ECN_ASK_NAME ? b2 : "");
+		u = atari_to_utf8(whole, strlen(whole), &un);
+		if (!u || svc[i].net->sign_in(svc[i].acct, ask, u) != ECN_OK) {
+			strcpy(svc[i].status, "Not signed in");
+			last_svc = i;
+			status_update();
+		}
+		if (u) {
+			memset(u, 0, un);
+			free(u);
+		}
+		memset(whole, 0, sizeof(whole));
+		memset(a, 0, sizeof(a));
+	}
 }
 
-/* a turn's work for the network: a slice of its work (20 ms, the
-   guidelines' Speed), then what happened (ClaudeST's poll_link) */
+/* a turn's work for the services: a slice of each one's work (20 ms, the
+   guidelines' Speed), then what happened (ClaudeST's poll_link); the
+   open chat made again once, its messages marked read once they are in */
 static void net_turn(void)
 {
 	static short in_turn;
 	ECN_EVENT ev;
-	if (!acct || in_turn)
+	short i, got = 0;
+	if (in_turn)
 		return;
 	in_turn = 1;
-	net->step(acct, 20);
-	while (net->poll(acct, &ev))
-		net_event(&ev);
+	for (i = 0; i < nsvc; i++) {
+		if (!svc[i].acct)
+			continue;
+		svc[i].net->step(svc[i].acct, 20);
+		while (svc[i].acct && svc[i].net->poll(svc[i].acct, &ev)) {
+			if (ev.type == ECN_EV_MESSAGE)
+				got = 1;
+			net_event(i, &ev);
+		}
+	}
+	if (pane_due)
+		render_pane();
+	/* the open chat read, up to its newest message, a turn after the
+	   last of them came */
+	if (!got && !new_in && cur_id[0] && nmsg && cur_svc >= 0 && svc[cur_svc].acct &&
+	    strcmp(marked, msgs[nmsg - 1].id)) {
+		short k = find_item(cur_svc, cur_id);
+		strcpy(marked, msgs[nmsg - 1].id);
+		svc[cur_svc].net->mark_read(svc[cur_svc].acct, cur_id, marked);
+		if (k >= 0 && items[k].unread) {
+			items[k].unread = 0;
+			redraw_item_row(k);
+		}
+	}
+	new_in = 0;
+	if (wait_text[0] && (long)(wait_until - tos_ms()) <= 0)
+		status_update();	/* the pause is over */
 	in_turn = 0;
 }
 
-static void inf_path(char *out, short size, const char *name);
-
-/* the network started, once, after the window's first draw: TCP/IP,
-   TLS.OVL's crypto (asked once and kept: while it is missing every call
-   would search the disk again), the key file, the settings, then the
-   account (Telegram's) */
-static void net_begin(void)
+/* TCP/IP, and TLS.OVL's crypto for a Direct service: once, the answer
+   kept (while TLS.OVL is missing every call would search the disk again) */
+static short tcp_ok(void)
 {
-	char err[120], path[160];
-	net_started = 1;
-	net = ecn_find("telegram");
-	if (!net)
-		return;
-	if (!net_init()) {
-		set_status("Offline: no TCP/IP stack");
-		return;
+	static short done, ok;
+	if (!done) {
+		done = 1;
+		ok = net_init();
+		if (!ok)
+			set_status("Offline: no TCP/IP stack");
 	}
+	return ok;
+}
+
+static short crypto_ready(void)
+{
+	static short done;
+	char err[120];
+	if (done)
+		return crypto_ok;
+	done = 1;
 	set_status("Loading TLS.OVL...");
 	flush_dirty();
 	inf_path(tls_ovl_path, sizeof(tls_ovl_path), "TLS.OVL");
-	tls_ovl_dsp(0, use_dsp);
 	err[0] = 0;
 	graf_mouse(BUSYBEE, 0);
 	crypto_ok = tls_ovl_load(err, sizeof(err)) && echat_crypto_ready();
@@ -2137,20 +2752,99 @@ static void net_begin(void)
 			alert(1, "[1][%s][ OK ]", err);
 		else
 			alert(1, "[1][EChat needs TLS.OVL 1.28 or later|beside ECHAT.PRG: copy it from|EChat's release.][ OK ]");
+	}
+	return crypto_ok;
+}
+
+/* service i started: its settings to the host, its account made and
+   connected; events follow */
+static void svc_start(short i)
+{
+	short k;
+	if (svc[i].acct || !svc[i].on)
+		return;
+	if (!tcp_ok())
+		return;
+	if ((svc[i].net->caps & ECN_CAP_DIRECT) && !svc[i].gateway && !crypto_ready())
+		return;
+	if (!secret_done) {
+		char path[160];
+		inf_path(path, sizeof(path), "ECHAT.KEY");
+		secret_init(path);
+		strlcpy_(echat_dir, home_dir, sizeof(echat_dir));
+		secret_done = 1;
+	}
+	for (k = 0; k < svc[i].nset; k++) {
+		char low[16];
+		short j;
+		for (j = 0; svc[i].key[k][j] && j < 15; j++)
+			low[j] = svc[i].key[k][j] >= 'A' && svc[i].key[k][j] <= 'Z' ? svc[i].key[k][j] + 32 : svc[i].key[k][j];
+		low[j] = 0;
+		echat_set(low, svc[i].val[k]);
+	}
+	tls_ovl_dsp(0, svc[i].dsp);
+	svc[i].online = svc[i].signed_in = 0;
+	svc[i].acct = svc[i].net->create(&echat_host);
+	if (!svc[i].acct) {
+		strcpy(svc[i].status, "Offline: no memory");
+		last_svc = i;
+		status_update();
 		return;
 	}
-	inf_path(path, sizeof(path), "ECHAT.KEY");
-	secret_init(path);
-	strlcpy_(echat_dir, home_dir, sizeof(echat_dir));
-	echat_set("transport", set_transport);
-	echat_set("test", set_test ? "1" : "0");
-	echat_set("server", set_server);
-	acct = net->create(&echat_host);
-	if (!acct) {
-		set_status("Offline: no memory");
-		return;
+	svc[i].net->start(svc[i].acct);
+}
+
+/* service i stopped: its account let go, its chats out of the list */
+static void svc_stop(short i)
+{
+	short k, j;
+	if (svc[i].acct) {
+		svc[i].net->stop(svc[i].acct);
+		svc[i].net->destroy(svc[i].acct);
+		svc[i].acct = 0;
 	}
-	net->start(acct);
+	svc[i].online = svc[i].signed_in = 0;
+	for (k = j = 0; k < nitems; k++)
+		if (items[k].svc != i)
+			items[j++] = items[k];
+	nitems = j;
+	lcur = -1;
+	list_top = 0;
+	if (cur_svc == i) {
+		cur_svc = -1;
+		cur_id[0] = chat_title[0] = 0;
+		reply_id[0] = 0;
+		free_msgs();
+		clear_text();
+		dirty |= D_TITLE | D_INPUT;
+	}
+	if (ask_svc == i)
+		ask_pending = 0;
+	if (last_svc == i)
+		last_svc = -1;
+	dirty |= D_LIST;
+	status_update();
+}
+
+/* the services this build has, switched on as the INF has them (before
+   it is read: the first on, the others off) */
+static void svc_init(void)
+{
+	for (nsvc = 0; ecn_nets[nsvc] && nsvc < NSVC; nsvc++) {
+		svc[nsvc].net = ecn_nets[nsvc];
+		svc[nsvc].on = nsvc == 0;
+		svc[nsvc].dsp = 1;
+	}
+}
+
+/* the services started, once, after the window's first draw */
+static void net_begin(void)
+{
+	short i;
+	net_started = 1;
+	for (i = 0; i < nsvc; i++)
+		svc_start(i);
+	status_update();
 }
 
 /* ---- settings: ECHAT.INF next to the program (ClaudeST's INF code) ---- */
@@ -2205,7 +2899,7 @@ static u16 inf_num(const char **v)
 	return n;
 }
 
-/* one NAME=value line: 1 if EChat knows the name */
+/* one NAME=value line of [OPTIONS]: 1 if EChat knows the name */
 static short inf_setting(const char *l)
 {
 	const char *v;
@@ -2240,24 +2934,73 @@ static short inf_setting(const char *l)
 		place_y = inf_num(&v);
 		place_w = inf_num(&v);
 		place_h = inf_num(&v);
-	} else if (inf_key(l, "TRANSPORT", &v)) {
-		strlcpy_(set_transport, v, sizeof(set_transport));
-	} else if (inf_key(l, "TEST", &v)) {
-		set_test = inf_num(&v) != 0;
-	} else if (inf_key(l, "SERVER", &v)) {
-		strlcpy_(set_server, v, sizeof(set_server));
-	} else if (inf_key(l, "DSP", &v)) {
-		use_dsp = inf_num(&v) != 0;
+	} else if (inf_key(l, "TZ", &v)) {
+		strlcpy_(tz_name, v, sizeof(tz_name));
 	} else
 		return 0;
 	return 1;
 }
 
+/* the section being read: [OPTIONS], [SERVICES], a service's ([TELEGRAM]) */
+static char inf_sect[16];
+
+/* a service's name as the INF writes it: in capitals */
+static void svc_upper(short i, char *out, short n)
+{
+	const char *p = svc[i].net->name;
+	short k;
+	for (k = 0; p[k] && k < n - 1; k++)
+		out[k] = p[k] >= 'a' && p[k] <= 'z' ? p[k] - 32 : p[k];
+	out[k] = 0;
+}
+
 static void inf_line(const char *l)
 {
-	short n;
-	if (*l == ';' || *l == '[')
-		return;			/* notes and sections are written afresh */
+	const char *v;
+	char up[16];
+	short n, i;
+	if (*l == ';')
+		return;			/* notes are written afresh */
+	if (*l == '[') {		/* a section: its name in capitals */
+		for (n = 0, l++; *l && *l != ']' && n < (short)sizeof(inf_sect) - 1; l++)
+			inf_sect[n++] = *l >= 'a' && *l <= 'z' ? *l - 32 : *l;
+		inf_sect[n] = 0;
+		return;
+	}
+	if (!strcmp(inf_sect, "SERVICES")) {	/* NAME=1: switched on */
+		for (i = 0; i < nsvc; i++) {
+			svc_upper(i, up, sizeof(up));
+			if (inf_key(l, up, &v)) {
+				svc[i].on = inf_num(&v) != 0;
+				return;
+			}
+		}
+	}
+	for (i = 0; i < nsvc; i++) {
+		svc_upper(i, up, sizeof(up));
+		/* [NETWORK], 0.1's working copy, is the first service's */
+		if (!strcmp(inf_sect, up) || (i == 0 && !strcmp(inf_sect, "NETWORK")))
+			break;
+	}
+	if (i < nsvc && strchr(l, '=')) {	/* a service's own setting */
+		if (inf_key(l, "DSP", &v)) {
+			svc[i].dsp = inf_num(&v) != 0;
+			return;
+		}
+		if (inf_key(l, "API_ID", &v) || inf_key(l, "API_HASH", &v))
+			return;		/* never from a file: the environment's alone (CLAUDE.md) */
+		if (svc[i].nset < SVC_SETS) {
+			const char *eq = strchr(l, '=');
+			short k = svc[i].nset++;
+			for (n = 0; l + n < eq && l[n] != ' ' && l[n] != '\t' && n < 15; n++)
+				svc[i].key[k][n] = l[n] >= 'a' && l[n] <= 'z' ? l[n] - 32 : l[n];
+			svc[i].key[k][n] = 0;
+			for (eq++; *eq == ' ' || *eq == '\t'; eq++)
+				;
+			strlcpy_(svc[i].val[k], eq, sizeof(svc[i].val[k]));
+		}
+		return;
+	}
 	if (inf_setting(l))
 		return;
 	if (strchr(l, '=')) {		/* someone else's setting: keep it */
@@ -2370,12 +3113,13 @@ static void safe_save(const char *name, const char *tmpname, const char *data, l
 	}
 }
 
-static char inf_text[2048 + INF_KEEP];
+static char inf_text[2048 + INF_KEEP + NSVC * SVC_SETS * 84];
 
 /* the INF's whole text for the settings as they are now */
 static short config_text(void)
 {
-	char v[72], *p = inf_text, *text = inf_text;
+	char v[72], up[16], *p = inf_text, *text = inf_text;
+	short i, k;
 
 	strcpy(p, "; EChat settings, written by ECHAT.PRG. Lines starting with ; are notes.\r\n"
 		  "; Most of these are set in Options > Settings; see the guide.\r\n"
@@ -2403,17 +3147,32 @@ static short config_text(void)
 		*put_num(q, place_h) = 0;
 		p = inf_put(p, "the window's place and size: x,y,w,h (moved or sized, kept at the quit)", "WINDOW", v);
 	}
-	p = inf_put_num(p, "the DSP for the key exchange: 1 on, 0 off (Settings > Connection)", "DSP", use_dsp);
-	strcpy(p, "[NETWORK]\r\n\r\n");
-	p += strlen(p);
-	p = inf_put(p, "how EChat reaches Telegram: tcp, or http (port 80 only), empty = tcp", "TRANSPORT",
-		    set_transport);
-	p = inf_put_num(p, "Telegram's test data centres instead of its own (for testing): 1 on, 0 off", "TEST",
-			(u16)set_test);
-	p = inf_put(p, "a stand-in server's address instead of Telegram's, for testing; empty = Telegram's", "SERVER",
-		    set_server);
+	p = inf_put(p, "the time zone, as Europe/London; empty = the system's TZ, else UTC", "TZ", tz_name);
 	if (nf_read)
 		p = inf_put_num(p, "the emulator's console, for the test rigs (1 on)", "NATFEATS", (u16)nf_on);
+	strcpy(p, "[SERVICES]\r\n\r\n");
+	p += strlen(p);
+	for (i = 0; i < nsvc; i++) {
+		snprintf(v, sizeof(v), "%s: 1 on, 0 off (Settings > Services)", svc[i].net->title);
+		svc_upper(i, up, sizeof(up));
+		p = inf_put_num(p, v, up, svc[i].on);
+	}
+	for (i = 0; i < nsvc; i++) {
+		svc_upper(i, up, sizeof(up));
+		p += strlen(strcat(strcat(strcpy(p, "["), up), "]\r\n\r\n"));
+		p = inf_put_num(p, "the DSP for the key exchange: 1 on, 0 off (Settings > its page)", "DSP", svc[i].dsp);
+		for (k = 0; k < svc[i].nset; k++) {
+			strcpy(p, svc[i].key[k]);
+			strcat(p, "=");
+			strcat(p, svc[i].val[k]);
+			strcat(p, "\r\n");
+			p += strlen(p);
+		}
+		if (svc[i].nset) {
+			strcpy(p, "\r\n");
+			p += 2;
+		}
+	}
 	if (inf_keep_len) {
 		strcpy(p, "; settings this version of EChat doesn't use, kept as they were\r\n");
 		p += strlen(p);
@@ -2429,15 +3188,17 @@ static short config_text(void)
    6.1: the INF is written only when a setting changed) */
 typedef struct {
 	long nf;
-	u16 pt, sys, log, panes, nf_read, dsp, test;
+	u16 pt, sys, log, panes, nf_read;
 	short px, py, pw, ph;
-	char font[sizeof(font_name)], transport[sizeof(set_transport)], server[sizeof(set_server)];
+	char font[sizeof(font_name)], tz[sizeof(tz_name)];
+	short on[NSVC], dsp[NSVC];
 } INF_VALUES;
 static INF_VALUES inf_was;
 static short inf_was_set;	/* 0: write at the next save */
 
 static void config_values(INF_VALUES *c)
 {
+	short i;
 	memset(c, 0, sizeof(*c));
 	c->sys = font_id == 1 || !font_name[0];
 	if (!c->sys)
@@ -2447,10 +3208,11 @@ static void config_values(INF_VALUES *c)
 	c->panes = sb_user;
 	c->nf_read = nf_read;
 	c->nf = nf_read ? nf_on : 0;
-	c->dsp = use_dsp;
-	c->test = set_test;
-	strcpy(c->transport, set_transport);
-	strcpy(c->server, set_server);
+	strcpy(c->tz, tz_name);
+	for (i = 0; i < nsvc; i++) {
+		c->on[i] = svc[i].on;
+		c->dsp[i] = svc[i].dsp;
+	}
 	if (place_w) {
 		c->px = place_x;
 		c->py = place_y;
@@ -2489,8 +3251,24 @@ static void set_window_name(void)
 	wind_set_str(win, WF_NAME, name);
 }
 
-/* Return in the reply line: the text to the open chat. While the network
-   can't send yet (ECN_E_NOTYET) the text stays where it is */
+/* replying to message m of the open chat (5.1): "Reply to <name>" over
+   the reply line; -1 drops it */
+static void set_reply(short m)
+{
+	short had = reply_id[0] != 0;
+	if (m >= 0) {
+		strlcpy_(reply_id, msgs[m].id, sizeof(reply_id));
+		strlcpy_(reply_name, msg_from(&msgs[m]), sizeof(reply_name));
+	} else
+		reply_id[0] = 0;
+	if (had != (reply_id[0] != 0))
+		on_resize();		/* the reply line grows or shrinks */
+	dirty |= D_INPUT;
+}
+
+/* Return in the reply line: the text to the open chat (a reply, where one
+   is chosen). It shows when the service confirms it (ECN_EV_MESSAGE); the
+   text stays in the field when it couldn't go */
 static void submit(void)
 {
 	char *u;
@@ -2499,44 +3277,51 @@ static void submit(void)
 	input[inlen] = 0;
 	if (!inlen)
 		return;
-	if (!cur_id[0]) {
+	if (!cur_id[0] || cur_svc < 0) {
 		say_notice("Pick a chat first");
 		return;
 	}
 	u = atari_to_utf8(input, inlen, &n);
-	r = acct && u ? net->send_text(acct, cur_id, "", u) : ECN_E_STATE;
+	r = svc[cur_svc].acct && u ? svc[cur_svc].net->send_text(svc[cur_svc].acct, cur_id, reply_id, u) : ECN_E_STATE;
 	free(u);
 	if (r != ECN_OK) {
 		say_notice(r == ECN_E_NOTYET ? "Sending comes later" : "Not sent");
 		return;
 	}
+	NF_LINE("ECHAT sent\n");
 	inlen = in_cur = in_start = 0;
 	input[0] = 0;
+	set_reply(-1);
 	dirty |= D_INPUT;
 }
 
 /* a chat chosen in the list: its messages asked for (open), the pane
-   emptied until they come */
+   emptied until they come; marked read once they are in (net_turn) */
 static void open_item(short i)
 {
 	ITEM *it = &items[i];
+	short sv = it->svc;
 	int r;
 	if (it->heading)
 		return;
+	if (reply_id[0])
+		set_reply(-1);
+	free_msgs();
 	strlcpy_(cur_id, it->id, sizeof(cur_id));
+	cur_svc = sv;
+	cur_group = it->group;
 	strlcpy_(chat_title, it->label, sizeof(chat_title));
 	clear_text();
-	last_from[0] = 0;
-	r = acct ? net->open(acct, it->id, "", 40) : ECN_E_STATE;
+	NF_LINE("ECHAT open %s %s\n", svc[sv].net->name, cur_id);
+	r = svc[sv].acct ? svc[sv].net->open(svc[sv].acct, it->id, "", 40) : ECN_E_STATE;
 	begin_message('X', 0);
-	if (r == ECN_OK) {
+	if (r == ECN_OK)
 		append("Loading...", 10);
-		loading_shown = 1;
-	} else {
-		static const char later[] = "This version of EChat can't show the messages yet.";
+	else {
+		static const char later[] = "The messages can't be asked for now.";
 		append(later, sizeof(later) - 1);
-		loading_shown = 1;	/* gone when messages come all the same */
 	}
+	loading_shown = 1;	/* gone when messages come */
 	dirty |= D_LIST | D_TITLE | D_INPUT;
 }
 
@@ -2633,8 +3418,8 @@ static short menu_popup(short x, short y, short alt_y, const char *const *lab, s
 
 static void toggle_hebrew(void);
 
-static short dlg_x, dlg_y, dlg_w, dlg_h, fld_x, fld_y, fld_w, fld_cols;
-static short btn_y, btn_h, ok_x, cancel_x, btn_w;
+static short dlg_x, dlg_y, dlg_w, dlg_h;
+static short btn_y, btn_h, ok_x, btn_w;
 
 /* The own dialogs' AES objects (the guidelines, 5.6: "Buttons are the
  * AES's"; a tester, 27 Oct 2026): the box, its exit buttons and its
@@ -2691,35 +3476,7 @@ static void own_draw(short i)
 	objc_draw(own_t, i, 8, own_c[0], own_c[1], own_c[2] - own_c[0] + 1, own_c[3] - own_c[1] + 1);
 }
 
-/* x1..x2, y1..y2 as the box has it: the AES's ground, never white
-   (the guidelines, 5.6) */
-static void own_clear(short x1, short y1, short x2, short y2)
-{
-	if (x1 < own_c[0])
-		x1 = own_c[0];
-	if (y1 < own_c[1])
-		y1 = own_c[1];
-	if (x2 > own_c[2])
-		x2 = own_c[2];
-	if (y2 > own_c[3])
-		y2 = own_c[3];
-	if (x1 <= x2 && y1 <= y2)
-		objc_draw(own_t, 0, 8, x1, y1, x2 - x1 + 1, y2 - y1 + 1);
-}
-
-static void dlg_field(const char *buf, short len, short cur, short *start)
-{
-	short ty_ = fld_y + 3;
-
-	fill(fld_x + 1, fld_y + 1, fld_x + fld_w - 2, fld_y + ch + 4, 0);
-	edit_draw(buf, len, cur, start, fld_x + cw / 2, ty_, fld_cols - 1);
-	/* beside the field: the family's badge while the keyboard types
-	   Hebrew (common's hebrew_badge_right), the box's ground either way */
-	own_clear(fld_x + fld_w + cw / 2 - 2, fld_y + 1, fld_x + fld_w + 3 * cw, fld_y + ch + 4);
-	hebrew_badge_right(vh, fld_x + fld_w + cw / 2 - 2, fld_y + 1, 2 * cw + 2 + cw / 2, ch + 4, 1);
-}
-
-/* EChat's own dialogs (the text box, Keys: ClaudeST's, copied), drawn with the
+/* EChat's own dialogs (Keys: ClaudeST's, copied), drawn with the
  * VDI: over the screen on TOS and EmuTOS, as they always were; in a window
  * of the AES's where it runs several programs at once (MiNT, MagiC: the
  * guidelines, 3.5), with the dialog's name, a mover and a closer (as Esc).
@@ -2847,17 +3604,6 @@ static short own_press(short mx, short my)
 	return -1;
 }
 
-/* after each event: where a moved window has its parts now */
-static void own_moved(void)
-{
-	short d;
-	if (own_win) {
-		dlg_area(&dlg_x, &dlg_y, &d, &d);
-		dlg_y -= own_head;
-		own_place();
-	}
-}
-
 /* before the dialog's loop draws part of it: 1, clipped to what of it
    may be drawn now; 0 when nothing (in a window behind another program's:
    the AES has it drawn when it shows) */
@@ -2947,116 +3693,6 @@ static void own_frame(short framed)
 	}
 }
 
-/* the text box's state, for its paint */
-static const char *td_title, *td_ok;
-static char td_edit[128];
-static short td_len, td_cur, td_start, td_tl;
-
-static void td_place(void)
-{
-	fld_x = dlg_x + 2 * cw;
-	fld_y = dlg_y + 2 * ch + 2;
-	btn_y = dlg_y + dlg_h - btn_h - ch;
-	ok_x = dlg_x + dlg_w - 2 * cw - btn_w;
-	cancel_x = ok_x - btn_w - 2 * cw;
-	own_begin_named(td_title);
-	own_add(cancel_x, btn_y, btn_w, btn_h, EXIT, "Cancel");
-	own_add(ok_x, btn_y, btn_w, btn_h, EXIT | DEFAULT, td_ok);
-}
-
-static void td_paint(short framed)
-{
-	own_frame(framed);
-	/* the field */
-	line(fld_x, fld_y, fld_x + fld_w - 1, fld_y, 1);
-	line(fld_x + fld_w - 1, fld_y, fld_x + fld_w - 1, fld_y + ch + 5, 1);
-	line(fld_x + fld_w - 1, fld_y + ch + 5, fld_x, fld_y + ch + 5, 1);
-	line(fld_x, fld_y + ch + 5, fld_x, fld_y, 1);
-	dlg_field(td_edit, td_len, td_cur, &td_start);
-}
-
-/* Asks for a line of text. buf holds the starting text and receives the
- * result (up to max-1 characters). Returns 1 for OK, 0 for Cancel.
- * Keys: typing, Backspace, Esc empties the field, Clr/Home to its start
- * (Shift+Clr/Home to its end; C14), F10 Hebrew,
- * Return OK, Undo (and the window's closer) Cancel (the guidelines, 3.5).
- * Mouse: the buttons. */
-static short text_dialog(const char *title, const char *ok_label, char *buf, short max)
-{
-	short res = -1, m[8];
-	AEVENT e;
-
-	if (max > (short)sizeof(td_edit))
-		max = sizeof(td_edit);
-	strlcpy_(td_edit, buf, max);
-	td_len = strlen(td_edit);
-	td_cur = td_len;
-	td_start = 0;
-	td_title = title;
-	td_tl = strlen(title);
-	td_ok = ok_label;
-
-	fld_cols = 44;
-	if (fld_cols > ww / cw - 10)
-		fld_cols = ww / cw - 10;
-	fld_w = fld_cols * cw;
-	btn_w = 10 * cw;
-	btn_h = ch + 6;
-	dlg_w = fld_w + 8 * cw;
-	dlg_h = 3 * ch + btn_h + ch * 3;
-	/* centred (CONTROLS 1: the dialog is always centred) */
-	dlg_x = wx + (ww - dlg_w) / 2;
-	dlg_y = wy + (wh - dlg_h) / 2;
-
-	own_open(title, ch, td_place, td_paint);
-	if (!own_win)
-		graf_mouse(M_ON, 0);
-	wait_release();
-
-	while (res < 0) {
-		dlg_evnt(MU_KEYBD | MU_BUTTON, 0x101, 3, 0, 0, m, &e);
-		own_moved();
-		if (e.which & MU_KEYBD) {
-			u8 sc = e.kreturn >> 8, as = e.kreturn & 0xff;
-			short changed = 1;
-			if (as == 0x0d)
-				res = 1;
-			else if (dlg_cancel_key(e.kreturn, 1))	/* Undo, the closer */
-				res = 0;
-			else if (as == 0x1b)		/* Esc: empty it */
-				td_len = td_cur = td_start = 0;
-			else if (sc == 0x47) {		/* Clr/Home: its start, with Shift its end */
-				td_cur = key_shift(e.kstate, e.kreturn) ? td_len : 0;
-				changed = 1;
-			}
-			else if (sc == 0x44)
-				toggle_hebrew();
-			else if (clip_key(e.kreturn))
-				changed = field_clip(clip_key(e.kreturn), td_edit, &td_len, &td_cur, max - 1);
-			else
-				changed = edit_key(td_edit, &td_len, &td_cur, max - 1, e.kstate, e.kreturn);
-			if (changed && res < 0) {
-				graf_mouse(M_OFF, 0);
-				if (own_cut())
-					dlg_field(td_edit, td_len, td_cur, &td_start);
-				graf_mouse(M_ON, 0);
-			}
-		}
-		if (e.which & MU_BUTTON) {
-			short b = own_press(e.mx, e.my);
-			if (b >= 0)
-				res = own_ax[b] == ok_x;
-			wait_release();
-		}
-	}
-	own_close();
-	dirty |= D_INPUT;	/* the HE badge may have changed */
-	td_edit[td_len] = 0;
-	if (res == 1)
-		strlcpy_(buf, td_edit, max);
-	return res;
-}
-
 /* Help > Keys..., and the Help key's button when no help viewer runs:
  * EChat's keys, as in ClaudeST, ECal and EContact. Any key or click
  * closes it. */
@@ -3069,6 +3705,8 @@ static const char *const keys_k[][2] = {
 	{ "\x01 \x02", "scroll the chat; Shift: a page" },
 	{ "Clr/Home", "the top; Shift: the end" },
 	{ "Shift+Del", "clear the reply line" },
+	{ "^R", "reply to their last message" },
+	{ "Esc", "drop the reply (empty line)" },
 	{ "^C ^X ^V", "copy, cut, paste" },
 	{ "^,", "settings" },
 	{ "Help", "the user guide" },
@@ -3418,18 +4056,21 @@ static void help(void)
 
 /* the About box: the AERA programs' shared one (common/ui/aboutbox.c),
  * with its status lines in the family's words (the guidelines, 1.3): how
- * EChat is connected, what it holds, then the memory; the fine print says
- * it is unofficial (Telegram's API terms, 2.2) */
+ * EChat is connected, what it holds, then the memory; the fine print is
+ * each service's own line (net->about: what its terms ask to be shown,
+ * Telegram's 2.2), the services switched on */
 static void about(void)
 {
 	static char conn[64], chats[32], mem[64];
-	ABOUT a = { "EChat", APP_VERSION, "Telegram chats and photos, unofficial", { conn, chats, mem },
-		    { "Unofficial client using the Telegram API,",
-		      "not affiliated with Telegram or Atari.",
-		      "Atari is a trademark of Atari Interactive." },
+	short i, k = 0, on = 0;
+	ABOUT a = { "EChat", APP_VERSION, "Chats on your Atari", { conn, chats, mem }, { 0, 0, 0 },
 		    icon_bits, icon16_px, icon16_rgb, icon256_px, icon256_rgb };
-	about_net_line(conn, sizeof(conn), net_started && acct ? net_stack() : "none", ABOUT_DIRECT,
-		       online ? ABOUT_ONLINE : ABOUT_OFFLINE);
+	for (i = 0; i < nsvc; i++) {
+		on += svc[i].acct != 0;
+		if (svc[i].on && k < 3 && svc[i].net->about)
+			a.fine[k++] = svc[i].net->about;
+	}
+	about_net_line(conn, sizeof(conn), on ? net_stack() : "none", ABOUT_DIRECT, online ? ABOUT_ONLINE : ABOUT_OFFLINE);
 	if (nitems) {
 		*put_num(chats, (u16)nitems) = 0;
 		strcat(chats, nitems == 1 ? " chat" : " chats");
@@ -3560,9 +4201,11 @@ static void context_menu(short i, short x, short y)
 		list_top = i - list_rows + 1;
 	y0 = item_row_y(i);
 	y1 = y0 + lrow_h;
+	list_hold++;			/* its rows stay where they are */
 	set_menu_target(i);		/* highlight the item before the menu opens */
 	r = menu_popup(x, y1, y0, chat_menu, 1);
 	set_menu_target(-1);
+	list_hold--;
 	if (r == 0)
 		open_item(i);
 }
@@ -3764,11 +4407,38 @@ static void tip_poll(short events)
 }
 
 
+/* the message on the chat's row at my, else -1 */
+static short msg_hit(short mx, short my)
+{
+	short li;
+	if (mx < px || my < ty || my >= ty + rows * ch)
+		return -1;
+	li = top_line + (my - ty) / ch;
+	return li < nlines ? msg_at(lines[li].off) : -1;
+}
+
+/* the right-click menu on a message (DESIGN 5.2): Reply, Copy text */
+static void msg_menu(short m, short x, short y)
+{
+	static const char *menu[2] = { "Reply", "Copy text" };
+	short r = menu_popup(x, y, y, menu, 2);
+	if (r == 0)
+		set_reply(m);
+	else if (r == 1 && msgs[m].text)
+		say_notice(clip_put(msgs[m].text, strlen(msgs[m].text)) ? "Copied to the clipboard." :
+			   "Couldn't write the clipboard.");
+}
+
 static void handle_rclick(short mx, short my)
 {
 	short i = list_hit(mx, my);
-	if (i >= 0)
+	if (i >= 0) {
 		context_menu(i, mx, my);
+		return;
+	}
+	i = msg_hit(mx, my);
+	if (i >= 0 && !(msgs[i].flags & ECN_MSG_SERVICE))
+		msg_menu(i, mx, my);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3924,14 +4594,21 @@ static void handle_click(short mx, short my)
 				/* selected at once, on the press: this row in this turn,
 				   the one chosen before it in the next (press_idle) */
 				flush_dirty();
+				list_hold++;	/* its rows stay where they are */
 				menu_target = i;
 				redraw_item_row(i);
 				press_old = cur != i ? cur : -1;
 				if (released_in(mx, my, wx, y, lbar.r.x - 1, y + lrow_h - 1))
 					open_item(i);	/* on the release over it */
 				set_menu_target(-1);
+				list_hold--;
 			}
 		}
+		return;
+	}
+	if (reply_x0 >= 0 && mx >= reply_x0 && mx < reply_x0 + cw && my >= wy + wh - input_h &&
+	    my < wy + wh - input_h + ch + 4) {
+		set_reply(-1);		/* the reply bar's x */
 		return;
 	}
 	if (my >= ty && my < ty + th) {
@@ -3946,7 +4623,7 @@ static void handle_click(short mx, short my)
    ignored and goes at the next save. */
 static void hebrew_changed(void)
 {
-	dirty |= D_INPUT;
+	dirty |= D_TITLE;	/* the badge is in the chat's header (5.8) */
 }
 
 static void toggle_hebrew(void)
@@ -3975,7 +4652,11 @@ static void move_cursor(short d)
 	short start, was = lcur, top = list_top;
 	if (nitems == 0)
 		return;
-	lcur = lcur < 0 ? (d > 0 ? list_top : list_top + list_rows - 1) : lcur + d;
+	/* no cursor: from the open chat's row when it is listed, else the list's top or foot */
+	if (lcur < 0 && cur_id[0] && find_item(cur_svc, cur_id) >= 0)
+		lcur = find_item(cur_svc, cur_id) + d;
+	else
+		lcur = lcur < 0 ? (d > 0 ? list_top : list_top + list_rows - 1) : lcur + d;
 	if (lcur >= nitems)
 		lcur = nitems - 1;
 	if (lcur < 0)
@@ -4008,16 +4689,35 @@ static void move_cursor(short d)
 
 /* Options > Settings... (^,): the family's dialog (common/ui/settings.c;
  * the guidelines, 6.1; ClaudeST's use of it): the list of pages at the
- * left, Cancel and OK at the bottom right. EChat's pages as DESIGN 5.5
- * has them, as far as what they set is there: Connection's "Use the DSP
- * for the key exchange" (TLS.OVL's DSP). General, Notices and Account
- * come with what they set. */
-static short sd_dsp;
+ * left, Cancel and OK at the bottom right. Services first: a tick for each
+ * service this build has, its own line under it; then a page for each,
+ * with its connection: Direct, or through the Gateway (greyed until phase
+ * 1b), and the DSP for the key exchange. OK starts or stops what changed */
+static short sd_on[NSVC], sd_dsp[NSVC], sd_way[NSVC], sd_page;
+static const char *const sd_ways[2] = { "Direct", "Gateway" };
 
-static void sd_connection(SETTINGS *s, short x, short y, void *user)
+static void sd_services(SETTINGS *s, short x, short y, void *user)
 {
+	short i;
 	(void)y; (void)user;
-	set_tick(s, x, set_y(s, 0), "Use the DSP for the key exchange", &sd_dsp);
+	for (i = 0; i < nsvc; i++) {
+		set_tick(s, x, set_y(s, 3 * i), svc[i].net->title, &sd_on[i]);
+		set_text(s, x + 3, set_y(s, 3 * i + 1), svc[i].net->about);
+	}
+}
+
+/* the services' pages, built in their order: sd_page counts them */
+static void sd_service(SETTINGS *s, short x, short y, void *user)
+{
+	short i = sd_page++, g;
+	(void)y; (void)user;
+	if (i >= nsvc)
+		return;
+	set_text(s, x, set_y(s, 0), "Connect:");
+	g = set_radio(s, x, set_y(s, 1), 9, sd_ways, 2, &sd_way[i]);
+	if (g)
+		set_radio_enable(s, g, 1, 0);	/* the Gateway: phase 1b */
+	set_tick(s, x, set_y(s, 3), "Use the DSP for the key exchange", &sd_dsp[i]);
 }
 
 static void settings_uncovered(short x, short y, short w, short h)
@@ -4027,18 +4727,29 @@ static void settings_uncovered(short x, short y, short w, short h)
 
 static void settings_open(void)
 {
-	static const SET_PAGE pages[] = {
-		{ "Connection", sd_connection }
-	};
+	static SET_PAGE pages[NSVC + 1];
 	SET_DEF d;
-	short ok;
+	short ok, i, w = SET_PW;
 
-	sd_dsp = use_dsp;
+	pages[0].name = "Services";
+	pages[0].build = sd_services;
+	for (i = 0; i < nsvc; i++) {
+		short n = strlen(svc[i].net->about) + 5;
+		sd_on[i] = svc[i].on;
+		sd_dsp[i] = svc[i].dsp;
+		sd_way[i] = svc[i].gateway;
+		pages[i + 1].name = svc[i].net->title;
+		pages[i + 1].build = sd_service;
+		if (n > w)
+			w = n;		/* the services' own lines on their page */
+	}
+	sd_page = 0;
 	memset(&d, 0, sizeof(d));
 	d.title = "Settings";
 	d.pages = pages;
-	d.npages = 1;
-	d.height = 9;
+	d.npages = nsvc + 1;
+	d.page_w = w;
+	d.height = nsvc * 3 + 7 > 11 ? nsvc * 3 + 7 : 11;
 	d.first = 0;
 	settings_uncover = settings_uncovered;
 	ok = settings_dialog(&d);
@@ -4051,18 +4762,31 @@ static void settings_open(void)
 #endif
 	if (!ok)
 		return;
-	use_dsp = sd_dsp;
-	tls_ovl_dsp(0, use_dsp);	/* the next key exchange's */
+	for (i = 0; i < nsvc; i++) {
+		svc[i].dsp = sd_dsp[i];
+		svc[i].gateway = sd_way[i];
+		if (sd_on[i] != svc[i].on) {
+			svc[i].on = sd_on[i];
+			if (svc[i].on)
+				svc_start(i);
+			else
+				svc_stop(i);
+		} else if (svc[i].acct)
+			tls_ovl_dsp(0, svc[i].dsp);	/* the next key exchange's */
+	}
+	status_update();
 	save_config();
 }
 
 static void set_sidebar(short hide);
 
 /* Esc in the window (the guidelines, 3.5): the reply is never emptied by
-   it (Shift+Delete does that); it lets go of the chat picked in the
-   list */
+   it (Shift+Delete does that); in an empty field it drops the reply
+   (5.1); it lets go of the chat picked in the list */
 static void esc_key(void)
 {
+	if (!inlen && reply_id[0])
+		set_reply(-1);
 	if (lcur >= 0) {
 		lcur = -1;
 		dirty |= D_LIST;
@@ -4091,7 +4815,7 @@ static void handle_key(short kstate, short kr)
 			   selected in view, the list's first chat */
 			short i = lcur;
 			if (i < 0 && cur_id[0])	/* the chat open, if listed */
-				i = find_item(cur_id);
+				i = find_item(cur_svc, cur_id);
 			if (i < list_top || i >= nitems || i >= list_top + list_rows)
 				for (i = list_top; i < nitems && i < list_top + list_rows && items[i].heading; i++)
 					;
@@ -4117,6 +4841,15 @@ static void handle_key(short kstate, short kr)
 	}
 	switch (ascii) {
 	case 0x13: set_sidebar(!sb_hidden); return;	/* Shift+^S (^S alone: the Shift lost while busy) */
+	case 0x12:				/* ^R: reply to their newest message (5.2) */
+		{
+			short m;
+			for (m = nmsg - 1; m >= 0 && (msgs[m].flags & (ECN_MSG_OUT | ECN_MSG_SERVICE)); m--)
+				;
+			if (m >= 0)
+				set_reply(m);
+		}
+		return;
 	case 0x11: quit = 1; return;		/* ^Q */
 	case 0x15: quit = 1; return;		/* ^U: closes the one window (3.2) */
 	case 0x17: return;			/* ^W: the next window; there is one */
@@ -4550,6 +5283,7 @@ int app_main(void)
 	   desktop's when another program starts us (guidelines 6.1) */
 	strlcpy_(home_dir, app_dir(), sizeof(home_dir));
 	pf_size_open = pf_handle_size;	/* futil.c's pf_load: open, then ask */
+	svc_init();		/* the services this build has, before the INF names them */
 	load_config();
 	config_read();		/* the settings as the file has them */
 	crash_install(home_dir, "EChat", APP_VERSION);
@@ -4637,13 +5371,25 @@ int app_main(void)
 	wind_open(win, dx, dy, dw, dh);
 	wind_get(win, WF_WORKXYWH, &wx, &wy, &ww, &wh);
 	font_apply();		/* the text font saved in ECHAT.INF */
+	/* the time zone (common's tz.c): TZ= in ECHAT.INF, else the system's
+	   TZ (MiNT, MagiC), else UTC; the host's clock and TLS.OVL take its
+	   offset now */
+	zone = tz_name[0] ? tz_find(tz_name) : 0;
+	if (!zone && pf_getenv("TZ"))
+		zone = tz_find(pf_getenv("TZ"));
+	if (zone) {
+		PFTIME t;
+		pf_now(&t);
+		echat_tz_minutes = tz_offset(zone, tz_to_utc(zone, ct_make(t.year, t.mon, t.day, t.hour, t.min)));
+		tls_tz_minutes = echat_tz_minutes;
+	}
 	layout();
 	set_divider_watch();
 
 	begin_message('X', 0);
 	{
 		static const char hi[] = "Welcome to EChat. Your chats appear on the left once "
-			"EChat is connected and signed in to Telegram.";
+			"EChat is connected and you are signed in.";
 		append(hi, sizeof(hi) - 1);
 	}
 
@@ -4709,6 +5455,8 @@ int app_main(void)
 		if (!net_started && !dirty)
 			net_begin();	/* once the window is drawn */
 		net_turn();
+		if (resort_due && !list_hold)
+			resort();
 		if (ask_pending)
 			ask_sign_in();
 		if (notice[0] && ticks > notice_until) {
@@ -4733,12 +5481,17 @@ int app_main(void)
 	/* the four longest stretches between event calls (common's gem.c):
 	   where a real machine waits (the guidelines' Speed) */
 	quit_step(aes_slowest());
-	if (acct) {
-		net->stop(acct);
-		net->destroy(acct);
-		acct = 0;
+	{
+		short i;
+		for (i = 0; i < nsvc; i++)
+			if (svc[i].acct) {
+				svc[i].net->stop(svc[i].acct);
+				svc[i].net->destroy(svc[i].acct);
+				svc[i].acct = 0;
+			}
 	}
-	quit_step("the network's connection closed");
+	free_msgs();
+	quit_step("the services' connections closed");
 	{
 		/* moved or sized: the place kept (WINDOW=, written only then: 6.1) */
 		short x, y, w, h;

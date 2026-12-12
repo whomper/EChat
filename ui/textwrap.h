@@ -5,7 +5,9 @@
  * the same place). Its world is echat.c's: tb, tlen, lines, nlines,
  * maxlines, cols, the MK_ and L_ marks, bidi_is_rtl. One change from
  * ClaudeST's: a header line holds its words (the sender and the time),
- * where ClaudeST's header was a role letter alone. */
+ * where ClaudeST's header was a role letter alone; and a paragraph may
+ * start with MK_ROLE and its role (a message's, with no header line over
+ * it) and MK_CENTRE (centred: a day's heading, a service line). */
 
 static void add_line(long off, short len, u8 kind, u8 role)
 {
@@ -18,9 +20,11 @@ static void add_line(long off, short len, u8 kind, u8 role)
 	nlines++;
 }
 
+/* a message's lines (theirs 'A', yours 'U') leave the time's columns at
+   the right free (TIMEW, echat.c); EChat's own pages have the width */
 static short wrap_width(u8 role)
 {
-	short w = role == 'U' ? cols - 3 : cols;
+	short w = role == 'U' || role == 'A' ? cols - TIMEW - 1 : cols;
 	return w < 8 ? 8 : w;
 }
 
@@ -74,19 +78,29 @@ static void wrap_from(long p, u8 role)
 		if (tb[p] == MK_HEADER && e - p >= 2) {
 			role = (u8)tb[p + 1];
 			add_line(p, (short)(e - p), L_HEADER, role);
-		} else if (e == p) {
-			add_line(p, 0, L_TEXT, role);
+			goto next;
+		}
+		s = p;
+		if (tb[s] == MK_ROLE && e - s >= 2) {	/* a message's paragraph: whose */
+			role = (u8)tb[s + 1];
+			s += 2;
+		}
+		if (e == s) {
+			add_line(s, 0, L_TEXT, role);
 		} else {
 			kind = L_TEXT;
-			s = p;
+			if (tb[s] == MK_CENTRE) {	/* a day's heading, a service line */
+				kind = L_CENTRE;
+				s++;
+			}
 			if (tb[s] == MK_BOLD) {
-				kind = L_BOLD;
+				kind |= L_BOLD;
 				s++;
 			} else if (tb[s] == MK_GREY) {
-				kind = L_GREY;
+				kind |= L_GREY;
 				s++;
 			} else if (tb[s] == MK_CODE) {
-				kind = L_CODE;
+				kind |= L_CODE;
 				s++;
 			}
 			/* the paragraph's direction comes from its first strong letter */
@@ -94,6 +108,7 @@ static void wrap_from(long p, u8 role)
 				kind |= L_RTL;
 			wrap_para(s, e, kind, role);
 		}
+next:
 		if (e >= tlen)
 			break;
 		p = e + 1;

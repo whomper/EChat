@@ -53,13 +53,13 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
       a `-DTG_STANDIN` rig build knows; the encrypted layer; the service calls). `make itest` runs the
       adapter against it on both transports. The API calls (sign-in, dialogs, history, sending) come with
       step 6.
-   4. **ECHAT.PRG's first window: in (12 Dec), `ui/echat.c` from ClaudeST's `st/claudest.c`**, the bridge
-      replaced by `net.h`; `tests/hatari/window/run.py` starts it on Falcon-4 to the test DC (Online, then the
-      no-api_id alert). Left: the rig against the stand-in (a `-DTG_STANDIN` build) to drive sign-in, the
-      list, a chat and sending through the window; DESIGN 5.1's details (the unread bar, times on each
-      message, the F10 badge in the chat header, the list by time); READ, PHOTO and WAIT events; the time
-      zone; the sign-in dialogs proper (5.4: the code's hint, the password masked); the About box's fine
-      print for the owner to word; EChat's own icon; the help file; the speed rig.
+   4. **The window: in (12 Dec), `ui/echat.c` from ClaudeST's `st/claudest.c`, brought to DESIGN 5.1-5.8 and
+      decision 10 (services set in Settings).** Two rigs pass on Falcon-4: `tests/hatari/window/run.py` (the
+      test DC: Online, then the no-api_id alert) and `standin_rig.py` (ECHATT.PRG against the stand-in,
+      driven from the keyboard: sign-in with a wrong code and a new account's name, the chat list, Ann's
+      chat with its replies, a message sent and her answer pushed, a second start signed in). Left: the
+      country picker, QR sign-in, the code's resend countdown and "On the Gateway" for 2FA (common lacks
+      them: to the hub); mono and ST drawing; the speed rig (AESGAP); EChat's own icon; the help file.
       The window: the chat list, the chat, the reply line, sign-in's dialogs and Settings (section 5),
       against the stand-in server, with the rigs on TT, Falcon and Falcon-4. Hebrew and the Font dialog are
       the family's (DESIGN 5.8): bidi everywhere, F10 and its badge, `fontsel.c`, `FONT=`.
