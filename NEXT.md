@@ -32,8 +32,8 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
 
 ## Saturday: the first steps
 
-1. **A TGBENCH release for the owner's Falcon** (12 Dec: the workflows, `VERSION` 0.1, `make dist`; TGBENCH.TOS
-   now loads into TT RAM, PRGFLAGS 7). Only formal releases leave the build machine, so TGBENCH
+1. **A TGBENCH release for the owner's Falcon:** done, EChat 0.1 (12 Dec). The workflows, `VERSION`,
+   `make dist`; TGBENCH.TOS loads into TT RAM (PRGFLAGS 7). Only formal releases leave the build machine, so TGBENCH
    reaches the Falcon as a release.
    - Add the family's CI and Release workflows (`standards/repo-template/` in AERA-Atari) and a `VERSION`
      (0.1).
@@ -41,8 +41,9 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
      Its notes say it measures only.
    - The owner runs it and sends `TGBENCH.LOG`. Its `dsp_modexp` and `dsp e=...` lines settle the DSP's
      real time: Hatari gives 1.5 or 3.1 s per 320-bit exponentiation.
-2. **The repository the family's way:** README (G 1.4), CLAUDE.md, `common/` as a subtree from
-   AERA-Atari (once 0001 and 0002 have landed), the help file's skeleton.
+2. **The repository the family's way:** README (G 1.4), CLAUDE.md and the help file's skeleton
+   (`docs/GUIDE.md`) are in (12 Dec). Left: `common/` as a subtree from AERA-Atari, once 0001 and 0002
+   have landed, with `tools/sync-common.sh`; the icon and the screenshot, once there is a window.
 3. **Phase 1a, in this order:**
    1. The Atari build: ECHAT.PRG, the 68030 program with TLS.OVL 1.26 and PIC.OVL. Telegram's adapter
       sizes `MTP_MAXPACKET` to 64 KB parts.

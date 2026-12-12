@@ -1,0 +1,93 @@
+# EChat
+
+A messaging client for the Atari TT and Falcon, written in C for GEM, with Telegram as its first
+network. **It is being built:** the releases so far hold TGBENCH, the program that measures what
+Telegram's encryption costs on an Atari. EChat itself comes in a later release.
+
+**Highlights** *(planned for the first release: [docs/DESIGN.md](docs/DESIGN.md))*
+
+- **Telegram, straight from the Atari:** MTProto on the Falcon or TT itself, with the DSP doing the
+  key exchange; no server of your own needed.
+- **Or through the Gateway:** on an ST or STE, a Raspberry Pi does the protocol and the Atari shows
+  the chats.
+- **Chats and photos:** the chat list, a chat's history, replies, photos in a viewer; sign-in with a
+  code, a QR code or a 2FA password.
+- **Networks as adapters:** Telegram is one network behind an interface; others can follow.
+- **Modern but Atari:** windows, menus and dialogs of the AERA family, right-click menus, help in
+  EHypView or ST-Guide.
+- **Hebrew**, in the Atari character set, with the family's fonts.
+
+## Getting started
+
+Download the latest `ECHAT-x.y.zip` from **[Releases](../../releases/latest)** and unpack it. It contains:
+
+| File | What it is |
+|---|---|
+| `TGBENCH.TOS` | the measuring program, for a TT or Falcon |
+| `READ.ME` | how to run it and which lines of its log matter |
+
+1. Copy `TGBENCH.TOS` to a folder on the hard disk.
+2. Double-click it, and leave the machine alone until it says "TGB done" (2 to 4 minutes).
+3. The figures are in `TGBENCH.LOG`, next to the program.
+
+**Needs:** a 68030 (TT or Falcon); on a Falcon, a DSP no other program is holding.
+
+## The Gateway
+
+EChat will connect directly on a Falcon or TT, and through
+**[AERA-Gateway](https://github.com/whomper/AERA-Gateway)**, a small service on a Raspberry Pi or in
+Docker, on any Atari. There the Gateway's `chat` service runs Telegram's own library (TDLib) and the
+Atari shows the chats. The Gateway's README will have the setup.
+
+## Building
+
+```sh
+sudo apt install gcc-m68k-linux-gnu python3 python3-cryptography zip   # Debian/Ubuntu
+make            # binary/TGBENCH.TOS
+make test       # unit tests on this computer
+make dist       # dist/ECHAT-x.y.zip, as on the Releases page
+```
+
+`make` fetches AERA-Atari's common into `build/aera` (`tools/fetch-common.sh`) when it is not there.
+`binary/` and `dist/` are what make builds; they are never committed, and a build changes no tracked
+file. A release: `tools/bump.py`, commit and push, then **Actions > Release > Run workflow** on `main`
+with what is new. Builds in between are never handed out: to try a change, release it.
+
+## Source
+
+```
+src/net/            the networks' interface (net.h) and their registry
+src/net/telegram/   Telegram: MTProto, the TL codec and its pinned schema (layer 236)
+host/telegram/      the build machine's side: crypto for the tests, the live check on the test DCs
+tests/              host unit tests; tests/tgbench, the measuring program and its Hatari rig
+tools/              the TL generator, the version bump, common's fetch
+ci/                 the TDLib build for the Gateway (arm64, armhf, amd64)
+docs/               the design (DESIGN.md) and phase 0's report (PHASE0.md)
+```
+
+## Tests
+
+`make test` runs the networks' interface checks, the TL codec on 20,000 random objects against the
+schema, and MTProto's crypto and message layer against Python's reference vectors, through BearSSL
+and through common's `tlscrypto.c`. `tests/tgbench/run.py WORK Falcon-4 TT` runs TGBENCH on the
+family's Hatari machines with real TOS.
+
+## Licence
+
+EChat is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 2 of the License, or (at your option)
+any later version. It is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [COPYING](COPYING).
+
+Copyright (C) 2026 AERA | Erez Yaary.
+
+It includes, under their own licences (compatible with the GPL):
+
+- BearSSL by Thomas Pornin, from AERA-Atari's common: MIT licence
+- Telegram's TL schema (`src/net/telegram/schema/`), from TDLib: Boost Software License 1.0
+
+---
+
+Part of **AERA** for Atari: [ECal](https://github.com/whomper/ECal) · [EContact](https://github.com/whomper/EContact) · [EMail](https://github.com/whomper/EMail) · [EFTP](https://github.com/whomper/EFTP) · [EHypView](https://github.com/whomper/EHypView) · [ClaudeST](https://github.com/whomper/ClaudeST) · [EWeb](https://github.com/whomper/EWeb) · [EUpdate](https://github.com/whomper/EUpdate) · [EPDF](https://github.com/whomper/EPDF) · [EBackup](https://github.com/whomper/EBackup) · [EPlay](https://github.com/whomper/EPlay) · [EVideo](https://github.com/whomper/EVideo) · 8-bit: [EDOS](https://github.com/whomper/EDOS) · [EFTP_XL](https://github.com/whomper/EFTP_XL) · Gateway: [AERA-Gateway](https://github.com/whomper/AERA-Gateway)
