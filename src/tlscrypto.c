@@ -80,6 +80,8 @@ void tlsc_sha512(const void *d, size_t n, unsigned char out[64])
 /* ---- AES-256-IGE: BearSSL's aes_big a block at a time (on a 68030,
    ige_030 at the end of this file) ----
    (c_i = E(p_i ^ c_{i-1}) ^ p_{i-1}; c_0 = iv[0..15], p_0 = iv[16..31]) */
+static void ige_wipe(void *p, size_t n);
+
 void tlsc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsigned char *data, size_t n,
 		  int encrypt)
 {
@@ -121,6 +123,12 @@ void tlsc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsig
 			memcpy(y, b, 16);
 		}
 	}
+	/* the key schedule and the last blocks, plaintext among them, don't stay behind */
+	ige_wipe(&k, sizeof k);
+	ige_wipe(x, 16);
+	ige_wipe(y, 16);
+	ige_wipe(t, 16);
+	ige_wipe(keep, 16);
 }
 
 /* ---- the exponentiation ---- */
@@ -374,7 +382,16 @@ static void ige_030(const unsigned char key[32], const unsigned char iv[32], uns
 			memcpy(dk + 4 * u, k.d.skey + 4 * (r - u), 16);
 		ige030_dec(dk, r, ch + 16, ch, data, n / 16);
 	}
-	memset(&k, 0, sizeof k);
-	memset(dk, 0, sizeof dk);
+	ige_wipe(&k, sizeof k);
+	ige_wipe(dk, sizeof dk);
+	ige_wipe(ch, sizeof ch);	/* the chaining blocks: the last plaintext block is one */
 }
 #endif
+
+/* a wipe the compiler can't leave out as a store nothing reads */
+static void ige_wipe(void *p, size_t n)
+{
+	volatile unsigned char *v = p;
+	while (n--)
+		*v++ = 0;
+}

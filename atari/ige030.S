@@ -156,6 +156,15 @@ ige030_enc:
 	subq.l	#1,NBLK(%sp)
 	bne	.Leblock
 .Ldone:
+	| the frame held the state, the last block's plaintext and ciphertext:
+	| wiped before it is given back, as the scratch register that last held them
+	moveq	#0,%d0
+	move.l	%sp,%a0
+	moveq	#11,%d1			| 12 longs: the 48 bytes
+.Lwipe:
+	move.l	%d0,(%a0)+
+	dbra	%d1,.Lwipe
+	moveq	#0,%d1
 	lea	48(%sp),%sp
 	movem.l	(%sp)+,%d2-%d7/%a2-%a6
 	rts
