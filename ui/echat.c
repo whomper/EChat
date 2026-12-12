@@ -62,6 +62,7 @@
 #include "scrfmt.h"
 #include "scrpens.h"
 #include "pic_ovl.h"
+#include "dspjpeg.h"
 #include "coro.h"
 /* fontsel.h brings ui/ui.h's names for the shared blocks' drawing calls;
    echat.c's own fill(), frame() and so on take other arguments */
@@ -2071,7 +2072,7 @@ static char ask_hint[ECN_NAME];
 
 /* a line for the rigs on the emulator's console (NATFEATS=1 in ECHAT.INF;
    nothing otherwise), as ClaudeST's QUITSTEP lines */
-static char nf_buf[160];
+static char nf_buf[256];
 #define NF_LINE(...) do { if (nf_on) { snprintf(nf_buf, sizeof(nf_buf), __VA_ARGS__); nf_debug(nf_buf); } } while (0)
 
 static const char *const ask_word[] = { "none", "phone", "code", "password", "qr", "user", "server", "name" };
@@ -2518,6 +2519,13 @@ static struct {
 	short w, h, gen;
 } ph_in;
 
+/* the photo's decode may hold the DSP (common's dspjpeg.c, its Dsp_Lock)
+   from its first block to its last, across the turns it yields: no
+   service is stepped meanwhile, so TLS.OVL's modexp (a key exchange) never
+   finds the DSP taken and falls back to a long stretch on the 68030
+   (net_turn) */
+static short ph_dsp_job;
+
 static void ph_gap_now(void)
 {
 	unsigned long now = pf_ms();
@@ -2566,10 +2574,48 @@ static void ph_job(void *arg)
 	int why = 0;
 	unsigned long t0, t1, t2;
 	(void)arg;
+#ifdef PH_SPLIT
+	{
+		/* (the rigs' split, a build of its own: the decode at the
+		   JPEG's own size, at the box's, and at half, each in one piece,
+		   with the CPU and, where there is one, the DSP) */
+		long sw = 0, sh = 0;
+		PIC *q;
+		unsigned long a;
+		const PIC_DSP *keep = pic_dsp;
+		short k;
+		pic_poll = 0;
+		pic_size(ph_in.jpg, ph_in.jlen, &sw, &sh);
+		for (k = 0; k < 2 && (!k || keep); k++) {
+			static const char *const by[2] = { "the CPU", "the DSP" };
+			pic_dsp = k ? keep : 0;
+			a = pf_ms();
+			q = pic_decode(ph_in.jpg, ph_in.jlen, (int)sw, (int)sh, 4000000L, &why);
+			NF_LINE("ECHAT photo split %s: its own %ldx%ld in %lu ms (1/%d, how %d)\n", by[k], sw, sh,
+				pf_ms() - a, q ? 1 << q->scale : 0, q ? q->how : -1);
+			pic_free(q);
+			a = pf_ms();
+			q = pic_decode(ph_in.jpg, ph_in.jlen, w, h, 4000000L, &why);
+			NF_LINE("ECHAT photo split %s: the box's %dx%d in %lu ms (1/%d)\n", by[k], w, h, pf_ms() - a,
+				q ? 1 << q->scale : 0);
+			pic_free(q);
+			a = pf_ms();
+			q = pic_decode(ph_in.jpg, ph_in.jlen, (int)sw / 2, (int)sh / 2, 4000000L, &why);
+			NF_LINE("ECHAT photo split %s: half, %ldx%ld in %lu ms (1/%d)\n", by[k], sw / 2, sh / 2,
+				pf_ms() - a, q ? 1 << q->scale : 0);
+			pic_free(q);
+		}
+		pic_dsp = keep;
+	}
+#endif
 	t0 = pf_ms();
 	pic_poll = ph_poll;
 	pic_scale_poll_rows = 1;
+	/* (not when the DSP failed its check or stopped answering before:
+	   the 68030's decode then, and the services go on) */
+	ph_dsp_job = pic_dsp != 0 && strcmp(pic_dsp_state(), "68030");
 	p = pic_decode(ph_in.jpg, ph_in.jlen, w, h, 4000000L, &why);
+	ph_dsp_job = 0;
 	free(ph_in.jpg);
 	ph_in.jpg = 0;
 	t1 = pf_ms();
@@ -2594,8 +2640,9 @@ static void ph_job(void *arg)
 			e->form = 0;
 		}
 	}
-	NF_LINE("ECHAT photo time %s %ld bytes: decoded in %lu ms, %s in %lu ms, made in %lu ms; the longest "
-		"stretch without an event call %lu ms%s\n", ph_in.id, ph_in.jlen, t1 - t0,
+	NF_LINE("ECHAT photo time %s %ld bytes: decoded%s in %lu ms, %s in %lu ms, made in %lu ms; the longest "
+		"stretch without an event call %lu ms%s\n", ph_in.id, ph_in.jlen,
+		pic_dsp ? (strcmp(pic_dsp_state(), "DSP") ? " (the DSP offered, the 68030's)" : " by the DSP") : "", t1 - t0,
 		dsp ? "the DSP's dither" : "the dither", t2 - t1, pf_ms() - t2, ph_gap, ph_stop ? " (stopped)" : "");
 	NF_LINE("ECHAT photo stack %ld of %d bytes used\n", coro_used(ph_stack, PH_STACK), PH_STACK);
 	if (!ok)
@@ -2635,6 +2682,7 @@ static void ph_end(void)
    of PIC.OVL's first */
 static void ph_work(void)
 {
+	static short dsp_asked;
 	PHOTO *e = 0;
 	short i;
 	if (ph_busy) {
@@ -2646,6 +2694,11 @@ static void ph_work(void)
 			e = &photos[i];
 	if (!e)
 		return;
+	if (!dsp_asked) {
+		dsp_asked = 1;
+		if (dspjpeg_present())
+			pic_dsp = &dspjpeg_port_jpeg;	/* a Falcon: baseline JPEGs on its DSP (EPDF's way) */
+	}
 	if (planes <= 8) {
 		ph_pal_ready();
 		if (ph_ovl < 0) {
@@ -3493,7 +3546,8 @@ static void net_turn(void)
 	for (i = 0; i < nsvc; i++) {
 		if (!svc[i].acct)
 			continue;
-		svc[i].net->step(svc[i].acct, 20);
+		if (!ph_dsp_job)	/* (a photo's decode may hold the DSP: ph_dsp_job) */
+			svc[i].net->step(svc[i].acct, 20);
 		while (svc[i].acct && svc[i].net->poll(svc[i].acct, &ev)) {
 			if (ev.type == ECN_EV_MESSAGE)
 				got = 1;
@@ -6029,6 +6083,8 @@ static void crash_quit(const char *what)
 	graf_mouse(ARROW, 0);
 	snprintf(a, sizeof(a), "[3][EChat has crashed|(%s).|What happened is in|CRASH.LOG, next to ECHAT.PRG.][ Quit ]", what);
 	form_alert(1, a);
+	if (pic_dsp_give_back)
+		pic_dsp_give_back();	/* a photo's decode held the DSP: back for the programs after */
 	if (win > 0) {
 		wind_close(win);
 		wind_delete(win);
