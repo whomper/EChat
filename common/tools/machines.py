@@ -93,6 +93,11 @@ import zipfile
 ERZ_MACHINE = "Falcon-4:256"
 
 
+
+def nvdi_asked():
+    """AERA_WITH_NVDI set to anything but empty or 0 (=0 used to turn NVDI on: any value did)"""
+    return os.environ.get("AERA_WITH_NVDI", "").strip() not in ("", "0")
+
 def nvdi_here(env=None):
     """True when the NVDI copy is on this computer (the folder Machine.nvdi() reads)"""
     e = os.environ if env is None else env
@@ -481,7 +486,7 @@ class Machine:
     def args(self):
         """Hatari's arguments; also writes the machine's own settings"""
         os.makedirs(self.hd, exist_ok=True)
-        if os.environ.get("AERA_WITH_NVDI") and self.nvdi_wanted() and not self.nvdi():
+        if nvdi_asked() and self.nvdi_wanted() and not self.nvdi():
             sys.exit("machines.py: AERA_WITH_NVDI, but no NVDI here")
         if os.environ.get("AERA_WITH_ACCS"):
             self.accs([a for a in os.environ["AERA_WITH_ACCS"].split(",") if a.strip()])
@@ -518,7 +523,7 @@ class Machine:
         """NVDI on this machine's C:, or coming at its boot (AERA_WITH_NVDI for it, NVDI here): describe() before
         args() says so too (EHypView, 17 Nov 2026)"""
         return os.path.exists(os.path.join(self.hd, "AUTO", "NVDI.PRG")) or \
-            bool(os.environ.get("AERA_WITH_NVDI") and self.nvdi_wanted() and nvdi_here())
+            bool(nvdi_asked() and self.nvdi_wanted() and nvdi_here())
 
     def nvdi_wanted(self):
         """AERA_WITH_NVDI's machines: the Falcons, or the families AERA_NVDI_ON names (\"Falcon,TT\": the gate's TT

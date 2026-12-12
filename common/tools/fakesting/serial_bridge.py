@@ -27,6 +27,14 @@ as held (EPlay's lib_test, 8 Dec 2026; a mouse packet can be lost the
 same way). Real STinG hardware doesn't flood the MFP so: a rig's fault,
 not the program's. To check a run: --trace ikbd_acia, an "ikbd read"
 after two "prepare tx" lines.
+
+Pressing apart doesn't save a mouse button's release: its packet (f8 00 00)
+comes as three bytes back to back, and under a stream the last two can be
+lost; the button then reads as held, and the next mouse packets as keypad
+keys ('.', scan 0x71) into whatever field has the cursor (EPDF's
+libview.py on ST:mono, 10 Dec 2026: three "prepare tx", one "ikbd read
+rdr=0xf8"). A rig whose click starts a transfer holds the button down
+till the answer it waits for has come, then lets go (EPDF c2f5d9e8e).
 """
 import argparse
 import os

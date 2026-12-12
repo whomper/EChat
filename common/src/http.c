@@ -147,6 +147,7 @@ static struct {
 	unsigned long used;
 	long sendbuf;		/* the output buffer asked for at its opening (net_sendbuf) */
 	int pending;		/* requests sent with http_send whose answers http_recv has still to read */
+	long more;		/* the bytes of the last one's body still to come (http_send_more) */
 } http_kept[KEEP];
 
 /* an upload's output buffer: STinG's 4 KB put out two full segments and a short one, and a receiver that holds
@@ -159,6 +160,7 @@ static void drop(int i)
 	conn_close(http_kept[i].c);
 	http_kept[i].c = 0;
 	http_kept[i].pending = 0;
+	http_kept[i].more = 0;
 }
 
 void http_close_all(void)
@@ -535,13 +537,24 @@ static int is_redirect(int s)
    kept one closed meanwhile, or a new one's first request lost */
 /* a request on http_kept[k]: its head and body sent; 1 when they went. *again: the line had gone (a kept
    connection the server closed), worth once more on a new one */
+/* a body given in parts (http_send_more): set only while http_send sends, so post_now is read nowhere else and an
+   HTTPREQ another caller didn't clear can't cut its body short */
+static int send_parts;
+
+static long send_now(const HTTPREQ *q)
+{
+	if (send_parts && q->post_len > 0 && q->post_now > 0 && q->post_now < q->post_len)
+		return q->post_now;
+	return q->post_len;
+}
+
 static int send_request(int k, const URLP *p, const HTTPREQ *q, int post, const char *auth, int may_again,
 			int *again, char *err, int errlen)
 {
 	CONN *c = http_kept[k].c;
 	SBUF req;
 	int ok = 0, flags = q->flags;
-	long lead;
+	long lead, now;
 	int ranged = !post && (q->range_from > 0 || q->range_to != 0);
 	c->timeout_ms = q->timeout_ms > 0 ? q->timeout_ms : 60000;
 	if (ranged)
@@ -589,13 +602,14 @@ static int send_request(int k, const URLP *p, const HTTPREQ *q, int post, const 
 	if (post && !q->post_len)
 		sb_adds(&req, q->post);	/* (not logged: a sign-in's password) */
 	lead = 0;
-	if (post && q->post_len > 0 && req.s && req.len < CONN_PIECE) {
-		lead = q->post_len < CONN_PIECE - req.len ? q->post_len : CONN_PIECE - req.len;
+	now = post ? send_now(q) : 0;
+	if (post && now > 0 && req.s && req.len < CONN_PIECE) {
+		lead = now < CONN_PIECE - req.len ? now : CONN_PIECE - req.len;
 		if (!sb_add(&req, q->post, lead))
 			lead = 0;
 	}
 	if (!req.s || !conn_write(c, req.s, req.len) ||
-	    (post && q->post_len > lead && !conn_write(c, q->post + lead, q->post_len - lead)))
+	    (post && now > lead && !conn_write(c, q->post + lead, now - lead)))
 		*again = req.s && may_again && !conn_stop;	/* the line had gone */
 	else
 		ok = 1;
@@ -841,13 +855,44 @@ int http_send(const HTTPREQ *q, char *err, int errlen)
 	}
 	if (!url_parse(q->url, &w->p))
 		snprintf(err, (size_t)errlen, "not an address %s can fetch", app());
-	else if ((k = take(&w->p, &reused, post && q->post_len > CONN_PIECE ? http_upload_buf : 0, 1, err, errlen)) >= 0 &&
-		 send_request(k, &w->p, q, post, 0, 0, &again, err, errlen)) {
-		http_kept[k].pending++;
-		ok = 1;
+	else if ((k = pipe_kept(&w->p)) >= 0 && http_kept[k].more > 0)
+		str_copy(err, "the last request's body isn't all sent", errlen);
+	else if ((k = take(&w->p, &reused, post && q->post_len > CONN_PIECE ? http_upload_buf : 0, 1, err, errlen)) >= 0) {
+		send_parts = 1;
+		ok = send_request(k, &w->p, q, post, 0, 0, &again, err, errlen);
+		if (ok) {
+			http_kept[k].pending++;
+			http_kept[k].more = post ? q->post_len - send_now(q) : 0;
+			if (http_kept[k].more < 0)
+				http_kept[k].more = 0;
+		}
+		send_parts = 0;
 	}
 	get_free(w);
 	return ok;
+}
+
+int http_send_more(const HTTPREQ *q, const char *p, long n, char *err, int errlen)
+{
+	URLP u;
+	int k;
+	if (!url_parse(q->url, &u)) {
+		snprintf(err, (size_t)errlen, "not an address %s can fetch", app());
+		return 0;
+	}
+	if ((k = pipe_kept(&u)) < 0 || n < 0 || n > http_kept[k].more) {
+		str_copy(err, k < 0 ? "the server closed the connection" : "more than the body's length", errlen);
+		if (k >= 0)
+			drop(k);
+		return 0;
+	}
+	if (n > 0 && !conn_write(http_kept[k].c, p, n)) {
+		str_copy(err, http_kept[k].c->err[0] ? http_kept[k].c->err : "the connection failed", errlen);
+		drop(k);
+		return 0;
+	}
+	http_kept[k].more -= n;
+	return 1;
 }
 
 int http_recv(const HTTPREQ *q, SBUF *body, long max, HTTPRESP *rs, char *err, int errlen)
@@ -864,6 +909,10 @@ int http_recv(const HTTPREQ *q, SBUF *body, long max, HTTPRESP *rs, char *err, i
 		snprintf(err, (size_t)errlen, "not an address %s can fetch", app());
 	else if ((k = pipe_kept(&w->p)) < 0)
 		str_copy(err, "the server closed the connection", errlen);
+	else if (http_kept[k].more > 0 && http_kept[k].pending <= 1)
+		/* the oldest answer is the one whose body isn't all sent; with more pending it is an earlier one's,
+		   whose body went whole (http_send refuses a new request while one is short) */
+		str_copy(err, "the request's body isn't all sent", errlen);
 	else {
 		http_kept[k].pending--;
 		ok = read_answer(k, q, q->post != 0, body, max, rs, &w->h, 0, &again, err, errlen);

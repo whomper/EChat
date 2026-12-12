@@ -58,6 +58,9 @@ typedef struct {
 	   that many bytes, sent as they are, NULs and all (EBackup's pieces of
 	   a file, application/octet-stream) */
 	long post_len;
+	/* http_send only (read nowhere else): of post_len's bytes, how many post holds now (0: all of them); the rest
+	   follows with http_send_more on the same connection, as the caller has them (EBackup's file sent whole) */
+	long post_now;
 } HTTPREQ;
 
 /* the request, its answer's body appended to body, unpacked, at most max
@@ -78,6 +81,11 @@ int  http_send(const HTTPREQ *q, char *err, int errlen);
    flight a piece's whole fits: the next is read while the stack sends this one */
 extern long http_upload_buf;
 int  http_recv(const HTTPREQ *q, SBUF *body, long max, HTTPRESP *rs, char *err, int errlen);
+/* the next n bytes of the body http_send began with post_now short of post_len (q: its server); 1 when they went.
+   Its answer is read with http_recv once the body's last byte went (http_recv refuses it before; an earlier request's
+   answer is read meanwhile); http_send to that
+   server meanwhile is refused. More than is left, or a failure, drops the connection */
+int  http_send_more(const HTTPREQ *q, const char *p, long n, char *err, int errlen);
 /* the bodies of 2xx answers to fn as they come, in pieces of up to 16 KB
    (HTTP_SINK_PIECE), not kept in body (a download to the disk, a feed
    read as it comes), until http_sink(0, 0). fn gives 0 to go on,
