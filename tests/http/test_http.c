@@ -369,6 +369,60 @@ static void t_eplay(void)
 		      "a POST of under 4 KB: no more than the 4 KB");
 	}
 
+	/* pipelining (http_send, http_recv): two pieces sent before either answer is read, the answers read in
+	   order, one connection; an ordinary request meanwhile takes another; a connection lost with two pending:
+	   both answers fail, and the next send opens a new one */
+	{
+		static char p1[6000], p2[6000];
+		HTTPREQ a1, a2, g;
+		SBUF b2;
+		memset(p1, '1', sizeof(p1));
+		memset(p2, '2', sizeof(p2));
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n"
+			  "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nat 12000\n", -1);
+		script(1, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", -1);
+		memset(&a1, 0, sizeof(a1));
+		a1.url = "http://192.168.1.x:8980/v1/put?a=Falcon&off=0";
+		a1.post = p1;
+		a1.post_len = sizeof(p1);
+		a1.ctype = "application/octet-stream";
+		a2 = a1;
+		a2.url = "http://192.168.1.x:8980/v1/put?a=Falcon&off=6000";
+		a2.post = p2;
+		check(http_send(&a1, err, sizeof(err)) && http_send(&a2, err, sizeof(err)) && nconn == 1 &&
+		      requests(0) == 2, "pipelining: two pieces sent, one connection, before any answer is read");
+		memset(&g, 0, sizeof(g));
+		g.url = "http://192.168.1.x:8980/v1/manifest?a=Falcon";
+		sb_reset(&b);
+		check(http_request(&g, &b, 1000, &rs, err, sizeof(err)) && nconn == 2 && !strcmp(b.s, "ok"),
+		      "pipelining: an ordinary request meanwhile on a connection of its own");
+		sb_reset(&b);
+		sb_init(&b2);
+		check(http_recv(&a1, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200 && !strcmp(b.s, "at 6000\n") &&
+		      http_recv(&a2, &b2, 1000, &rs, err, sizeof(err)) && b2.s && !strcmp(b2.s, "at 12000\n"),
+		      "pipelining: the answers read in the order sent");
+		check(!memcmp(strstr(sent[0], "\r\n\r\n") + 4, p1, sizeof(p1)) &&
+		      strstr(sent[0], "off=6000 HTTP/1.1") != 0, "pipelining: both pieces whole, in order");
+		sb_free(&b2);
+		/* lost: the server closes after the first answer */
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n", -1);
+		script(1, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n", -1);
+		sb_reset(&b);
+		check(http_send(&a1, err, sizeof(err)) && http_send(&a2, err, sizeof(err)) &&
+		      http_recv(&a1, &b, 1000, &rs, err, sizeof(err)) && !http_recv(&a2, &b, 1000, &rs, err, sizeof(err)),
+		      "pipelining: the line gone after one answer, the other's read fails");
+		check(http_send(&a2, err, sizeof(err)) && nconn == 2, "pipelining: sent again, on a new connection");
+		/* an app that pipelines asks for a piece's whole: up to 32000 */
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n", -1);
+		http_upload_buf = 32000;
+		check(http_send(&a1, err, sizeof(err)) && opened_buf[0] == 32000 && net_sendbuf == 4096,
+		      "pipelining: http_upload_buf's 32000 asked, the default as it was");
+		http_upload_buf = 16384;
+	}
+
 	/* a POST redirected: 302 a GET, without the key on another host */
 	reset();
 	script(0, "HTTP/1.1 302 Found\r\nLocation: http://other.test/x\r\nContent-Length: 0\r\n\r\n", -1);

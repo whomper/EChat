@@ -602,9 +602,11 @@ class Machine:
         self.with_accs = done
         return done
 
-    def network(self, rate=None, hold_ms=None, block=False):
+    def network(self, rate=None, hold_ms=None, block=False, pool=None):
         """FAKESTNG and its bridge; Hatari's serial arguments. hold_ms (or
         AERA_FAKESTING_HOLDMS): interrupts held off that long a packet.
+        pool (or AERA_FAKESTING_POOL): the biggest output buffer TCP_open
+        gives, in bytes (E_NOMEM above it, as a small ALLOCMEM pool).
         block: the block transport (fakesting.c, at the top), through two
         files in C:\\AUTO instead of the serial port, for a rig that needs
         a real network card's speed (pace its server to the rate wanted);
@@ -616,10 +618,12 @@ class Machine:
         shutil.copy(prg, os.path.join(self.hd, "AUTO", "FAKESTNG.PRG"))
         if hold_ms is None and os.environ.get("AERA_FAKESTING_HOLDMS"):
             hold_ms = int(os.environ["AERA_FAKESTING_HOLDMS"])
+        if pool is None and os.environ.get("AERA_FAKESTING_POOL"):
+            pool = int(os.environ["AERA_FAKESTING_POOL"])
         inf = os.path.join(self.hd, "FAKESTNG.INF")
-        if hold_ms:
+        if hold_ms or pool:
             with open(inf, "w", newline="") as fh:
-                fh.write("HOLDMS=%d\r\n" % hold_ms)
+                fh.write(("HOLDMS=%d\r\n" % hold_ms if hold_ms else "") + ("POOL=%d\r\n" % pool if pool else ""))
         elif os.path.exists(inf):
             os.remove(inf)
         blk = [os.path.join(self.hd, "AUTO", n) for n in ("FAKESTNG.TX", "FAKESTNG.RX")]

@@ -35,6 +35,12 @@
  * common/tools/machines.py writes the file from network(hold_ms=N), or
  * from AERA_FAKESTING_HOLDMS=N in the rig's environment.
  *
+ * A small pool (STinG's ALLOCMEM): a line POOL=N in the same file makes
+ * TCP_open answer E_NOMEM for an output buffer bigger than N bytes, as
+ * STinG does when its pool can't hold it: an app's fallback to a smaller
+ * buffer can be seen working. machines.py writes it from network(pool=N),
+ * or from AERA_FAKESTING_POOL=N.
+ *
  * The block transport (machines.py network(block=True)): with a file
  * C:\AUTO\FAKESTNG.RX there at the start, the same frames go through two
  * files on Hatari's GEMDOS drive instead of the serial port: the bridge
@@ -206,6 +212,7 @@ static void blk_fill(void)
    real STinG doesn't, and spoilt ECal's tests/hatari/bgsync_test.py timings */
 static int rx_type = -1, rx_pos, rx_cn;	/* the frame begun, and how far */
 static int hold_ms;			/* HOLDMS= (FAKESTNG.INF): a hole a packet */
+static long pool;			/* POOL= (FAKESTNG.INF): the biggest output buffer TCP_open gives; 0 any */
 static void hold(void);
 static long rx_left;				/* 'D': data bytes still to come */
 
@@ -427,6 +434,8 @@ long c_TCP_open(const short *a)
 	u32 ip = get_long(a);
 	u16 port = (u16)a[2];
 	short cn, i;
+	if (pool && (u16)a[4] > pool)
+		return -6;		/* E_NOMEM: the pool can't hold that output buffer */
 	for (cn = 0; cn < NCONN && conn[cn].used; cn++)
 		;
 	if (cn == NCONN)
@@ -601,7 +610,7 @@ static void sup_fastclk(void)
 	*(volatile unsigned char *)0xfffffa23L = 123;	/* timer C's data register */
 }
 
-/* C:\FAKESTNG.INF: HOLDMS=N */
+/* C:\FAKESTNG.INF: HOLDMS=N, POOL=N */
 static void read_inf(void)
 {
 	char b[128], *p;
@@ -621,8 +630,18 @@ static void read_inf(void)
 			hold_ms = v > 50 ? 50 : v;
 			break;
 		}
+	for (p = b; *p; p++)
+		if (p[0] == 'P' && p[1] == 'O' && p[2] == 'O' && p[3] == 'L' && p[4] == '=') {
+			long v = 0;
+			for (p += 5; *p >= '0' && *p <= '9'; p++)
+				v = v * 10 + *p - '0';
+			pool = v;
+			break;
+		}
 	if (hold_ms)
 		Cconws("FAKESTNG: interrupts held off for HOLDMS= ms a packet\r\n");
+	if (pool)
+		Cconws("FAKESTNG: TCP_open's output buffers to POOL= bytes\r\n");
 }
 
 long fake_install(long *basepage)

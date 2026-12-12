@@ -407,6 +407,57 @@ static int rows(int argc, char **argv)
 }
 
 #ifdef WITH_DSP_SIM
+/* -N: each PNG on the DSP (dsp/png.a56) and on the 68030, at its size,
+   a third, two thirds, half as big again, 61 x 37 and 7 x 300: the same
+   pixels to the bit; prints how many, and the DSP's cycles for each */
+extern unsigned long long sim_cycles;
+static int nsame(int argc, char **argv)
+{
+	long tried = 0, dsp = 0, differ = 0;
+	int a, k;
+	for (a = 0; a < argc; a++) {
+		long n;
+		unsigned char *d = load(argv[a], &n);
+		long sw, sh;
+		if (d == NULL || !pic_size(d, n, &sw, &sh))
+			continue;
+		for (k = 0; k < 6; k++) {
+			static const int num[4][2] = { { 1, 1 }, { 1, 3 }, { 2, 3 }, { 3, 2 } };
+			int w = k < 4 ? (int) (sw * num[k][0] / num[k][1]) : k == 4 ? 61 : 7;
+			int h = k < 4 ? (int) (sh * num[k][0] / num[k][1]) : k == 4 ? 37 : 300;
+			int why1, why2;
+			PIC *p, *q;
+			unsigned long long c0 = sim_cycles;
+			const char *st;
+			if (w < 1 || h < 1)
+				continue;
+			pic_dsp_png = 1;
+			p = pic_decode(d, n, w, h, 16L << 20, &why1);
+			st = pic_png_state();
+			pic_dsp_png = 0;
+			q = pic_decode(d, n, w, h, 16L << 20, &why2);
+			pic_dsp_png = 1;
+			tried++;
+			if ((p == NULL) != (q == NULL) || (p != NULL && ((p->alpha == NULL) != (q->alpha == NULL) ||
+			    memcmp(p->px, q->px, (size_t) p->w * p->h * 2) != 0 ||
+			    (p->alpha != NULL && memcmp(p->alpha, q->alpha, (size_t) p->w * p->h) != 0)))) {
+				printf("FAIL %s %dx%d: the DSP's PNG not the 68030's (%s)\n", argv[a], w, h, st);
+				differ++;
+			} else if (sim_cycles - c0 > 0 && p != NULL) {
+				dsp++;
+				if (getenv("PIC_DSP_CYCLES"))
+					printf("  %s %dx%d: %llu cycles\n", argv[a], w, h, sim_cycles - c0);
+			}
+			pic_free(p);
+			pic_free(q);
+		}
+		free(d);
+	}
+	printf("PNG on the DSP: %ld decodes, %ld through the DSP, %ld differ (%s)\n", tried, dsp, differ,
+	       pic_png_state());
+	return differ != 0;
+}
+
 static int dsame(int argc, char **argv)
 {
 	static const unsigned char four[4][3] = { { 255, 255, 255 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 0 } };
@@ -529,6 +580,53 @@ static int sharp(void)
 	printf("sharp: %s (%d pens differ from the dither's)\n", bad ? "FAIL" : "ok", differs);
 	return bad != 0;
 }
+#ifndef PIC_NO_GIF
+/* -G: each GIF decoded by gif_own and by libnsgif (pic_gif_own 0), at its
+   size, a third, half as big again and 61 x 37: the same pixels to the
+   bit, or both refusing it */
+static int gsame(int argc, char **argv)
+{
+	long tried = 0, own = 0, differ = 0;
+	int a, k;
+	for (a = 0; a < argc; a++) {
+		long n, sw, sh;
+		unsigned char *d = load(argv[a], &n);
+		if (d == NULL)
+			continue;
+		if (!pic_size(d, n, &sw, &sh))
+			sw = sh = 30;
+		for (k = 0; k < 4; k++) {
+			static const int num[3][2] = { { 1, 1 }, { 1, 3 }, { 3, 2 } };
+			int w = k < 3 ? (int) (sw * num[k][0] / num[k][1]) : 61;
+			int h = k < 3 ? (int) (sh * num[k][0] / num[k][1]) : 37;
+			int why1 = 0, why2 = 0;
+			PIC *p, *q;
+			if (w < 1 || h < 1)
+				continue;
+			pic_gif_own = 1;
+			p = pic_decode(d, n, w, h, 16L << 20, &why1);
+			pic_gif_own = 0;
+			q = pic_decode(d, n, w, h, 16L << 20, &why2);
+			pic_gif_own = 1;
+			tried++;
+			if ((p == NULL) != (q == NULL) || (p == NULL && why1 != why2) ||
+			    (p != NULL && (p->w != q->w || p->h != q->h || (p->alpha == NULL) != (q->alpha == NULL) ||
+			     memcmp(p->px, q->px, (size_t) p->w * p->h * 2) != 0 ||
+			     (p->alpha != NULL && memcmp(p->alpha, q->alpha, (size_t) p->w * p->h) != 0)))) {
+				printf("FAIL %s %dx%d: gif_own not libnsgif's (%d %d)\n", argv[a], w, h, why1, why2);
+				differ++;
+			} else if (p != NULL)
+				own++;
+			pic_free(p);
+			pic_free(q);
+		}
+		free(d);
+	}
+	printf("GIF: %ld decodes, %ld shown, %ld differ\n", tried, own, differ);
+	return differ != 0;
+}
+#endif
+
 
 #ifdef PIC_OVL_BUILD
 static int steps(int argc, char **argv);
@@ -544,9 +642,15 @@ static int run(int argc, char **argv)
 		return slices(argc - 2, argv + 2);
 	if (argc >= 2 && strcmp(argv[1], "-R") == 0)
 		return rows(argc - 2, argv + 2);
+#ifndef PIC_NO_GIF
+	if (argc >= 2 && strcmp(argv[1], "-G") == 0)
+		return gsame(argc - 2, argv + 2);
+#endif
 #ifdef WITH_DSP_SIM
 	if (argc >= 2 && strcmp(argv[1], "-X") == 0)
 		return dsame(argc - 2, argv + 2);
+	if (argc >= 2 && strcmp(argv[1], "-N") == 0)
+		return nsame(argc - 2, argv + 2);
 #endif
 #ifdef PIC_OVL_BUILD
 	if (argc >= 2 && strcmp(argv[1], "-P") == 0)
