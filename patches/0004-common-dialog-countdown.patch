@@ -1,0 +1,547 @@
+From f890e53058e0b8a33d211d0c162cd59b03ca99be Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Sat, 12 Dec 2026 09:28:44 +0000
+Subject: [PATCH] dialog: dlg_countdown, a button that counts down before it
+ can be pressed
+
+For EChat's sign-in ("Send again in 0:59" ... "0:01", then "Send it
+again"), as the hub specified it. dlg_countdown(tree, obj, seconds, fmt,
+plain) greys the button and gives it fmt's text with the minutes and
+seconds left, in a buffer of dialog.c's (the caller's strings are only
+read); at zero the button takes plain and is live. dlg_do asks
+evnt_multi for a timer only while a button of its own tree counts, and
+wakes when the text changes: that button alone is drawn, and only then.
+Dialogs without a countdown wait as before, no timer. A press on the
+button, Return on it as the default, or a dlg_keys key acting on it is
+refused while it counts; Esc and Undo are as ever. The count goes on
+across dlg_do calls; dlg_countdown_left gives the seconds left; four at
+once. The time is tos_ms(), which dialog.c already reads: no new
+dependency. With dlg_idle set, the wait is cut to 20 ms and dlg_idle
+called, as dlg_evnt does without a timer. The new functions are last in
+the file.
+
+tests/dialog: a fake clock in the stand-in AES (a timer step moves it on
+by the timer asked): the texts at 3, 2, 1 and 0 s left, one draw per
+change, the clock's wrap, a press and Return refused while it counts and
+taken at zero, a key mid-second (the next wake 0.6 s on), Esc and Undo
+while it counts and after, cancel -1, minutes (1:05), dlg_idle, a full
+table, and no timer asked by any dialog without a countdown.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/README.md                  |   2 +-
+ common/tests/dialog/test_dialog.c | 214 +++++++++++++++++++++++++++++-
+ common/ui/dialog.c                | 154 ++++++++++++++++++++-
+ common/ui/dialog.h                |  18 +++
+ 4 files changed, 383 insertions(+), 5 deletions(-)
+
+diff --git a/common/README.md b/common/README.md
+index bde7161..8d68268 100644
+--- a/common/README.md
++++ b/common/README.md
+@@ -133,7 +133,7 @@ same as before.
+ | `ui/help.c/.h` | ECal + EContact | the Help key: `help_show(dir, "ECAL.HYP", page)` sends `VA_START "DIR\ECAL.HYP page"` when the guide is in the app's folder `DIR` (wherever that is), else `"*:\ECAL.HYP page"` to the viewer that runs: the one `STGUIDE=` names in the AES's environment (`shel_envrn`; MiNT's and MagiC's users name their own viewer there), then EHypView, ST-Guide and HypView; on MiNT and MagiC, with none running, the program `STGUIDE=` names is started, else EHYPVIEW.PRG (`tests/help/prg_help.py`, under XaAES); 0 when none runs. The string is in memory the viewer may read (`av_shared()`); `help_init()` takes it at start-up. `tests/help/app_help.py` checks an app's Help key in Hatari with a stand-in viewer. `help_key(dir, hyp, page, "Keys")` is the Help key: the viewer, else an alert saying to install EHypView or ST-Guide, with a button for what the app shows itself (guidelines 4.3) |
+ | `ui/av.c/.h` | EHypView + EContact | the AV protocol (guidelines 4.1): `av_init("EWEB\|EWEBST")` tells the desktop's AV server (`AVSERVER`, else Thing, jinnee or Gemini) that we take VA_START, under the name the AES knows us by; `av_message()` takes a VA_START, keeps its own copy and answers AV_STARTED; `av_arg()` takes the next (quoted) file name off it; `av_exit()` says AV_EXIT when a program quits; `av_send(name, text)` hands another program a string (EContact's `mailto:` to EMail), in memory it may read (`av_shared()`: Mxalloc 0x2B under MiNT and MagiC, static on plain TOS). `av_window(h, 1)` tells the desktop an accessory opened a window (AV_ACCWINDOPEN), so files dropped on it come as VA_DRAGACCWIND. `av_command()` is the command line a program was started with (the desktop's way to open a file with it), as a VA_START string. `tests/av` checks it on the build machine, and `app_av.py` checks an app in Hatari with a stand-in AV server, `THING.ACC`, which also drops files (`dropfiles`) and text (`drop`, AP_DRAGDROP under MiNT), puts text on the clipboard (`clip`) and writes down what is there (`clipshow`) |
+ | `ui/alert.c/.h` | ECal + EContact | `alert(def, "[3][Can't reach %s.|...][ OK ]", host)`: form_alert's string with printf formatting, words wrapped into lines of 30 characters, at most 5 lines, brackets in the text made parentheses, an empty line kept (EmuTOS reads `||` as `|`), Hebrew put into display order; `alert_hebrew` lets an app map the letters for its font. Since 17 Oct 2026 the box is our own, built as EmuTOS's `fm_alert` builds it (the icon, our own 32 by 32 drawings of `!`, `?` and stop; the lines; up to 3 buttons, the default one marked) in the system font's cells, and run by `ui/dialog.c` with the screen under it saved and put back: Return gives the default button, **Esc and Undo the last one** (guidelines 3.5, 6.2), on every AES. What it can't show that way (4 buttons, one over 20 characters, a screen too small) goes to form_alert. It returns 1 to 3 as before; an app links `dialog.o` too. `tests/alert` checks the text and the tree's layout in five screen modes on the build machine. `screen_check(app, width)`: on a screen narrower than 640 pixels an alert says so (guidelines 5.2) |
+-| `ui/dialog.c/.h` | | the dialog loop (guidelines 3.5): `dlg_do(tree, start, cancel)` is form_do written out with `evnt_multi`, `form_keybd`, `form_button` and `objc_edit` (Return, Tab and the arrows, clicks, the double-click bit as form_do), where **Undo ends it at once with `cancel`**, the fields as they were, and so does Esc in a dialog without a text field; **in a text field Esc empties the field**, as form_do does (a tester's report, 27 Oct 2026: GEM's way); `dlg_cancel_key(key, in_field)` says the same for an app's own loop, and the dialog window's closer is Undo; `cancel` -1 for a dialog with no button that does nothing (EFTP's Skip\|Resume\|Replace during a transfer): Undo then gives -1. `dlg_modal(tree, start, cancel)` does the rest of the modal dance (`wind_update`, `form_center`, `form_dial`, drawing, the exit object deselected) and returns the object; `dlg_modal_save` puts the screen back itself, as form_alert does. (Not `dlg_run`: ECal's and EContact's FIELD engine has one.) An app moves over by `form_do(tree, 0)` becoming `dlg_do(tree, 0, CANCEL)`, or its whole dialog function `dlg_modal(tree, 0, CANCEL)`. `tests/dialog`: `make test` against a stand-in AES that clears a field on Esc as TOS's does; `make prg` and `run.py etos512us.img` run DLGT.PRG in Hatari with EmuTOS in ST high, medium, low and the Falcon's VGA mode, and `--xaaes` under FreeMiNT and XaAES (`../xaaes`): alerts answered with Return, Esc, Undo and a click, a dialog's field typed into, then Esc (emptied), Undo, Return and a click. Built with `-DDLG_TRACE`, `dlg_modal` says where each exit button is on the emulator's console, for a rig to click |
++| `ui/dialog.c/.h` | | the dialog loop (guidelines 3.5): `dlg_do(tree, start, cancel)` is form_do written out with `evnt_multi`, `form_keybd`, `form_button` and `objc_edit` (Return, Tab and the arrows, clicks, the double-click bit as form_do), where **Undo ends it at once with `cancel`**, the fields as they were, and so does Esc in a dialog without a text field; **in a text field Esc empties the field**, as form_do does (a tester's report, 27 Oct 2026: GEM's way); `dlg_cancel_key(key, in_field)` says the same for an app's own loop, and the dialog window's closer is Undo; `cancel` -1 for a dialog with no button that does nothing (EFTP's Skip\|Resume\|Replace during a transfer): Undo then gives -1. `dlg_modal(tree, start, cancel)` does the rest of the modal dance (`wind_update`, `form_center`, `form_dial`, drawing, the exit object deselected) and returns the object; `dlg_modal_save` puts the screen back itself, as form_alert does. `dlg_countdown(tree, obj, 60, "Send again in %u:%02u", "Send it again")` before it (EChat's sign-in; the hub, Dec 2026): the button greyed, its text counting the minutes and seconds down in a buffer of dialog.c's, only that button drawn and only when its text changes, then its own text and live at zero; a press on it (or Return on it) is refused meanwhile, Esc and Undo as ever; dlg_do asks evnt_multi for a timer (tos_ms, no new dependency) only while a button of its tree counts, so other dialogs wait as before; it counts on across dlg_do calls; `dlg_countdown_left` the seconds left, 4 at once. (Not `dlg_run`: ECal's and EContact's FIELD engine has one.) An app moves over by `form_do(tree, 0)` becoming `dlg_do(tree, 0, CANCEL)`, or its whole dialog function `dlg_modal(tree, 0, CANCEL)`. `tests/dialog`: `make test` against a stand-in AES that clears a field on Esc as TOS's does (and a fake clock: a countdown's texts, refusals, Esc and Undo, no timer without one); `make prg` and `run.py etos512us.img` run DLGT.PRG in Hatari with EmuTOS in ST high, medium, low and the Falcon's VGA mode, and `--xaaes` under FreeMiNT and XaAES (`../xaaes`): alerts answered with Return, Esc, Undo and a click, a dialog's field typed into, then Esc (emptied), Undo, Return and a click. Built with `-DDLG_TRACE`, `dlg_modal` says where each exit button is on the emulator's console, for a rig to click |
+ | `ui/dlgbuild.c/.h` | EMail 2.14 | the object-tree builder every dialog was hand-rolling (guidelines 5.6, 5.7, 6.1): `db_init` or `db_alloc` (the arrays: the caller's, or one block from the heap while the dialog is up), `db_begin(w, h)` (the OUTLINED root), `db_add`, `db_text`, `db_edit`/`db_field` (a field, in the family's thin frame), `db_long` (a field that holds more than it shows, 5.4), `db_button`, `db_band` (the title band, white on black), `db_tick` (the family's tick box, drawn as EMail's: the bitmaps, `db_tick_flip`, groups of choices, greyed ones), `db_end` (the list ended, the objects fixed with `rsrc_obfix_all`, no AES call each, and `dlg_3d`). Places are characters in the low byte and pixels in the high one, as an object has them before `rsrc_obfix`. A table that is full leaves the rest out (`lost` counts it; a spare object that isn't in the tree takes the writes), never a write past it. `dlgbuild.h` has a complete example, run in `tests/settings` |
+ | `ui/settings.c/.h` | EMail 2.14 | the family's Settings dialog (guidelines 6.1): the band, the list of pages with its black bar, each page's heading and line, Cancel and OK, at the guidelines' places (SW 13, SX 15, PW 42, values at SX + 30, Cancel at W - 24, OK at W - 12), run by `dlg_do`; `settings_run(title, pages, n, page_width, height, user)` or `settings_dialog(&def)` (list width, first page, the object table's size, a `check` hook that can refuse OK). An app gives its pages' names and a function each that adds that page's objects with `set_text`, `set_tick`, `set_field`, `set_long`, `set_popup` (the pop-up button of 5.7, opened by `popup_m()` over the button, the choice ticked), `set_button`, `set_value`, `set_frame`, `set_y`; the values are its own variables, put back on Cancel, Esc and Undo. Hooks for the Hebrew keyboard's badge and for the app's own windows after a pop-up. In a window under MiNT and MagiC as `dialog.h` does it. `tests/settings`: `make test` (geometry, pages, values, keys, limits, in a window; ASan and UBSan); `make prof` and `python3 run.py WORK MACHINE` build SETDEMO.PRG (EMail 2.14's six pages and EHypView 1.39's two) and compare it in Hatari, pixel for pixel, with those releases' own Settings on TOS 1.04 and TOS 4.04; `--xaaes` under FreeMiNT and XaAES |
+ | `ui/mbar.c/.h` | EHypView | the menu bar, built at run time from the app's table of titles and items (`{ "Open...", "^O", C_OPEN }`): no resource file, the system font's size, shortcuts right-aligned, the Desk menu's separator and accessory slots added. `mbar_object()` and `mbar_command()` map between commands and objects. `tests/menu` walks the tree as the AES does, with AddressSanitizer |
+diff --git a/common/tests/dialog/test_dialog.c b/common/tests/dialog/test_dialog.c
+index cf29f9f..4c33793 100644
+--- a/common/tests/dialog/test_dialog.c
++++ b/common/tests/dialog/test_dialog.c
+@@ -29,6 +29,9 @@
+ #define END        { 0, 0, 0, 0 }
+ #define MSG(t, wh)  { MU_MESAG, (t), (wh), 0 }	/* an AES message for window wh */
+ #define OUTSIDE    -2				/* a click off the dialog's window */
++#define TICK       { MU_TIMER, 0, 0, 0 }	/* nothing before dlg_do's timer runs out: the clock moves on by it */
++#define ADVANCE    0x4000			/* not an event: the clock moves on by key ms, then the next step */
++#define LATER(ms)  { ADVANCE, (ms), 0, 0 }
+ 
+ typedef struct {
+ 	short which, key, obj, clicks;
+@@ -308,6 +311,13 @@ static short asked_clicks;
+ static short held_obj, held_left, release_in;
+ static short fake_mb;
+ static int timer_script, timer_waits;	/* a timer-0 wait takes the script's next event (dlg_later's turns) */
++static unsigned long fake_ms, ms_step;	/* the clock (tos_ms) */
++/* dlg_do's waits that asked for a timer of more than 0 ms (a countdown's), and, while cd_log is set, the countdown
++   button's text and the timer asked (0: none) at each of dlg_do's waits */
++static int timer_asks, cd_log, cd_n;
++static short cd_obj;
++static char cd_text[16][24];
++static unsigned long cd_timer[16];
+ #ifdef DLG_CLICK
+ static void idle_mark(void) { }
+ #endif
+@@ -319,6 +329,34 @@ short evnt_multi_(short flags, short clicks, short mask, short state,
+ 	if (!(flags & MU_TIMER))
+ 		asked_clicks = clicks;
+ 	memset(ev, 0, sizeof(*ev));
++	if ((flags & MU_BUTTON) && (flags & MU_TIMER) && timer > 0)
++		timer_asks++;
++	if ((flags & MU_BUTTON) && !((flags & MU_TIMER) && timer == 0)) {
++		/* dlg_do's own wait (not flush_keys' look, nor dlg_later's timer-0 turns) */
++		while (script->which == ADVANCE) {
++			fake_ms += (unsigned short)script->key;
++			script++;
++		}
++		if (cd_log) {
++			if (cd_n < 16) {
++				snprintf(cd_text[cd_n], sizeof(cd_text[0]), "%s", (const char *)tree[cd_obj].ob_spec);
++				cd_timer[cd_n] = flags & MU_TIMER ? timer : 0;
++			}
++			cd_n++;
++		}
++		if (script->which == MU_TIMER) {
++			if (!(flags & MU_TIMER)) {
++				checks++, failed++;
++				printf("FAIL the script's timer step, but no timer asked\n");
++				longjmp(out, 1);
++			}
++			fake_ms += timer;	/* the timer ran out: nothing else came */
++			script++;
++			ev->which = MU_TIMER;
++			return ev->which;
++		}
++		flags &= ~MU_TIMER;		/* a key or click comes before the timer runs out */
++	}
+ 	if (!(flags & MU_TIMER))
+ 		evnt_updates = updates;
+ 	if (flags & MU_TIMER) {
+@@ -988,8 +1026,7 @@ void vq_color(short h, short index, short *rgb)
+ 	rgb[2] = tt_pal[index][2];
+ }
+ 
+-/* the clock: still, unless a case steps it (dlg_later's 30 ms slices) */
+-static unsigned long fake_ms, ms_step;
++/* the clock (fake_ms, ms_step: above): still, unless a case steps it (dlg_later's 30 ms slices) */
+ static int dlg_turns;		/* dlg_open's turn between the save and the drawing */
+ short evnt_timer_(unsigned long ms)
+ {
+@@ -1139,6 +1176,178 @@ static void test_form_loop(void)
+ 	hebrew_kbd = 0;
+ }
+ 
++/* ---------------- a countdown on a button (dlg_countdown) ---------------- */
++
++#define CD_FMT   "Again in %u:%02u"
++#define CD_PLAIN "Send it again"
++
++static int idles;
++static void idle_count(void)
++{
++	idles++;
++}
++
++/* the button's texts and timers dlg_do's waits saw, against the expected ones */
++static int cd_seen(int n, const char *const *text, const unsigned long *timer)
++{
++	int i;
++	if (cd_n != n)
++		return 0;
++	for (i = 0; i < n; i++)
++		if (strcmp(cd_text[i], text[i]) || cd_timer[i] != timer[i])
++			return 0;
++	return 1;
++}
++
++static void cd_start(unsigned seconds)
++{
++	setup();
++	tree[OK].ob_spec = (long)CD_PLAIN;
++	cd_obj = OK;
++	cd_n = 0;
++	cd_log = 1;
++	draws = 0;
++	dlg_countdown(tree, OK, seconds, CD_FMT, CD_PLAIN);
++}
++
++static void test_countdown(void)
++{
++	static OBJECT other[2];
++	short r;
++	int ok;
++
++	/* no button counts: dlg_do never asks for a timer (every case above ran so) */
++	check(timer_asks == 0, "countdown: none counting, no timer asked of evnt_multi in any dialog so far");
++	setup();
++	other[0].ob_next = -1, other[0].ob_head = other[0].ob_tail = 1;
++	other[1].ob_next = 0, other[1].ob_head = other[1].ob_tail = -1;
++	other[1].ob_type = G_BUTTON, other[1].ob_flags = SELECTABLE | EXIT | LASTOB;
++	other[1].ob_spec = (long)CD_PLAIN;
++	dlg_countdown(other, 1, 30, CD_FMT, CD_PLAIN);
++	{
++		static const STEP s[] = { KEY(K('a')), KEY(KEY_RETURN), END };
++		r = run(0, CANCEL, s);
++	}
++	check(r == OK && timer_asks == 0, "countdown: a button counting in another dialog: still no timer asked in this one");
++	check(dlg_countdown_left(other, 1) == 30 && (other[1].ob_state & DISABLED), "... the other one counts on (30 s left)");
++	dlg_countdown(other, 1, 0, CD_FMT, CD_PLAIN);
++	check(!(other[1].ob_state & DISABLED) && !strcmp((const char *)other[1].ob_spec, CD_PLAIN) &&
++	      dlg_countdown_left(other, 1) == 0, "dlg_countdown, 0 seconds: ended at once, the plain text, live");
++
++	/* the text each second, from 3 to 0, across the clock's wrap */
++	fake_ms = (unsigned long)-1500;
++	ms_step = 0;
++	cd_start(3);
++	check(!strcmp((const char *)tree[OK].ob_spec, "Again in 0:03") && (tree[OK].ob_state & DISABLED) && draws == 0,
++	      "dlg_countdown(3 s): \"Again in 0:03\", greyed, nothing drawn");
++	{
++		static const STEP s[] = { TICK, TICK, TICK, CLICK(OK), END };
++		static const char *const seen[] = { "Again in 0:03", "Again in 0:02", "Again in 0:01", CD_PLAIN };
++		static const unsigned long timer[] = { 1000, 1000, 1000, 0 };
++		timer_asks = 0;
++		r = run(0, CANCEL, s);
++		check(r == OK && cd_seen(4, seen, timer),
++		      "3, 2, 1 s left: \"0:03\", \"0:02\", \"0:01\", a timer of a second each; at 0: \"Send it again\", no timer, a click takes it");
++		check(draws == 3, "... the button drawn once each time its text changed, nothing else");
++		check(!(tree[OK].ob_state & DISABLED) && dlg_countdown_left(tree, OK) == 0, "... live at zero");
++		tidy("countdown");
++	}
++
++	/* a press, and Return on the default, refused while it counts; live at zero */
++	cd_start(2);
++	{
++		static const STEP s[] = { CLICK(OK), KEY(KEY_RETURN), TICK, CLICK(OK), KEY(KEY_RETURN), TICK, KEY(KEY_RETURN), END };
++		r = run(0, CANCEL, s);
++		ok = r == OK && cd_n == 7 && !strcmp(cd_text[4], "Again in 0:01") && !strcmp(cd_text[6], CD_PLAIN);
++		check(ok, "a click and Return on the button while it counts (2 s, 1 s): refused, the dialog goes on; at 0 Return takes it");
++		check(!strcmp(text[0], "hello") && bells == 0, "... nothing typed into the field, no bell");
++		tidy("countdown refused");
++	}
++
++	/* a press in the middle of a second: the timer then asked is what is left of it */
++	cd_start(2);
++	{
++		static const STEP s[] = { LATER(400), KEY(K('a')), TICK, KEY(KEY_UNDO), END };
++		static const char *const seen[] = { "Again in 0:02", "Again in 0:02", "Again in 0:01" };
++		static const unsigned long timer[] = { 1000, 600, 1000 };
++		r = run(0, CANCEL, s);
++		check(r == CANCEL && cd_seen(3, seen, timer) && !strcmp(text[0], "helloa"),
++		      "a key 0.4 s in: typed, the next wake 0.6 s on, when \"0:01\" shows");
++	}
++
++	/* Esc and Undo throughout, and the count goes on across dlg_do calls */
++	{
++		static const STEP s[] = { KEY(KEY_ESC), TICK, KEY(KEY_UNDO), END };
++		cd_start(3);
++		r = run(0, CANCEL, s);
++		check(r == CANCEL && !strcmp(text[0], "") && ed_char_esc == 1 && (tree[OK].ob_state & DISABLED),
++		      "counting: Esc in the field empties it, as ever; Undo: Cancel, the button still counting");
++		check(dlg_countdown_left(tree, OK) == 2, "... 2 s left after it");
++		tidy("countdown Undo");
++	}
++	{
++		static const STEP s[] = { TICK, KEY(KEY_ESC), END };
++		static const char *const seen[] = { "Again in 0:02", "Again in 0:01" };
++		static const unsigned long timer[] = { 1000, 1000 };
++		cd_n = 0;
++		tree[F1].ob_flags &= ~EDITABLE;
++		tree[F2].ob_flags &= ~EDITABLE;
++		r = run(0, CANCEL, s);
++		check(r == CANCEL && cd_seen(2, seen, timer) && !(tree[OK].ob_state & SELECTED),
++		      "dlg_do again: the count goes on from 0:02; no field: Esc is Cancel while it counts");
++	}
++	{
++		static const STEP s[] = { TICK, KEY(KEY_UNDO), END };
++		cd_n = 0;
++		r = run(0, CANCEL, s);
++		check(r == CANCEL && cd_n == 2 && !strcmp(cd_text[1], CD_PLAIN) && cd_timer[1] == 0 &&
++		      !(tree[OK].ob_state & DISABLED), "at zero: live, no timer; Undo is Cancel still");
++	}
++	{
++		static const STEP s[] = { KEY(KEY_ESC), END };
++		cd_start(3);
++		tree[F1].ob_flags &= ~EDITABLE;
++		tree[F2].ob_flags &= ~EDITABLE;
++		r = run(0, -1, s);
++		check(r == -1, "counting, cancel -1, no field: Esc gives -1 as ever");
++		dlg_countdown(tree, OK, 0, CD_FMT, CD_PLAIN);
++	}
++
++	/* minutes; the app's dlg_idle still called while the button counts */
++	cd_start(65);
++	check(!strcmp((const char *)tree[OK].ob_spec, "Again in 1:05"), "65 s: \"Again in 1:05\"");
++	dlg_idle = idle_count;
++	idles = 0;
++	{
++		static const STEP s[] = { TICK, TICK, KEY(KEY_UNDO), END };
++		r = run(0, CANCEL, s);
++		check(r == CANCEL && cd_n == 3 && cd_timer[0] == 20 && cd_timer[2] == 20 && idles == 2,
++		      "with dlg_idle set: woken every 20 ms, dlg_idle called each time");
++	}
++	dlg_idle = 0;
++	dlg_countdown(tree, OK, 0, CD_FMT, CD_PLAIN);
++
++	/* four at once; a fifth refused, the button as it was */
++	setup();
++	{
++		static OBJECT t5[4][2];
++		int i, n = 0;
++		for (i = 0; i < 4; i++) {
++			t5[i][1].ob_spec = (long)"x";
++			n += dlg_countdown(t5[i], 1, 5, CD_FMT, "x");
++		}
++		tree[OK].ob_spec = (long)"OK";
++		check(n == 4 && !dlg_countdown(tree, OK, 5, CD_FMT, CD_PLAIN) && !strcmp((const char *)tree[OK].ob_spec, "OK") &&
++		      !(tree[OK].ob_state & DISABLED), "four buttons count at once; a fifth: 0, the button as it was");
++		for (i = 0; i < 4; i++)
++			dlg_countdown(t5[i], 1, 0, CD_FMT, "x");
++		check(dlg_countdown(tree, OK, 5, CD_FMT, CD_PLAIN) == 1, "... room again once they end");
++		dlg_countdown(tree, OK, 0, CD_FMT, CD_PLAIN);
++	}
++	cd_log = 0;
++	fake_ms = 0;
++}
++
+ int main(void)
+ {
+ 	short r;
+@@ -1690,6 +1899,7 @@ int main(void)
+ 
+ 	test_long_fields();
+ 	test_form_loop();
++	test_countdown();
+ 
+ 	check(dlg_esc(KEY_ESC) && dlg_esc(KEY_UNDO) && !dlg_esc(KEY_RETURN) && !dlg_esc(K('a')) &&
+ 	      !dlg_esc(0x0e08), "dlg_esc: Esc and Undo only");
+diff --git a/common/ui/dialog.c b/common/ui/dialog.c
+index 79d3280..4ae41f1 100644
+--- a/common/ui/dialog.c
++++ b/common/ui/dialog.c
+@@ -1926,6 +1926,12 @@ static void badge(OBJECT *tree)
+ 		dlg_badge(tree, dw[ndw - 1].tband);
+ }
+ 
++/* a button's countdown (dlg_countdown, at the end of the file): cd_live counts the buttons counting, in any tree */
++static short cd_live;
++static void cd_tick(OBJECT *tree, int draw);
++static unsigned long cd_wait(OBJECT *tree);
++static int cd_on(OBJECT *tree, short obj);
++
+ short dlg_do(OBJECT *tree, short start, short cancel)
+ {
+ 	short next, edit = 0, idx = 0, cont = 1, m[8];
+@@ -1953,6 +1959,8 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+ 				objc_edit(tree, edit, 0, &idx, ED_INIT);
+ 		}
+ 		lf = lf_of && edit > 0 ? lf_of(tree, edit) : 0;
++		if (cd_live)
++			cd_tick(tree, 1);	/* a countdown's text, drawn when it changed; live at zero */
+ #ifndef DLG_NO_LATER
+ 		if (sl_run && sl_tree == tree && sl_n > sl_next) {
+ 			/* objects queued by dlg_later: a slice of them, then a look at the mouse and keys */
+@@ -1967,7 +1975,21 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+ 		} else
+ #endif
+ 		{
+-			dlg_evnt(MU_KEYBD | MU_BUTTON, DLG_CLICKS, 1, 1, 0, m, &e);
++			unsigned long cw = cd_live ? cd_wait(tree) : 0;
++			if (!cw) {
++				dlg_evnt(MU_KEYBD | MU_BUTTON, DLG_CLICKS, 1, 1, 0, m, &e);
++			} else {
++				/* a button counts down: woken when its text changes (no timer asked without one). A timer
++				   of ours keeps dlg_evnt from the app's dlg_idle, so it is called here as dlg_evnt would */
++				if (dlg_idle && cw > DLG_IDLE_MS)
++					cw = DLG_IDLE_MS;
++				dlg_evnt(MU_KEYBD | MU_BUTTON | MU_TIMER, DLG_CLICKS, 1, 1, cw, m, &e);
++				if (!(e.which & (MU_KEYBD | MU_BUTTON))) {
++					if (dlg_idle)
++						dlg_idle();
++					continue;
++				}
++			}
+ 		}
+ 		if (e.which & MU_KEYBD) {
+ 			if (dlg_esc(e.kreturn) && !dlg_undo(e.kreturn))
+@@ -1986,7 +2008,9 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+ #ifndef DLG_NO_LATER
+ 			} else if (dlg_keys && (hk = dlg_keys(tree, e.kreturn, e.kstate, edit, &want)) != 0) {
+ 				/* the app's own key (settings.c's focus, Space, the arrows); it says where the text cursor goes */
+-				if (hk == 2 && want > 0) {
++				if (hk == 2 && want > 0 && cd_on(tree, want)) {
++					/* a button counting down: refused, as a click on it is */
++				} else if (hk == 2 && want > 0) {
+ 					/* the key acts on an object (Space on a button, a tick): dlg_do ends with it, as a
+ 					   click on it would, an EXIT button drawn selected for the caller to deselect */
+ 					if ((tree[want].ob_flags & EXIT) && !(tree[want].ob_state & SELECTED)) {
+@@ -2026,6 +2050,12 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+ 			} else {
+ 				short kr;
+ 				cont = form_keybd(tree, edit, next, e.kreturn, &next, &kr);
++				if (!cont && next > 0 && cd_on(tree, next)) {
++					/* Return on a default button that counts down: refused, the dialog goes on */
++					tree[next].ob_state &= ~SELECTED;
++					cont = 1;
++					next = 0;
++				}
+ 				if (kr && edit > 0 && !lf) {	/* a long field's text isn't objc_edit's */
+ 					/* a letter key types its Hebrew letter while that keyboard is on */
+ 					if (key_char && (kr & 0xff) == (e.kreturn & 0xff))
+@@ -2039,6 +2069,8 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+ 			if (next < 0) {
+ 				Bconout(2, 7);		/* outside the box: the bell, as form_do */
+ 				next = 0;
++			} else if (cd_on(tree, next)) {
++				next = 0;		/* a button counting down: refused, whatever the AES's form_button does */
+ 			} else {
+ 				cont = form_button(tree, next, e.breturn, &next);
+ 				if (!cont && lf_eye_click && lf_eye_click(tree, next, &idx, edit)) {
+@@ -2292,3 +2324,121 @@ short pen_nearest(short h, short npens, short r, short g, short b, int text)
+ 	return best < 0 ? 1 : best;
+ }
+ 
++/* ---------------- a countdown on a button (dlg_countdown) ----------------
++ * A button that can't be pressed until a time has passed (EChat's "Send it again" at sign-in): greyed, its text
++ * counting the seconds down, then its own text and live. The text is drawn in a buffer of ours while it counts, so
++ * the caller's strings are only read. dlg_do asks evnt_multi for a timer only while a button of its tree counts,
++ * and wakes when the text changes, not oftener. The time is tos_ms(), which dialog.c already reads. */
++#define CD_MAX 4			/* buttons counting at once, in all the dialogs */
++#define CD_TEXT 48
++
++static struct {
++	OBJECT *tree;			/* 0: free */
++	short obj;
++	unsigned long end;		/* tos_ms() at zero */
++	const char *fmt, *plain;
++	char text[CD_TEXT];
++} cd[CD_MAX];
++
++/* slot k brought to time now: 1 when the button's text or state changed */
++static int cd_set(short k, unsigned long now)
++{
++	OBJECT *o = &cd[k].tree[cd[k].obj];
++	long left = (long)(cd[k].end - now);
++	unsigned secs;
++	char t[CD_TEXT];
++	if (left <= 0) {
++		o->ob_spec = (long)cd[k].plain;
++		o->ob_state &= ~(DISABLED | SELECTED);
++		cd[k].tree = 0;
++		cd_live--;
++		return 1;
++	}
++	secs = (unsigned)((left + 999) / 1000);
++	snprintf(t, sizeof(t), cd[k].fmt, secs / 60, secs % 60);
++	o->ob_state |= DISABLED;
++	if (o->ob_spec == (long)cd[k].text && !strcmp(t, cd[k].text))
++		return 0;
++	strcpy(cd[k].text, t);
++	o->ob_spec = (long)cd[k].text;
++	return 1;
++}
++
++static short cd_find(OBJECT *tree, short obj)
++{
++	short k;
++	for (k = 0; k < CD_MAX; k++)
++		if (cd[k].tree == tree && cd[k].obj == obj)
++			return k;
++	return -1;
++}
++
++static void cd_tick(OBJECT *tree, int draw)
++{
++	unsigned long now = tos_ms();
++	short k, obj;
++	for (k = 0; k < CD_MAX; k++)
++		if (cd[k].tree == tree) {
++			obj = cd[k].obj;
++			if (cd_set(k, now) && draw)
++				dlg_draw(tree, obj);
++		}
++}
++
++/* the milliseconds until a countdown of the tree changes its text (1 at least); 0 when none counts */
++static unsigned long cd_wait(OBJECT *tree)
++{
++	unsigned long now = tos_ms(), best = 0, w;
++	short k;
++	for (k = 0; k < CD_MAX; k++)
++		if (cd[k].tree == tree) {
++			long left = (long)(cd[k].end - now);
++			w = left <= 0 ? 1 : left % 1000 ? (unsigned long)(left % 1000) : 1000;
++			if (!best || w < best)
++				best = w;
++		}
++	return best;
++}
++
++static int cd_on(OBJECT *tree, short obj)
++{
++	return cd_live && obj > 0 && cd_find(tree, obj) >= 0;
++}
++
++int dlg_countdown(OBJECT *tree, short obj, unsigned seconds, const char *fmt, const char *plain)
++{
++	short k = cd_find(tree, obj);
++	unsigned long now = tos_ms();
++	if (k < 0 && seconds) {
++		for (k = 0; k < CD_MAX && cd[k].tree; k++)
++			;
++		if (k == CD_MAX)
++			return 0;
++		cd_live++;
++	}
++	if (k < 0) {			/* none counting: the plain text, live */
++		tree[obj].ob_spec = (long)plain;
++		tree[obj].ob_state &= ~DISABLED;
++		return 1;
++	}
++	cd[k].tree = tree;
++	cd[k].obj = obj;
++	cd[k].fmt = fmt;
++	cd[k].plain = plain;
++	cd[k].text[0] = 0;
++	cd[k].end = now + seconds * 1000UL;
++	cd_set(k, now);
++	return 1;
++}
++
++unsigned dlg_countdown_left(OBJECT *tree, short obj)
++{
++	short k = cd_find(tree, obj);
++	unsigned long now = tos_ms();
++	if (k < 0)
++		return 0;
++	cd_set(k, now);
++	if (!cd[k].tree)
++		return 0;
++	return (unsigned)(((long)(cd[k].end - now) + 999) / 1000);
++}
+diff --git a/common/ui/dialog.h b/common/ui/dialog.h
+index d7b91e9..a1f1922 100644
+--- a/common/ui/dialog.h
++++ b/common/ui/dialog.h
+@@ -65,6 +65,24 @@ int dlg_later_waiting(void);		/* 1 while objects wait */
+ void dlg_press_later(short x, short y, short kstate);
+ int dlg_press_waiting(void);		/* 1 while one waits */
+ 
++/* A countdown on a button (EChat's sign-in: "Send again in 0:59" ... "0:01", then "Send it again"):
++     dlg_countdown(tree, AGAIN, 60, "Send again in %u:%02u", "Send it again");
++     r = dlg_modal(tree, 0, CANCEL);
++   From now the button obj is greyed (DISABLED) and its text is fmt with the minutes and seconds left (two unsigned
++   ints; the seconds rounded up, so 60 shows "1:00", then "0:59"), written into a buffer of dialog.c's (47 characters
++   at most) that the button points to while it counts: fmt and plain are only read and must last until it ends. At
++   zero the button takes plain as its text and is live again. dlg_do counts it: it asks evnt_multi for a timer only
++   while a button of its own tree counts, wakes when the text changes, and draws that button alone (dlg_draw) when it
++   does; it goes on across dlg_do calls (a loop that runs dlg_do again), and a dialog put away and shown again finds
++   the time gone by. A press on the button, Return when it is the DEFAULT, or a dlg_keys key acting on it, does
++   nothing while it counts; Esc and Undo are as ever (cancel is never refused). Nothing is drawn by dlg_countdown
++   itself: call it before the dialog is drawn, or dlg_draw the button after. seconds 0 ends a countdown at once (the
++   plain text, live). Four buttons may count at once, in all the dialogs: 0 when there is no room (the button as it
++   was), else 1. dlg_countdown_left: the seconds left (rounded up), 0 when it doesn't count; the button's text and
++   state are brought up to date, not drawn. */
++int dlg_countdown(OBJECT *tree, short obj, unsigned seconds, const char *fmt, const char *plain);
++unsigned dlg_countdown_left(OBJECT *tree, short obj);
++
+ /* The band's badge (the Hebrew keyboard's, the guidelines 5.3), drawn by the app over the dialog's title band from
+    dlg_band, on TOS where the band shows: when dlg_do starts and after F10 (the band drawn again first). NULL: none */
+ extern void (*dlg_badge)(OBJECT *tree, short band);
+-- 
+2.43.0
+
