@@ -7,6 +7,7 @@
 #   make test              the host tests (gcc only)
 #   make itest             the adapter against tests/standin's stand-in DC
 #   make dist              dist/: each file and ECHAT-<version>.zip
+#   make help              binary/ECHAT.HYP, the guide (HCP=/path/to/hcp)
 CC ?= gcc
 SAN = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
 B = build
@@ -28,6 +29,33 @@ binary/TGBENCH.TOS: FORCE $(TG)/tl_gen.c
 	@mkdir -p binary
 	cp tests/tgbench/build/TGB030.PRG $@
 FORCE:
+
+# ECHAT.HYP, the guide (the AERA guidelines, 4.3): docs/GUIDE.md through
+# common's mkhelp.py, the family's front page (common/tools/helpfront.py,
+# from docs/front.json, once common/help/ECHAT.IMG, EChat's banner, is in
+# common; until then the guide's own Main page), then hcp, ST-Guide's
+# compiler (common/tools/build-hcp.sh builds it):
+#   make help HCP=/path/to/hcp
+# It fails when the guide doesn't show the version in VERSION.
+HCP ?= hcp
+HCP_RUN := $(if $(findstring /,$(HCP)),$(abspath $(HCP)),$(HCP))
+help: binary/ECHAT.HYP
+.PHONY: help
+binary/ECHAT.HYP: docs/GUIDE.md $(COMMON)/tools/mkhelp.py VERSION docs/front.json docs/help/WINDOW.IMG \
+		$(COMMON)/tools/helpfront.py $(wildcard $(COMMON)/help/ECHAT.IMG)
+	@mkdir -p binary $(B)
+	python3 -I $(COMMON)/tools/mkhelp.py docs/GUIDE.md VERSION $(B)/ECHAT.STG --app EChat \
+		--database "EChat - chats on your Atari" --help-page Keys
+	@if [ -f $(COMMON)/help/ECHAT.IMG ]; then \
+		echo "python3 -I $(COMMON)/tools/helpfront.py page docs/front.json $(B)/ECHAT.STG $(B)/ECHAT.STG"; \
+		python3 -I $(COMMON)/tools/helpfront.py page docs/front.json $(B)/ECHAT.STG $(B)/ECHAT.STG; \
+	else \
+		echo "NOTE  no $(COMMON)/help/ECHAT.IMG yet: the guide's own Main page, not the family's front page"; \
+	fi
+	@grep -qF '@$$VER: ECHAT.HYP $(VERSION_STR)' $(B)/ECHAT.STG && \
+		grep -qF '@node "Main" "EChat $(VERSION_STR)"' $(B)/ECHAT.STG || \
+		{ echo "ECHAT.STG doesn't show the version $(VERSION_STR) (VERSION)"; exit 1; }
+	cd $(B) && $(HCP_RUN) -o $(abspath $@) ECHAT.STG
 
 dist: all
 	rm -rf dist
@@ -111,4 +139,4 @@ clean:
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari itest test test-tl test-mtp test-net clean dist FORCE
+.PHONY: all atari itest test test-tl test-mtp test-net clean dist help FORCE

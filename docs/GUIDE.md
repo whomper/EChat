@@ -1,40 +1,598 @@
 # EChat user guide
 
-EChat is a messaging program for the Atari TT and Falcon, with Telegram as its first network. It
-connects to Telegram directly, or through the AERA Gateway on a Raspberry Pi, and reads and writes
-Hebrew.
+EChat is a chat program for the Atari TT and Falcon. Its networks are
+services you switch on in Settings, and Telegram is the first: EChat
+talks to Telegram itself, straight from the Atari, and shows your chats,
+their messages and photos, and the replies you write, in Hebrew as well
+as English.
 
-This guide is the source of `ECHAT.HYP`. Its sections fill in as phase 1 builds what they describe
-(docs/DESIGN.md, section 5).
+This guide describes what EChat does today. What is still to come is
+listed under [Limits](#limits).
 
 ## What you need
 
+- A **TT or a Falcon**, or another Atari with a 68020 or better: EChat
+  talks to Telegram itself, and that needs the newer processor. On a
+  Falcon the DSP does the hardest sums (see
+  [Direct connection](#direct-connection)). An ST or STE will reach
+  Telegram through the AERA Gateway, which comes later
+  ([The Gateway](#the-gateway)).
+- A screen **640 pixels wide** or more: ST high, a TT or Falcon mode, or
+  a graphics card. Monochrome, 4, 16 and 256 colours and true colour all
+  work.
+- A **network stack**: STinG, or MiNTnet under FreeMiNT or MagiC, and a
+  way onto the internet. Telegram is reached on port 443 (or port 80, see
+  [Settings](#settings)).
+- **TLS.OVL 1.28 or newer** beside `ECHAT.PRG`: the family's
+  cryptography, which EChat uses for Telegram's encryption. An older
+  TLS.OVL, or none, and EChat says so when it starts.
+- **PIC.OVL** beside `ECHAT.PRG`, for photos on a Falcon: its DSP then
+  shares the work of making a photo ready for the screen. Without it the
+  68030 does it all, more slowly. `NEAR.DAT` is PIC.OVL's table of the
+  screen's nearest colours: if the package has one, keep it beside
+  `ECHAT.PRG`; if not, PIC.OVL works it out and writes it when EChat
+  quits.
+- A **Telegram account**, and a phone with Telegram on it or the phone
+  number's SMS, to sign in (see [Signing in](#signing-in)).
+- A help viewer for this guide: **EHypView** or **ST-Guide**.
+
 ## Installing
+
+1. Make a folder for EChat on the hard disk, such as `C:\ECHAT\`.
+2. Copy into it, side by side: `ECHAT.PRG`, `TLS.OVL`, `PIC.OVL`,
+   `ECHAT.HYP` (this guide) and, if the package has it, `NEAR.DAT`.
+3. Start your network stack (STinG, or MiNTnet), then double-click
+   `ECHAT.PRG`.
+
+EChat keeps everything it writes in that folder, next to the program:
+see [How your chats are kept](#how-your-chats-are-kept). It is a
+program only: there is no desk accessory.
+
+The first start opens the window with "Welcome to EChat. Your chats
+appear on the left once EChat is connected and you are signed in."
+Telegram is switched on from the start, so EChat connects at once and
+asks you to sign in.
 
 ## Updating
 
+Copy the new `ECHAT.PRG`, `TLS.OVL`, `PIC.OVL` and `ECHAT.HYP` over the
+old ones. Keep the rest of the folder: `ECHAT.INF` (your settings),
+`ECHAT.KEY` and the `.DAT` files. With them EChat finds itself signed in
+after the update; without them it has to make its key with Telegram and
+sign in again.
+
 ## Signing in
+
+EChat signs in to each service you switch on in **Options >
+Settings...** ([Settings](#settings)). Telegram is switched on unless
+you untick it. Once the connection is up (the status line says
+"Online"), EChat asks for the first step in a dialog titled **Sign in to
+Telegram**. Each step answers Telegram's question; Telegram decides
+which comes next.
+
+### The phone number
+
+The first dialog shows Telegram's line, "An unofficial client that uses
+Telegram's API.", then "Your phone number, with its country code:".
+
+- **Country** is a button with the country's name and its code. EChat
+  guesses it from your time zone (TZ in `ECHAT.INF`, else the system's).
+  Click it for the **Country** list: type in its **Find** field a "name
+  or +code" to jump to it, pick one and press OK. The country's code goes
+  in at the start of the number.
+- **Number**: your number, with or without spaces.
+- **Next** sends it. Telegram then sends you a code.
+- **Use a QR code instead** signs in without a number and code (below).
+- **Cancel** leaves you signed out.
+
+### The code
+
+The next dialog says where the code went: "Telegram sent a code in
+Telegram on another device." (a message in Telegram on your phone or
+computer), "by SMS", "by a call" or "elsewhere", and how long it is ("It
+has 5 digits.").
+
+- Type it in **Code** and press **Sign in**.
+- **No code?** The button under it counts down from a minute after the
+  code was sent: "Send again in 0:59". When it reads **Send it again**,
+  a click asks Telegram for a new code.
+- **Back** goes back to the phone number, **Cancel** leaves you signed
+  out.
+
+A wrong code gives "Telegram: that code isn't right." and the code is
+asked again. An old one gives "Telegram: the code has expired: ask for a
+new one." and the phone number is asked again.
+
+### A new account
+
+If the number has no Telegram account, EChat says "This number has no
+Telegram account yet:", "a new one is made with your name.". Type your
+**First name** and **Last name** and press **Sign up**.
+
+### A QR code instead
+
+**Use a QR code instead** shows a QR code: "Scan this with Telegram on
+your phone:", then where to find the scanner in Telegram: "Settings >
+Devices > Link Desktop Device.". Scan the code with the phone and EChat
+signs in by itself. The code is renewed at least every 30 seconds, while
+the dialog stays open.
+
+- **Use the phone number** goes back to the phone number's dialog.
+- **Cancel** (also Return) leaves you signed out.
+
+### Two-step verification
+
+If your account has a password as well (two-step verification), the next
+dialog says "Your account has a password (two-step verification)." and
+the hint you gave it ("Hint: ..."), if any. Type it in **Password** (it
+is shown as dots) and press **Sign in**.
+
+The Atari then works the password out itself, which takes a long time:
+Telegram asks for a hundred thousand rounds of SHA-512. On a stock
+Falcon expect about 25 minutes, less on a TT or an accelerated Falcon. The status line counts it:
+"Checking your password... 12%", then "Checking your password...". The
+window stays usable while it runs. When it is done Telegram is asked,
+and EChat is signed in, or says "Telegram: that password isn't right."
+and asks again.
+
+### Signed in
+
+The status line says "Signed in" and the chat list fills. EChat keeps
+the sign-in: the next start finds itself signed in without asking.
+
+### When Telegram asks you to wait
+
+Telegram limits how often a number may ask for codes. When it says so,
+the status line shows "Telegram asks EChat to wait 42 seconds." until
+the time is up, and EChat sends Telegram no sign-in step meanwhile.
+Answer the dialog after the wait: an answer typed during it isn't sent,
+and Telegram is left "Not signed in" (switch it off and on again in
+Settings to start over).
+
+### Other words you may see
+
+- "Moving to Telegram's data centre 4...": the number's account lives in
+  another of Telegram's data centres. EChat makes its key there too
+  ([Direct connection](#direct-connection)) and asks for the code there.
+- "Not signed in": a sign-in dialog was cancelled. EChat stays connected
+  but asks nothing more until the next start, or until the service is
+  switched off and on in Settings.
+- "Can't sign in here yet": the service asked for a step EChat doesn't
+  have yet (a user name, or a server). Telegram never asks for these.
 
 ## The Gateway
 
+The AERA Gateway, on a Raspberry Pi in your home network, will let any
+Atari (an ST too) reach Telegram through it. It comes later, in its own
+release; until then each service's **Connect** setting has only
+**Direct** ([Settings](#settings)).
+
 ## Direct connection
+
+EChat talks Telegram's own protocol, MTProto, from the Atari itself, to
+Telegram's data centres. Telegram encrypts it itself: no Gateway and no
+TLS server is in between.
+
+### The key, made once
+
+The first time EChat connects to one of Telegram's data centres, the
+Atari and Telegram make a key together: the status line says "Making
+this Atari's key with Telegram (once)...". It is long work for an Atari,
+done in small pieces so that the window stays usable. The key is then
+kept, encrypted, in EChat's folder (`TGKEY1.DAT` to `TGKEY5.DAT`, one
+for each data centre), and later starts go straight to "Online".
+
+On a Falcon the DSP does the biggest part of the sums, if **Use the DSP
+for the key exchange** is ticked (Settings, the service's page; on by
+default). Untick it only when another program holds the DSP.
+
+Photos sometimes live at another data centre than your account. EChat
+then makes a key there as well, once, and keeps it beside the others.
+
+### The way it travels
+
+EChat reaches Telegram over TCP on port 443. Where only web traffic
+gets out (some firewalls, some emulators), it can use MTProto's HTTP
+transport on port 80 instead: put `TRANSPORT=http` in the `[TELEGRAM]`
+section of `ECHAT.INF` ([Settings](#settings)). It is slower to answer;
+use it only when TCP doesn't get through.
 
 ## The main window
 
+One window, titled EChat: the chat list on the left, the open chat on
+the right, the reply line under the chat, and the status line at the
+bottom left. Drag the line between the list and the chat to make the
+list wider or narrower (EChat keeps the width), and **View > Hide chat
+list** (Shift+^S) gives the chat the whole window; the item then reads
+**Show chat list**.
+
+### The chat list
+
+Its heading is **Chats**. Each chat is a row of two lines:
+
+- its name in bold, and at the right the time of its last message: the
+  time today, the day's name this week (Mon, Tue...), else the date
+  (12/11);
+- its last message, with "You: " before yours and the sender's first
+  name before others' in a group.
+
+The marks on a row:
+
+- **a bar at its left edge**: the chat has unread messages (blue in
+  colour, black in monochrome); their number is in brackets at the
+  row's end, as "(2)";
+- **a small diamond** before the time: a pinned chat;
+- **a bell** before the count, and the row's last line in grey: a muted
+  chat.
+
+Pinned chats come first, then the rest, newest first. A name too long
+for the row shows whole when the mouse rests on it.
+
+Before EChat is connected the list says "Not connected"; signed in with
+no chats, "No chats yet".
+
+Click a chat to open it (it is chosen as you press, and opens as you let
+go over it). From the keyboard, Tab and Shift+Tab move a frame through
+the list and Return opens the chat it is on. A right-click on a chat, or
+Insert, opens its menu: **Open**.
+
+### The status line
+
+At the bottom left, under the list: a dot and the connection's words.
+The dot is green while the service is online or signed in and red when
+it isn't (in monochrome: filled, or a ring). The words are the
+service's own, as it goes:
+
+| Words | What is happening |
+|---|---|
+| Starting... | EChat has just started |
+| Loading TLS.OVL... | the cryptography is being loaded |
+| Connecting to Telegram... | the connection is being opened |
+| Making this Atari's key with Telegram (once)... | see [Direct connection](#direct-connection) |
+| Online | connected; signing in comes next |
+| Moving to Telegram's data centre 4... | the account lives at another data centre |
+| Checking your password... 12% | two-step verification, worked out here |
+| Signed in | ready: your chats are in the list |
+| Not signed in | a sign-in dialog was cancelled |
+| Telegram asks EChat to wait 42 seconds. | a pause Telegram asked for |
+| Offline | the connection failed or ended (an alert said why) |
+| Offline: no TCP/IP stack | no STinG or MiNTnet was found |
+| Offline: no memory | not enough memory to start the service |
+| No service switched on: Options > Settings > Services | every service is unticked |
+
+With more than one service on, the words start with the service's name
+("Telegram: Online"). The status line is part of the chat list: while
+the list is hidden, so is the status.
+
+Iconified, the window shows EChat's icon, with "offline" under it while
+EChat isn't online.
+
 ## A chat
+
+The chat's name is at the top, with "group" at the right for a group.
+Under it, the messages:
+
+- a heading for each day ("Today", "Yesterday", else "12 December
+  2026"), centred;
+- their messages on the left and yours on the right;
+- in a group, the sender's name over each run of their messages, in one
+  of six colours (with 16 colours or more);
+- each message's time in grey at the end of its last line, and after
+  yours **one tick** (sent) or **two ticks** (read by the other side);
+- a reply starts with a grey line: an arrow, who wrote the message it
+  answers, and that message's start;
+- a change to the chat (someone joined or left, a new name) is a grey
+  line in the middle: "A change to the chat";
+- a photo is a framed box in the message (see [Photos](#photos)).
+
+The newest messages show when the chat opens ("Loading..." until they
+come, or "The messages can't be asked for now." when the service isn't
+signed in). New messages come in as they are sent, and the chat follows
+them while you are at its end.
+
+**Read:** once a chat's messages are in, EChat tells the service you
+have read them, and the chat's unread bar and count go.
+
+Scroll with the window's bar, the arrow keys (with Shift, a page),
+Clr/Home (the top; with Shift, the end), or a click in the upper or
+lower half of the chat (a page up or down).
+
+A right-click on a message opens its menu: **Reply** and **Copy text**
+(which says "Copied to the clipboard.").
 
 ## Writing
 
+The reply line is under the chat: "> " and "Write a message..." while it
+is empty ("Pick a chat on the left" while no chat is open). Type, and
+press **Return** to send. The line empties, and your message shows in
+the chat, with its tick, once the service has confirmed it. If it can't
+go, the text stays in the line and a grey notice at the top right of the
+chat says "Not sent" (or "Pick a chat first").
+
+- **Replying:** right-click a message and choose **Reply**, or press ^R
+  for their newest message. "Reply to Ann x" shows over the line: click
+  the x, or press Esc while the line is empty, to drop it.
+- **Editing:** Left and Right move (in Hebrew the other way round), with
+  Shift to the start or end, with Control a word at a time; Backspace and
+  Delete; **Shift+Delete** empties the line. Esc does not empty it.
+- **The clipboard:** ^C copies the line, ^X cuts it, ^V pastes at the
+  cursor (Edit > Copy, Edit > Paste). Text dropped on the window goes
+  into the line as well. A reply is one line of up to 1000 characters:
+  line breaks become spaces, and what doesn't fit is left out ("Only the
+  start fits").
+
 ## Photos
+
+A photo shows in the chat in a box with a thin frame, at most 240 pixels
+wide (half as high in ST medium). The box is **grey while the photo
+loads**: EChat asks for it as its box comes into view, at the size
+Telegram makes for chats, then makes it ready for your screen in small
+steps so the window stays usable. On a Falcon the DSP decodes ordinary
+(baseline) JPEGs and, with PIC.OVL, shares the dithering.
+
+- **Esc** stops the photo being made ready: its box stays grey until the
+  chat is opened again.
+- A **progressive JPEG** is shown **blurred** for now: EChat draws it
+  from each 8 by 8 block's average colour.
+- A photo that can't be fetched or read also stays a grey box.
+
+EChat keeps the eight photos shown last in memory, and lets them go when
+you open another chat.
 
 ## Settings
 
+**Options > Settings...** (^,) is the family's Settings dialog: its pages
+on the left, Cancel and OK at the bottom right. Nothing changes until OK.
+
+### Services
+
+A tick for each service, with its own line under it:
+
+- **Telegram** — "An unofficial client that uses Telegram's API."
+  Ticked, EChat connects to Telegram and signs in; unticked (and OK),
+  EChat closes the connection and its chats leave the list.
+
+### Telegram
+
+- **Connect:** **Direct**, EChat's own connection
+  ([Direct connection](#direct-connection)). **Gateway** is greyed: it
+  comes later ([The Gateway](#the-gateway)).
+- **Use the DSP for the key exchange**: on a Falcon, the DSP does the
+  key's biggest sums. On by default.
+
+### The other options
+
+- **Options > Font...**: the font of the list, the chat and the reply
+  line ([Hebrew](#hebrew)).
+- **Options > Write a log**: ticked, EChat writes `ECHAT.LOG` next to the
+  program as it quits (its steps through the quit, for finding faults).
+  Off unless you tick it.
+
+### ECHAT.INF
+
+EChat keeps its settings in `ECHAT.INF`, next to `ECHAT.PRG`, a text
+file with a note over each setting. It writes it only when a setting
+changed. Most of it is set from the menus; a few lines only here:
+
+| Line | What it does |
+|---|---|
+| `FONT=System font,0` | the text font and its size in points (system font: 0, 8 small, 16 large); set in Options > Font... |
+| `LOG=0` | 1: write ECHAT.LOG at the quit (Options > Write a log) |
+| `PANES=0` | the chat list's width in pixels; 0: EChat's choice (drag its edge) |
+| `WINDOW=x,y,w,h` | the window's place and size, kept at the quit |
+| `TZ=Europe/London` | the time zone, for the messages' times and the country guess; empty: the system's TZ, else UTC |
+| `[SERVICES]` | the services, each `NAME=1` (on) or `0` (off): `TELEGRAM=1` (Settings > Services) |
+| `[TELEGRAM]` | Telegram's own settings: |
+| `DSP=1` | the DSP for the key exchange (Settings > Telegram) |
+| `TRANSPORT=http` | MTProto's HTTP transport on port 80; left out, TCP on port 443 |
+| `TEST=1` | Telegram's test data centres, for testing EChat; left out, the real ones |
+| `SERVER=host:port` | one address for every data centre, for testing EChat against a stand-in |
+| `DEVICE=` `SYSTEM=` `APP_VERSION=` | what Telegram's list of your devices calls this one (left out: Atari, TOS, EChat) |
+
+`NATFEATS=1` is for EChat's test rigs in an emulator. Lines EChat doesn't
+know are kept as they were.
+
 ## Hebrew
+
+EChat shows and types Hebrew as every AERA program does.
+
+- **Reading:** Telegram's Hebrew is shown in the Atari's Hebrew
+  characters, and every line goes through the family's bidi: a Hebrew
+  message, a chat's name or a preview reads right to left, with English
+  and numbers in it the right way round.
+- **Typing:** **F10** switches the Hebrew keyboard (SI-1452) on and off,
+  in the window and in every dialog. While it is on, the family's Hebrew
+  badge shows at the right of the chat's heading (in a dialog, of its
+  title band). It is always off at the start.
+- **Options > Font...** opens the family's Font dialog: Family, Style and
+  Size, from the system font and the GDOS fonts under NVDI. Its Type line
+  says where a font's Hebrew comes from; a font without Hebrew letters
+  takes them from the system font. The font is for the chat list, the
+  chat and the reply line; menus, dialogs and alerts keep the system
+  font. EChat keeps the font list it found in `ECHAT.FNT`.
 
 ## Keys
 
+| Key | What it does |
+|---|---|
+| Return | send what you typed; with the reply line empty and a chat framed in the list, open that chat |
+| Tab, Shift+Tab | move the frame down or up the chat list |
+| Insert | the menu of the framed chat (else the open one): Open |
+| Shift+^S | hide or show the chat list (View > Hide chat list) |
+| Up, Down | scroll the chat a line; with Shift, a page |
+| Clr/Home | the chat's top; with Shift, its end |
+| Left, Right | move in the reply line; with Shift, to its start or end; with Control, a word |
+| Backspace, Delete | delete in the reply line |
+| Shift+Delete | empty the reply line |
+| ^R | reply to their newest message |
+| Esc | drop the reply while the line is empty; stop the photo being made ready; take the frame off the list |
+| ^C ^X ^V | copy, cut, paste in the reply line |
+| F10 | the Hebrew keyboard, on and off |
+| ^, | Settings |
+| Help | this guide |
+| ^U, ^Q | quit (EChat has one window) |
+
+**Help > EChat help** opens this guide, as the Help key does. **Help >
+Keys...** shows the main keys in a box of their own; any key or click
+closes it. The right mouse button opens a chat's menu in the list
+and a message's menu in the chat.
+
 ## How your chats are kept
+
+EChat keeps no copy of your chats or messages on the disk: the chat list
+and each chat's messages come from the service every time. What it does
+keep, next to `ECHAT.PRG`:
+
+| File | What it holds |
+|---|---|
+| `ECHAT.INF` | the settings ([Settings](#settings)) |
+| `ECHAT.KEY` | the key that encrypts the `.DAT` files, made at the first start |
+| `TGKEY1.DAT` ... `TGKEY5.DAT` | Telegram's key for each data centre EChat has used, and whether this Atari is signed in there |
+| `TGHOME.DAT` | which of Telegram's data centres holds your account |
+| `TGSTATE.DAT` | how far EChat has read Telegram's updates, so that what came while it was away comes in at the next start |
+| `NEAR.DAT` | PIC.OVL's table of the screen's nearest colours |
+| `ECHAT.FNT` | the fonts the Font dialog found |
+| `ECHAT.LOG` | the quit's steps, with Options > Write a log ticked |
+| `CRASH.LOG` | what happened, should EChat crash |
+
+The `.DAT` files of a service are **encrypted** with `ECHAT.KEY`: a copy
+of them without that file is no use to anyone. Keep `ECHAT.KEY` to
+yourself, and don't give the folder away. Delete `ECHAT.KEY` (or the
+`TGKEY` files) and EChat makes a new key with Telegram and asks you to
+sign in again.
 
 ## When something goes wrong
 
+### Alerts at the start
+
+- **"EChat needs TLS.OVL 1.28 or later beside ECHAT.PRG: copy it from
+  EChat's release."** TLS.OVL is missing, or older than 1.28. Copy the
+  one from EChat's package next to `ECHAT.PRG`. Meanwhile EChat is
+  "Offline".
+- **"TLS.OVL is damaged: copy it again from the release"**, or
+  **"TLS.OVL 1.27 doesn't suit this program: take the one from its
+  release"**: as above.
+- **"a Direct connection needs a 68020 or better (a TT, a Falcon): use
+  the Gateway"**: EChat was started on an ST or STE. It can't connect
+  there yet ([The Gateway](#the-gateway)).
+- **"EChat needs a screen 640 pixels wide: ST medium or high, or a TT or
+  Falcon mode."**: change the screen mode on the desktop first.
+- **"EChat: not enough memory."**, **"EChat: no window available."** or
+  **"EChat can't open its screen: the VDI has no memory for it."**:
+  close a program or remove an accessory, then start EChat again.
+- **"ECHAT.PRG is for the ST, TT and Falcon. On the FireBee, install
+  EChat's FireBee package."**: EChat was started on a FireBee, which it
+  doesn't run on yet.
+- **"EChat crashed last time ... What happened is in CRASH.LOG, next to
+  ECHAT.PRG."** with **Show** and **OK**: Show shows the log. Please send
+  it in with a report of what you did.
+
+### Telegram's alerts
+
+Telegram's alerts start with "Telegram:". Most say what went wrong and
+what to do. When the connection fails, the status line says "Offline":
+EChat doesn't connect again by itself yet, so untick Telegram in
+Settings > Services, press OK, then tick it again (or start EChat
+again).
+
+- **"Telegram: this EChat has no api_id yet, so it can't sign in. The
+  connection works."**: this build of EChat has no Telegram api_id (a
+  program's own number with Telegram). It connects and stays "Online",
+  but can't sign in.
+- **"Telegram: Telegram's data centre doesn't answer."**, **"Telegram:
+  the connection closed."**, **"Telegram: Telegram closed the
+  connection."** or **"Telegram: Telegram stopped answering."**: check
+  the network stack and the internet connection. If TCP doesn't get
+  through where you are, try `TRANSPORT=http`
+  ([Direct connection](#direct-connection)).
+- **"Telegram: Telegram's web transport refused the request."**: the HTTP
+  transport was refused; use TCP (take `TRANSPORT=http` out).
+- **"Telegram: Telegram's transport error ..."** with a number: Telegram
+  refused the connection. Switch Telegram off and on. (When Telegram no
+  longer knows a kept key, EChat makes a new one by itself, with no
+  alert.)
+- **"Telegram: there isn't the memory for the connection."**: free some
+  memory and switch Telegram off and on.
+- Alerts about the key, such as **"Telegram: the DC offered none of the
+  keys EChat knows."** or **"Telegram: pq would not factor."**: the
+  key couldn't be made. Switch Telegram off and on to try again; if it
+  keeps happening, write a log and report it.
+- **"Telegram: an answer EChat can't read."**, **"Telegram: a chat list
+  EChat can't read."**, **"Telegram: messages EChat can't read."**,
+  **"Telegram: a packed answer EChat can't unpack."** or **"Telegram: an
+  answer to signing in that EChat doesn't know."**: Telegram sent
+  something this version doesn't understand. Report it, with the log.
+
+While signing in:
+
+| Alert | What to do |
+|---|---|
+| Telegram: that phone number isn't valid. | type it again, with its country code |
+| Telegram: that code isn't right. | type the code again |
+| Telegram: the code has expired: ask for a new one. | give the number again for a new code |
+| Telegram: that phone number is banned. | Telegram won't sign this number in |
+| Telegram: that name isn't accepted. | give another first name |
+| Telegram: that password isn't right. | type the password again (it is checked again from the start) |
+| Telegram: the check took too long: please type the password again | type it again |
+| Telegram: the password couldn't be checked (...). | type it again; if it repeats, report it |
+| Telegram: this account's password uses a method EChat doesn't know. | the account can't be signed in here yet |
+| Telegram: this EChat's api_id isn't accepted. | this build can't sign in |
+
+### Other alerts
+
+- **"No help viewer is running: install EHypView or ST-Guide as an
+  accessory."** (under MiNT or MagiC: **"No help viewer found. Install
+  EHypView and run it once: then it starts by itself when needed."**):
+  the Help key found no viewer for this guide. **Keys** shows EChat's keys
+  instead.
+- **"Not enough memory for the settings."**: close something and open
+  Settings again.
+
+### Notices
+
+Short notices show in grey at the top right of the chat for a few
+seconds: "Copied to the clipboard.", "Couldn't write the clipboard.",
+"Only the start fits", "Pick a chat first", "Not sent" and "Sending
+comes later".
+
 ## Limits
+
+EChat is being built. What it doesn't do yet:
+
+- **Through the Gateway**, and so on an ST or STE: later.
+- **Channels** (Telegram's broadcast channels) are left out of the chat
+  list: not in this phase. Groups and supergroups are in.
+- **Sending photos**, and a **photo viewer** (a photo shown big, saved to
+  disk): not yet. Photos show only in the chat, at chat size.
+- **Stickers, voice messages, videos and files** show only as
+  "[Attachment]" in the list and as an empty message with its time in the
+  chat.
+- **Older messages**: a chat shows its newest messages (up to 40 when it
+  opens); scrolling up doesn't fetch older ones yet. The chat list shows
+  the 50 newest chats.
+- **Signing out**, and the right-click menu's **Mark as read**, **Mute**
+  and **Pin**: not yet.
+- **Connecting again** after a lost connection: switch the service off
+  and on in Settings, or start EChat again.
+- **Two-step verification** can't be stopped once the password is being
+  checked, and isn't done on the Gateway yet.
+- **Undo** does nothing yet, and Esc doesn't stop a photo's download,
+  only its making ready.
+- **Emoji** and scripts the Atari's fonts don't have show as "?".
+- **Notifications** (the bell, BGEM.NG) and a **desk accessory**: not
+  yet.
+
+## About EChat
+
+EChat is made by AERA | Erez Yaary, free software under the GNU GPL,
+version 2 or later: github.com/whomper/EChat. Telegram's part is an
+unofficial client that uses Telegram's API. Its secure parts are
+BearSSL's (MIT), in TLS.OVL; its photos are decoded by ChaN's TJpgDec;
+Telegram's schema is TDLib's (Boost Software License). It belongs to the
+AERA family of Atari programs (ECal, EContact, EMail, EFTP, EHypView,
+ClaudeST, EWeb) and looks and works as they do.
+
+**EChat > About EChat...** shows the version, "Chats on your Atari",
+how EChat is connected (the network stack, Direct, online or offline),
+how many chats are in the list, and the memory; and, in its small print,
+each service's own line.
