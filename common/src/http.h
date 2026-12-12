@@ -68,6 +68,16 @@ int  http_request(const HTTPREQ *q, SBUF *body, long max, HTTPRESP *rs, char *er
 int  http_get(const char *url, int flags, const char *auth, const char *auth_host,
 	      SBUF *body, long max, HTTPRESP *rs, char *err, int errlen);
 void http_close_all(void);	/* close the kept connections */
+/* pipelining on the kept connection to a server: http_send hands a request to the network and returns (1 sent);
+   http_recv reads the oldest answer not yet read, in the order sent (1 when it came). For a server that answers
+   what it is asked, as the Gateway's services: no redirect is followed, no retry made, no auth sent. A failure
+   drops the connection and every answer pending on it; the caller sends them again. An ordinary request never
+   takes a connection with answers pending (EBackup's pieces, one sent while the last one's answer comes) */
+int  http_send(const HTTPREQ *q, char *err, int errlen);
+/* an upload's output buffer (STinG's; a POST of bytes over one write): 16 KB, up to 32000. With two pieces in
+   flight a piece's whole fits: the next is read while the stack sends this one */
+extern long http_upload_buf;
+int  http_recv(const HTTPREQ *q, SBUF *body, long max, HTTPRESP *rs, char *err, int errlen);
 /* the bodies of 2xx answers to fn as they come, in pieces of up to 16 KB
    (HTTP_SINK_PIECE), not kept in body (a download to the disk, a feed
    read as it comes), until http_sink(0, 0). fn gives 0 to go on,

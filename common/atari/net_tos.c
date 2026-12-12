@@ -449,6 +449,10 @@ int net_open(const char *host, unsigned short port, char *err, int errlen)
 		   ALLOCMEM) hasn't that much, the 4 KB it always had */
 		short ob = net_sendbuf > 4096 && net_sendbuf <= 32000 ? (short)net_sendbuf : 4096;
 		short cn = sting_open_buf(ip, port, ob), r, s;
+		if (cn == E_NOMEM && ob > 16384) {	/* (less, as STinG's pool has: 16 KB, then 4) */
+			ob = 16384;
+			cn = sting_open_buf(ip, port, ob);
+		}
 		if (cn == E_NOMEM && ob > 4096) {
 			cn = sting_open_buf(ip, port, 4096);
 			ob = 4096;
