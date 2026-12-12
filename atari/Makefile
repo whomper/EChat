@@ -42,7 +42,7 @@ OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI
 # list; plat_tos.c is EChat's), and charset.c for the network's UTF-8
 UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox iconify clip dd fontsel panebar \
            text notify aboutline offdraw click hebkey arrowed theme tooltip dlgbuild field eye settings filepick \
-           dirlist fsel dirread gem_emu charset tz
+           dirlist fsel dirread gem_emu charset tz country
 PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version.o \
            $(addsuffix .o,$(NET) $(ATARI) $(UI)))
 HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
@@ -97,6 +97,8 @@ $(O)/mtp_pq.o: $(TG)/mtp_pq.c $(HDRS) | $(O)
 $(O)/%.o: $(TG)/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/%.o: ../src/net/%.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
+$(O)/%.o: ../ui/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/%.o: %.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
