@@ -222,13 +222,15 @@ CHANNEL = (4001, "Falcon News")
 HISTORY = {
     ("u", 2001): [(9, 2001, False, 20, "Are you coming tonight?", 0), (10, 0, True, 15, "Yes, what time?", 9),
                   (11, 2001, False, 5, "See you at 8", 10)],
-    ("g", 3001): [(5, 2003, False, 50, "Welcome to the club!", 0), (6, 2002, False, 45, "My Falcon's new case", 0),
+    ("g", 3001): [(4, 2001, False, 55, "", 0), (5, 2003, False, 50, "Welcome to the club!", 0),
+                  (6, 2002, False, 45, "My Falcon's new case", 0), (7, 2003, False, 40, "", 0),
                   (12, 2002, False, 30, "Has anyone got a DSP56001 manual?\nMine is lost.", 0)],
     ("u", 2003): [(8, 2003, False, 700, "Our club's stand at the fair", 0), (13, 0, True, 600, "See you on Monday", 0)],
     ("c", 4001): [(14, 0, False, 900, "The new accelerator ships in spring", 0)],
 }
 NEXT_ID = [100]
-QR_HOME = [2]           # the QR account's DC (itest sets 3: the sign-in moves there)
+QR_HOME = [2]
+DROP = [0]              # >0: that many getHistory calls end the TCP connection unanswered (a lost line)           # the QR account's DC (itest sets 3: the sign-in moves there)
 # photos, by message: Dana's picture of the stand (STANDIN_PROG=1: its 'm' progressive too, as
 # Telegram's often is). Its sizes as Telegram gives them: a stripped
 # thumbnail (no file), 's', 'm', and 'x' as a progressive JPEG with its scans' lengths
@@ -237,6 +239,16 @@ PHOTO_MSG = {8: 7001, 6: 7002}
 PHOTO_DC = {7001: 0, 7002: 1}         # 0: the account's own DC
 PHOTO_REF = {7001: b"\x02stand-in-ref-7001", 7002: b"\x02stand-in-ref-7002"}
 _photos = {}
+# media EChat names instead of showing: Ann's file (a manual's PDF) and Dana's voice message
+MEDIA_MSG = {4: "file", 7: "voice"}
+
+
+def media_obj(kind):
+    attrs = ([i32(0x15590068) + tlbytes(b"falcon-manual.pdf")] if kind == "file" else
+             [i32(0x9852f9c6) + i32(1 << 10) + i32(12)])
+    doc = (i32(0x8fd4c4d8) + i32(0) + i64(8001) + i64(8001 * 31) + tlbytes(b"\x02ref") + i32(int(time.time())) +
+           tlbytes(b"application/pdf" if kind == "file" else b"audio/ogg") + i64(40000) + i32(2) + vec(attrs))
+    return i32(0x52d8ccd9) + i32(1 | (1 << 8 if kind == "voice" else 0)) + doc
 
 
 def photo_files():
@@ -287,10 +299,13 @@ def peer_obj(kind, pid):
 def msg_obj(kind, pid, m, dc=2):
     mid, frm, out, ago, text, reply = m
     photo = mid in PHOTO_MSG
-    flags = (1 << 1 if out else 0) | (1 << 8 if frm else 0) | (1 << 3 if reply else 0) | (1 << 9 if photo else 0)
+    media = mid in MEDIA_MSG
+    flags = ((1 << 1 if out else 0) | (1 << 8 if frm else 0) | (1 << 3 if reply else 0) |
+             (1 << 9 if photo or media else 0))
     return (i32(C["message"]) + i32(flags) + i32(0) + i32(mid) + (peer_obj("u", frm) if frm else b"") +
             peer_obj(kind, pid) + (i32(0xddb5ab75) + i32(1 << 4) + i32(reply) if reply else b"") +
-            i32(int(time.time()) - ago * 60) + tlbytes(text.encode()) + (photo_obj(PHOTO_MSG[mid], dc) if photo else b""))
+            i32(int(time.time()) - ago * 60) + tlbytes(text.encode()) + (photo_obj(PHOTO_MSG[mid], dc) if photo else b"") +
+            (media_obj(MEDIA_MSG[mid]) if media else b""))
 
 
 def vec(items):
@@ -659,6 +674,11 @@ class Session:
                 return
             kind, pid = read_input_peer(r)
             offset_id, _, _, limit = r.int(), r.int(), r.int(), r.int()
+            if DROP[0] > 0:
+                DROP[0] -= 1
+                self.dc.calls.append(("dropped",))
+                self.drop = True
+                return
             msgs = [m for m in HISTORY.get((kind, pid), []) if not offset_id or m[0] < offset_id][::-1][:limit]
             home = self.dc.dc_of.get(self.kid, 2)
             self.result(mid, i32(C["messages_messages"]) + vec([msg_obj(kind, pid, m, home) for m in msgs]) +
@@ -936,6 +956,9 @@ class TCP(socketserver.BaseRequestHandler):
             try:
                 outs, got = DCS.packet(pkt)
                 sess = got or sess
+                if sess and getattr(sess, "drop", False):
+                    sess.drop = False
+                    return              # the line lost: closed, the call unanswered
                 for out in outs:
                     s.sendall(struct.pack("<I", len(out)) + out)
             except Exception as e:      # noqa: BLE001 - a rig's server says what went wrong and closes

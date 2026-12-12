@@ -49,6 +49,19 @@ print("itest qr: %s" % ("PASS" if ok else "FAIL"))
 if not ok:
     print(r.stdout + r.stderr)
 bad += not ok
+# the line lost once, as Ann's chat is asked for: tried again after a pause, the call sent again, all as before
+standin.DROP[0] = 1
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp")
+env.pop("TG_API_ID", None)
+r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % tcp], env=env, capture_output=True, text=True, timeout=120)
+dropped = [c for c in standin.DCS.calls if c[0] == "dropped"]
+ok = r.returncode == 0 and len(dropped) == 1 and "trying again in 1 s" in r.stdout
+print("itest a lost connection: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(r.stdout + r.stderr)
+bad += not ok
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_QR="1")
+env.pop("TG_API_ID", None)
 # the same with the QR account at DC 3: loginTokenMigrateTo, a key made there, importLoginToken
 standin.QR_HOME[0] = 3
 r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % tcp], env=env, capture_output=True, text=True, timeout=120)
@@ -84,8 +97,9 @@ files = [c for c in keys if standin.DCS.dc_of.get(c[1]) == 1]
 reads = [c for c in standin.DCS.calls if c[0] == "read" and c[1:] == ("u", 2001, 11)]
 print("itest: Ann's chat marked read up to 11: %s" % ("yes" if reads else "NO"))
 bad += not reads
-# one key a run at home (two for the QR run that moves to DC 3), and one at DC 1 for each run that fetched Tom's photo (tcp, http, another DC)
-ok = len(keys) - len(files) == 8 and len(files) == 3
+# one key a run at home (two for the runs that move to DC 3), and one at DC 1 for each run that fetched Tom's photo
+# (tcp, http, the lost line, another DC)
+ok = len(keys) - len(files) == 9 and len(files) == 4
 print("itest: %d auth keys made (one a run, two for the moved QR sign-in), %d of them for photos at DC 1: %s" %
       (len(keys) - len(files), len(files), "PASS" if not bad and ok else "FAIL"))
 sys.exit(1 if bad or not ok else 0)

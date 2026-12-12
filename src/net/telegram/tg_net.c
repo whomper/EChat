@@ -142,6 +142,10 @@ struct ECN {
 	int dl_on, dl_big, dl_conn;
 	int exporting;			/* auth.exportAuthorization asked for, for the file connection */
 	unsigned long wait_until;	/* FLOOD_WAIT: no sign-in call before this (ms; 0 none) */
+	int wait_ask;			/* the sign-in step asked again when the wait is over */
+	/* a lost connection, tried again with backoff (1, 2, 4 ... 60 s; DESIGN 3.6) */
+	unsigned long retry_at, backoff;
+	int retrying;
 	unsigned char *dl_buf;
 	long dl_len, dl_max;
 };
@@ -177,17 +181,30 @@ static void status(ECN *n, const char *text)
 	event_text(n, ECN_EV_STATUS, text);
 }
 
+/* the connection failed: closed, and tried again after a pause that
+   doubles each time (1 s to 60 s) until it is back; the alert comes once,
+   not at every try */
 static void failed(ECN *n, const char *why)
 {
 	char t[160];
-	snprintf(t, sizeof t, "Telegram: %s.", why);
 	n->home.state = S_FAILED;
-	if (n->home.linked)
+	if (n->home.linked) {
 		tg_link_close(&n->home.l);
-	if (n->home.lp_linked)
+		n->home.l.err = 0;
+	}
+	if (n->home.lp_linked) {
 		tg_link_close(&n->home.lp);
-	event_text(n, ECN_EV_ERROR, t);
-	status(n, "Offline");
+		n->home.lp.err = 0;
+	}
+	n->backoff = n->backoff ? (n->backoff * 2 > 60000UL ? 60000UL : n->backoff * 2) : 1000UL;
+	n->retry_at = n->h->ms() + n->backoff;
+	if (!n->retrying) {
+		snprintf(t, sizeof t, "Telegram: %s.", why);
+		event_text(n, ECN_EV_ERROR, t);
+	}
+	n->retrying = 1;
+	snprintf(t, sizeof t, "Offline: trying again in %lu s", n->backoff / 1000UL);
+	status(n, t);
 }
 
 static void say(ECN *n, const char *s)
@@ -849,12 +866,18 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 		memset(&ev, 0, sizeof ev);
 		ev.type = ECN_EV_WAIT;
 		ev.seconds = atoi(msg + 11);
-		snprintf(ev.text, sizeof ev.text, "Telegram asks EChat to wait %d seconds.", ev.seconds);
+		snprintf(ev.text, sizeof ev.text, "Telegram asks for a pause: %d s", ev.seconds);
 		push(n, &ev);
+		if (ev.seconds > 300) {
+			snprintf(t, sizeof t, "Telegram asks for a pause of %d minutes before signing in again.",
+				 (ev.seconds + 59) / 60);
+			event_text(n, ECN_EV_ERROR, t);
+		}
 		n->wait_until = n->h->ms() + (unsigned long)(ev.seconds > 0 ? ev.seconds : 1) * 1000UL;
 		if (!n->wait_until)
 			n->wait_until = 1;
-		ask(n, kind == R_SENDCODE ? ECN_ASK_PHONE : ECN_ASK_CODE, "");
+		/* the step is asked again once the pause is over (tg_step) */
+		n->wait_ask = kind == R_SENDCODE ? ECN_ASK_PHONE : kind == R_CHECKPW ? ECN_ASK_PASSWORD : ECN_ASK_CODE;
 		return;
 	}
 	if (!strcmp(msg, "SESSION_PASSWORD_NEEDED")) {	/* two-step verification: the account's parameters */
@@ -1199,8 +1222,8 @@ static void emit_msg(void *u, const TG_MSG *m)
 	}
 	ev.msg.time = m->date;
 	ev.msg.flags = (m->out ? ECN_MSG_OUT : 0) | (m->service ? ECN_MSG_SERVICE : 0);
-	ev.msg.kind = m->service ? ECN_KIND_OTHER : m->photo ? ECN_KIND_PHOTO : ECN_KIND_TEXT;
-	ev.msg.what = m->service ? "A change to the chat" : "";
+	ev.msg.kind = m->service || m->what ? ECN_KIND_OTHER : m->photo ? ECN_KIND_PHOTO : ECN_KIND_TEXT;
+	ev.msg.what = m->service ? "A change to the chat" : m->what ? m->what : "";
 	if (m->photo == 1) {
 		ev.msg.photo_w = m->ph.w[0];
 		ev.msg.photo_h = m->ph.h[0];
@@ -1815,8 +1838,14 @@ static void conn_online(CONN *c)
 
 static void online(ECN *n)
 {
+	int i;
 	n->said_online = 0;
 	conn_online(&n->home);
+	if (n->retrying)		/* back after a loss: the calls that waited go again */
+		for (i = 0; i < REQS; i++)
+			if (n->home.req[i].kind != R_NONE && n->home.req[i].kind != R_SALTS &&
+			    n->home.req[i].kind != R_PING && n->home.req[i].n)
+				send_msg(&n->home, n->home.req[i].body, n->home.req[i].n, 1, &n->home.req[i].id);
 }
 
 /* the file connection closed: its buffers freed, its key kept */
@@ -1929,7 +1958,15 @@ static void session_slices(ECN *n)
 		return;
 	state_save(n, 0);
 	if (n->home.got_salts && n->home.got_pong && !n->said_online) {
+		int back = n->retrying;		/* back after a lost line: not a new sign-in */
 		n->said_online = 1;
+		n->retrying = 0;
+		n->backoff = 0;
+		if (back && n->signed_in) {
+			status(n, "Signed in");
+			catch_up(n);		/* what came meanwhile: getDifference */
+			goto said;
+		}
 		status(n, "Online");
 		if (!setting(n, "api_id")[0]) {
 			event_text(n, ECN_EV_ERROR,
@@ -1947,6 +1984,7 @@ static void session_slices(ECN *n)
 			ask(n, ECN_ASK_PHONE, "");
 		}
 	}
+said:
 	if (n->srp_on)
 		srp_slices(n, 20);
 	if (n->qr_on && !n->signed_in && (long)(n->h->ms() - n->qr_next) >= 0)
@@ -2081,6 +2119,17 @@ static void file_step(ECN *n, unsigned ms)
 static void tg_step(ECN *n, unsigned ms)
 {
 	now_host = n->h;
+	if (n->home.state == S_FAILED && n->retry_at && (long)(n->h->ms() - n->retry_at) >= 0) {
+		n->retry_at = 0;
+		n->home.state = S_CONNECT;
+		status(n, "Connecting to Telegram...");
+	}
+	if (n->wait_ask && (long)(n->h->ms() - n->wait_until) >= 0) {
+		int a = n->wait_ask;		/* the wait is over: the step asked again */
+		n->wait_ask = 0;
+		n->wait_until = 0;
+		ask(n, a, "");
+	}
 	if (conn_step(n, &n->home, ms))
 		return;
 	file_step(n, ms);
@@ -2111,7 +2160,7 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 			memset(&ev, 0, sizeof ev);
 			ev.type = ECN_EV_WAIT;
 			ev.seconds = (int)((left + 999) / 1000);
-			snprintf(ev.text, sizeof ev.text, "Telegram asks EChat to wait %d seconds.", ev.seconds);
+			snprintf(ev.text, sizeof ev.text, "Telegram asks for a pause: %d s", ev.seconds);
 			push(n, &ev);
 			return ECN_E_NOTYET;
 		}
@@ -2381,7 +2430,7 @@ static void tg_stop(ECN *n)
 const ECN_NET ecn_telegram = {
 	"telegram", "Telegram",
 	"An unofficial client that uses Telegram's API.",
-	ECN_CAP_DIRECT | ECN_CAP_GATEWAY | ECN_CAP_GROUPS | ECN_CAP_PHOTOS | ECN_CAP_SEND_PHOTOS |
+	ECN_CAP_DIRECT | ECN_CAP_GROUPS | ECN_CAP_PHOTOS |	/* the Gateway and sending photos come later */
 		ECN_CAP_REPLY | ECN_CAP_READ_RECEIPTS | ECN_CAP_ONLINE,
 	tg_create, tg_destroy, tg_start, tg_step, tg_poll, tg_sign_in, tg_sign_out,
 	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop

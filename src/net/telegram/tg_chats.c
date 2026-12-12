@@ -507,6 +507,88 @@ static int read_media_photo(TLR *r, TG_PHOTO *ph)
 	return tl_close(&o) || r->err ? -1 : 0;
 }
 
+/* a document's kind from its attributes: a sticker, a GIF, a video, audio, or a file */
+static const char *document_name(TLR *r, int voice, int round, int video)
+{
+	TLOBJ o, a;
+	const char *what = voice ? "Voice message" : round ? "Video message" : video ? "Video" : "File";
+	uint32_t i, n;
+	if (tl_open(&o, r, TLT_Document))
+		return 0;
+	if (o.ctor == TLC_document && tl_field(&o, TLF_document_attributes)) {
+		if (tlr_int(r) != VECTOR)
+			return 0;
+		n = tlr_int(r);
+		if (n > 32 || r->err)
+			return 0;
+		for (i = 0; i < n; i++) {
+			if (tl_open(&a, r, TLT_DocumentAttribute))
+				return 0;
+			if (!voice && !round) {
+				if (a.ctor == TLC_documentAttributeSticker)
+					what = "Sticker";
+				else if (a.ctor == TLC_documentAttributeAnimated)
+					what = "GIF";
+				else if (a.ctor == TLC_documentAttributeVideo && strcmp(what, "Sticker") && strcmp(what, "GIF"))
+					what = "Video";
+				else if (a.ctor == TLC_documentAttributeAudio && !strcmp(what, "File"))
+					what = "Audio";
+			}
+			if (tl_close(&a))
+				return 0;
+		}
+		tl_took(&o);
+	}
+	return tl_close(&o) ? 0 : what;
+}
+
+/* a MessageMedia other than a photo: the name EChat shows in its place
+   (0 for a link's preview or none, whose text is the message; 0 and r->err
+   set when it doesn't fit) */
+static const char *media_name(TLR *r)
+{
+	TLOBJ o;
+	const char *what = 0;
+	if (tl_open(&o, r, TLT_MessageMedia))
+		return 0;
+	switch (o.ctor) {
+	case TLC_messageMediaDocument: {
+		int video = tl_field(&o, TLF_messageMediaDocument_video);	/* fields in order */
+		int round = tl_field(&o, TLF_messageMediaDocument_round);
+		int voice = tl_field(&o, TLF_messageMediaDocument_voice);
+		what = "File";
+		if (tl_field(&o, TLF_messageMediaDocument_document)) {
+			what = document_name(r, voice, round, video);
+			if (!what) {
+				r->err = 1;
+				return 0;
+			}
+			tl_took(&o);
+		}
+		break;
+	}
+	case TLC_messageMediaGeo: case TLC_messageMediaGeoLive: case TLC_messageMediaVenue:
+		what = "Location";
+		break;
+	case TLC_messageMediaContact:
+		what = "Contact";
+		break;
+	case TLC_messageMediaPoll:
+		what = "Poll";
+		break;
+	case TLC_messageMediaEmpty: case TLC_messageMediaWebPage:
+		break;
+	default:
+		what = "Attachment";
+		break;
+	}
+	if (tl_close(&o)) {
+		r->err = 1;
+		return 0;
+	}
+	return what;
+}
+
 int tg_read_message(TLR *r, TG_MSG *m)
 {
 	TLOBJ o;
@@ -553,6 +635,11 @@ int tg_read_message(TLR *r, TG_MSG *m)
 				if (read_media_photo(r, &m->ph) < 0)
 					return -1;
 				m->photo = m->ph.id ? 1 : 2;
+				tl_took(&o);
+			} else {
+				m->what = media_name(r);
+				if (!m->what && r->err)
+					return -1;
 				tl_took(&o);
 			}
 		}

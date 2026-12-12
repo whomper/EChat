@@ -165,7 +165,7 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
 
@@ -231,6 +231,10 @@ static int run(const char *what, unsigned long limit_ms)
 					answered++;
 				if (!strcmp(ev.msg.text, "While you were away") && !strcmp(ev.msg.sender, "Ann Levi"))
 					away++;		/* the second start's getDifference */
+				if (ev.msg.kind == ECN_KIND_OTHER && !(ev.msg.flags & ECN_MSG_SERVICE)) {
+					printf("        [%s]\n", ev.msg.what);
+					named += !strcmp(ev.msg.what, "File") || !strcmp(ev.msg.what, "Voice message");
+				}
 				if (ev.msg.kind == ECN_KIND_PHOTO) {	/* its chat size, then the viewer's */
 					printf("        a photo, %d x %d: both sizes asked for\n", ev.msg.photo_w, ev.msg.photo_h);
 					if (t->get_photo(n, ev.msg.chat, ev.msg.id, 0) == ECN_OK &&
@@ -261,7 +265,9 @@ static int run(const char *what, unsigned long limit_ms)
 				printf("  error  (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				/* a wrong code is answered by asking again; anything else ends the run */
 				pw_wrong += strstr(ev.text, "password isn't right") != 0;
-				done = !strstr(ev.text, "code isn't right") && !strstr(ev.text, "password isn't right");
+				/* a lost line is tried again by the adapter: the run goes on */
+				done = !strstr(ev.text, "code isn't right") && !strstr(ev.text, "password isn't right") &&
+				       !strstr(ev.text, "connection") && !strstr(ev.text, "doesn't answer");
 			} else if (ev.type == ECN_EV_SIGNIN) {
 				const char *give = 0;
 				switch (ev.ask) {
@@ -387,6 +393,8 @@ int main(int argc, char **argv)
 			printf("photos: %d asked for, %d came whole, %d of them big (in parts)\n", photos_asked, photos_ok, photo_big);
 			bad |= rows != 6 || rows_right != 4 || msgs_right < 2 || sent_back < 1 || answered < 1 || !away;
 			bad |= photos_asked < 2 || photos_ok != photos_asked || !photo_big;
+			printf("media named: %d (a file and a voice message, each start)\n", named);
+			bad |= named < 4;
 		}
 	}
 	printf("mtplive: %s\n", bad ? "FAIL" : "PASS");

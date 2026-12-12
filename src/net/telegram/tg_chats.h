@@ -68,6 +68,7 @@ typedef struct {
 	const char *text;
 	uint32_t tlen;
 	TG_PHOTO ph;			/* photo: 1 and this filled (photo: 2, an empty one) */
+	const char *what;		/* media EChat doesn't show: its name ("Sticker", "Voice message"); 0 none */
 } TG_MSG;
 
 /* a Message: 1 and *m filled, 0 for one EChat leaves out (messageEmpty), -1 when it doesn't fit */
