@@ -1,4 +1,4 @@
-From f890e53058e0b8a33d211d0c162cd59b03ca99be Mon Sep 17 00:00:00 2001
+From aaa2cbc971bff0e94f935c82e7f59f25fa5cd401 Mon Sep 17 00:00:00 2001
 From: AERA | Erez Yaary <yaary@me.com>
 Date: Sat, 12 Dec 2026 09:28:44 +0000
 Subject: [PATCH] dialog: dlg_countdown, a button that counts down before it
@@ -20,24 +20,40 @@ dependency. With dlg_idle set, the wait is cut to 20 ms and dlg_idle
 called, as dlg_evnt does without a timer. The new functions are last in
 the file.
 
+It costs nothing in an app that never calls it (the hub's review):
+dlg_do reaches the countdown through one pointer, cd_hook, null until
+dlg_countdown sets it (as futil's pf_flush), and the four slots come from
+the heap at the first call, not the BSS. Linked as the apps link
+(-ffunction-sections -fdata-sections, --gc-sections), a dialog program
+without dlg_countdown has none of the countdown's symbols, only cd_hook's
+4 bytes of BSS: 19444 bytes of text against 19156 before (dlg_do's tests
+of the pointer), 53108 of BSS against 53104.
+
 tests/dialog: a fake clock in the stand-in AES (a timer step moves it on
 by the timer asked): the texts at 3, 2, 1 and 0 s left, one draw per
 change, the clock's wrap, a press and Return refused while it counts and
 taken at zero, a key mid-second (the next wake 0.6 s on), Esc and Undo
 while it counts and after, cancel -1, minutes (1:05), dlg_idle, a full
-table, and no timer asked by any dialog without a countdown.
+table, and no timer asked by any dialog without a countdown. make gc
+(run by make test where the cross compiler is): gc.c linked without and
+with dlg_countdown, read with nm by gc_check.sh.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
 ---
  common/README.md                  |   2 +-
+ common/tests/dialog/Makefile      |  27 ++++
+ common/tests/dialog/gc.c          |  30 +++++
+ common/tests/dialog/gc_check.sh   |  19 +++
  common/tests/dialog/test_dialog.c | 214 +++++++++++++++++++++++++++++-
- common/ui/dialog.c                | 154 ++++++++++++++++++++-
- common/ui/dialog.h                |  18 +++
- 4 files changed, 383 insertions(+), 5 deletions(-)
+ common/ui/dialog.c                | 164 ++++++++++++++++++++++-
+ common/ui/dialog.h                |  19 +++
+ 7 files changed, 470 insertions(+), 5 deletions(-)
+ create mode 100644 common/tests/dialog/gc.c
+ create mode 100755 common/tests/dialog/gc_check.sh
 
 diff --git a/common/README.md b/common/README.md
-index bde7161..8d68268 100644
+index bde7161..b44b2b4 100644
 --- a/common/README.md
 +++ b/common/README.md
 @@ -133,7 +133,7 @@ same as before.
@@ -45,10 +61,113 @@ index bde7161..8d68268 100644
  | `ui/av.c/.h` | EHypView + EContact | the AV protocol (guidelines 4.1): `av_init("EWEB\|EWEBST")` tells the desktop's AV server (`AVSERVER`, else Thing, jinnee or Gemini) that we take VA_START, under the name the AES knows us by; `av_message()` takes a VA_START, keeps its own copy and answers AV_STARTED; `av_arg()` takes the next (quoted) file name off it; `av_exit()` says AV_EXIT when a program quits; `av_send(name, text)` hands another program a string (EContact's `mailto:` to EMail), in memory it may read (`av_shared()`: Mxalloc 0x2B under MiNT and MagiC, static on plain TOS). `av_window(h, 1)` tells the desktop an accessory opened a window (AV_ACCWINDOPEN), so files dropped on it come as VA_DRAGACCWIND. `av_command()` is the command line a program was started with (the desktop's way to open a file with it), as a VA_START string. `tests/av` checks it on the build machine, and `app_av.py` checks an app in Hatari with a stand-in AV server, `THING.ACC`, which also drops files (`dropfiles`) and text (`drop`, AP_DRAGDROP under MiNT), puts text on the clipboard (`clip`) and writes down what is there (`clipshow`) |
  | `ui/alert.c/.h` | ECal + EContact | `alert(def, "[3][Can't reach %s.|...][ OK ]", host)`: form_alert's string with printf formatting, words wrapped into lines of 30 characters, at most 5 lines, brackets in the text made parentheses, an empty line kept (EmuTOS reads `||` as `|`), Hebrew put into display order; `alert_hebrew` lets an app map the letters for its font. Since 17 Oct 2026 the box is our own, built as EmuTOS's `fm_alert` builds it (the icon, our own 32 by 32 drawings of `!`, `?` and stop; the lines; up to 3 buttons, the default one marked) in the system font's cells, and run by `ui/dialog.c` with the screen under it saved and put back: Return gives the default button, **Esc and Undo the last one** (guidelines 3.5, 6.2), on every AES. What it can't show that way (4 buttons, one over 20 characters, a screen too small) goes to form_alert. It returns 1 to 3 as before; an app links `dialog.o` too. `tests/alert` checks the text and the tree's layout in five screen modes on the build machine. `screen_check(app, width)`: on a screen narrower than 640 pixels an alert says so (guidelines 5.2) |
 -| `ui/dialog.c/.h` | | the dialog loop (guidelines 3.5): `dlg_do(tree, start, cancel)` is form_do written out with `evnt_multi`, `form_keybd`, `form_button` and `objc_edit` (Return, Tab and the arrows, clicks, the double-click bit as form_do), where **Undo ends it at once with `cancel`**, the fields as they were, and so does Esc in a dialog without a text field; **in a text field Esc empties the field**, as form_do does (a tester's report, 27 Oct 2026: GEM's way); `dlg_cancel_key(key, in_field)` says the same for an app's own loop, and the dialog window's closer is Undo; `cancel` -1 for a dialog with no button that does nothing (EFTP's Skip\|Resume\|Replace during a transfer): Undo then gives -1. `dlg_modal(tree, start, cancel)` does the rest of the modal dance (`wind_update`, `form_center`, `form_dial`, drawing, the exit object deselected) and returns the object; `dlg_modal_save` puts the screen back itself, as form_alert does. (Not `dlg_run`: ECal's and EContact's FIELD engine has one.) An app moves over by `form_do(tree, 0)` becoming `dlg_do(tree, 0, CANCEL)`, or its whole dialog function `dlg_modal(tree, 0, CANCEL)`. `tests/dialog`: `make test` against a stand-in AES that clears a field on Esc as TOS's does; `make prg` and `run.py etos512us.img` run DLGT.PRG in Hatari with EmuTOS in ST high, medium, low and the Falcon's VGA mode, and `--xaaes` under FreeMiNT and XaAES (`../xaaes`): alerts answered with Return, Esc, Undo and a click, a dialog's field typed into, then Esc (emptied), Undo, Return and a click. Built with `-DDLG_TRACE`, `dlg_modal` says where each exit button is on the emulator's console, for a rig to click |
-+| `ui/dialog.c/.h` | | the dialog loop (guidelines 3.5): `dlg_do(tree, start, cancel)` is form_do written out with `evnt_multi`, `form_keybd`, `form_button` and `objc_edit` (Return, Tab and the arrows, clicks, the double-click bit as form_do), where **Undo ends it at once with `cancel`**, the fields as they were, and so does Esc in a dialog without a text field; **in a text field Esc empties the field**, as form_do does (a tester's report, 27 Oct 2026: GEM's way); `dlg_cancel_key(key, in_field)` says the same for an app's own loop, and the dialog window's closer is Undo; `cancel` -1 for a dialog with no button that does nothing (EFTP's Skip\|Resume\|Replace during a transfer): Undo then gives -1. `dlg_modal(tree, start, cancel)` does the rest of the modal dance (`wind_update`, `form_center`, `form_dial`, drawing, the exit object deselected) and returns the object; `dlg_modal_save` puts the screen back itself, as form_alert does. `dlg_countdown(tree, obj, 60, "Send again in %u:%02u", "Send it again")` before it (EChat's sign-in; the hub, Dec 2026): the button greyed, its text counting the minutes and seconds down in a buffer of dialog.c's, only that button drawn and only when its text changes, then its own text and live at zero; a press on it (or Return on it) is refused meanwhile, Esc and Undo as ever; dlg_do asks evnt_multi for a timer (tos_ms, no new dependency) only while a button of its tree counts, so other dialogs wait as before; it counts on across dlg_do calls; `dlg_countdown_left` the seconds left, 4 at once. (Not `dlg_run`: ECal's and EContact's FIELD engine has one.) An app moves over by `form_do(tree, 0)` becoming `dlg_do(tree, 0, CANCEL)`, or its whole dialog function `dlg_modal(tree, 0, CANCEL)`. `tests/dialog`: `make test` against a stand-in AES that clears a field on Esc as TOS's does (and a fake clock: a countdown's texts, refusals, Esc and Undo, no timer without one); `make prg` and `run.py etos512us.img` run DLGT.PRG in Hatari with EmuTOS in ST high, medium, low and the Falcon's VGA mode, and `--xaaes` under FreeMiNT and XaAES (`../xaaes`): alerts answered with Return, Esc, Undo and a click, a dialog's field typed into, then Esc (emptied), Undo, Return and a click. Built with `-DDLG_TRACE`, `dlg_modal` says where each exit button is on the emulator's console, for a rig to click |
++| `ui/dialog.c/.h` | | the dialog loop (guidelines 3.5): `dlg_do(tree, start, cancel)` is form_do written out with `evnt_multi`, `form_keybd`, `form_button` and `objc_edit` (Return, Tab and the arrows, clicks, the double-click bit as form_do), where **Undo ends it at once with `cancel`**, the fields as they were, and so does Esc in a dialog without a text field; **in a text field Esc empties the field**, as form_do does (a tester's report, 27 Oct 2026: GEM's way); `dlg_cancel_key(key, in_field)` says the same for an app's own loop, and the dialog window's closer is Undo; `cancel` -1 for a dialog with no button that does nothing (EFTP's Skip\|Resume\|Replace during a transfer): Undo then gives -1. `dlg_modal(tree, start, cancel)` does the rest of the modal dance (`wind_update`, `form_center`, `form_dial`, drawing, the exit object deselected) and returns the object; `dlg_modal_save` puts the screen back itself, as form_alert does. `dlg_countdown(tree, obj, 60, "Send again in %u:%02u", "Send it again")` before it (EChat's sign-in; the hub, Dec 2026): the button greyed, its text counting the minutes and seconds down in a buffer of dialog.c's, only that button drawn and only when its text changes, then its own text and live at zero; a press on it (or Return on it) is refused meanwhile, Esc and Undo as ever; dlg_do asks evnt_multi for a timer (tos_ms, no new dependency) only while a button of its tree counts, so other dialogs wait as before; it counts on across dlg_do calls; `dlg_countdown_left` the seconds left, 4 at once, their slots from the heap. dlg_do reaches it through one pointer that only `dlg_countdown` sets, so an app that never calls it links none of it (`make gc` in `tests/dialog` checks so with `nm`). (Not `dlg_run`: ECal's and EContact's FIELD engine has one.) An app moves over by `form_do(tree, 0)` becoming `dlg_do(tree, 0, CANCEL)`, or its whole dialog function `dlg_modal(tree, 0, CANCEL)`. `tests/dialog`: `make test` against a stand-in AES that clears a field on Esc as TOS's does (and a fake clock: a countdown's texts, refusals, Esc and Undo, no timer without one; then `make gc`: a dialog program linked as the apps link, without the countdown and with it, read with `nm`); `make prg` and `run.py etos512us.img` run DLGT.PRG in Hatari with EmuTOS in ST high, medium, low and the Falcon's VGA mode, and `--xaaes` under FreeMiNT and XaAES (`../xaaes`): alerts answered with Return, Esc, Undo and a click, a dialog's field typed into, then Esc (emptied), Undo, Return and a click. Built with `-DDLG_TRACE`, `dlg_modal` says where each exit button is on the emulator's console, for a rig to click |
  | `ui/dlgbuild.c/.h` | EMail 2.14 | the object-tree builder every dialog was hand-rolling (guidelines 5.6, 5.7, 6.1): `db_init` or `db_alloc` (the arrays: the caller's, or one block from the heap while the dialog is up), `db_begin(w, h)` (the OUTLINED root), `db_add`, `db_text`, `db_edit`/`db_field` (a field, in the family's thin frame), `db_long` (a field that holds more than it shows, 5.4), `db_button`, `db_band` (the title band, white on black), `db_tick` (the family's tick box, drawn as EMail's: the bitmaps, `db_tick_flip`, groups of choices, greyed ones), `db_end` (the list ended, the objects fixed with `rsrc_obfix_all`, no AES call each, and `dlg_3d`). Places are characters in the low byte and pixels in the high one, as an object has them before `rsrc_obfix`. A table that is full leaves the rest out (`lost` counts it; a spare object that isn't in the tree takes the writes), never a write past it. `dlgbuild.h` has a complete example, run in `tests/settings` |
  | `ui/settings.c/.h` | EMail 2.14 | the family's Settings dialog (guidelines 6.1): the band, the list of pages with its black bar, each page's heading and line, Cancel and OK, at the guidelines' places (SW 13, SX 15, PW 42, values at SX + 30, Cancel at W - 24, OK at W - 12), run by `dlg_do`; `settings_run(title, pages, n, page_width, height, user)` or `settings_dialog(&def)` (list width, first page, the object table's size, a `check` hook that can refuse OK). An app gives its pages' names and a function each that adds that page's objects with `set_text`, `set_tick`, `set_field`, `set_long`, `set_popup` (the pop-up button of 5.7, opened by `popup_m()` over the button, the choice ticked), `set_button`, `set_value`, `set_frame`, `set_y`; the values are its own variables, put back on Cancel, Esc and Undo. Hooks for the Hebrew keyboard's badge and for the app's own windows after a pop-up. In a window under MiNT and MagiC as `dialog.h` does it. `tests/settings`: `make test` (geometry, pages, values, keys, limits, in a window; ASan and UBSan); `make prof` and `python3 run.py WORK MACHINE` build SETDEMO.PRG (EMail 2.14's six pages and EHypView 1.39's two) and compare it in Hatari, pixel for pixel, with those releases' own Settings on TOS 1.04 and TOS 4.04; `--xaaes` under FreeMiNT and XaAES |
  | `ui/mbar.c/.h` | EHypView | the menu bar, built at run time from the app's table of titles and items (`{ "Open...", "^O", C_OPEN }`): no resource file, the system font's size, shortcuts right-aligned, the Desk menu's separator and accessory slots added. `mbar_object()` and `mbar_command()` map between commands and objects. `tests/menu` walks the tree as the AES does, with AddressSanitizer |
+diff --git a/common/tests/dialog/Makefile b/common/tests/dialog/Makefile
+index 6341d21..e6ca741 100644
+--- a/common/tests/dialog/Makefile
++++ b/common/tests/dialog/Makefile
+@@ -16,6 +16,7 @@ $(B):
+ test: $(B)/test_dialog $(B)/test_dialog_click
+ 	./$(B)/test_dialog
+ 	./$(B)/test_dialog_click
++	@if command -v $(CROSS)gcc >/dev/null; then $(MAKE) --no-print-directory gc; else echo "gc: no $(CROSS)gcc, skipped"; fi
+ clean:
+ 	rm -rf $(B)
+ .PHONY: test clean
+@@ -74,3 +75,29 @@ $(C)/%.o: $(A)/%.S | $(C)
+ $(C):
+ 	mkdir -p $@
+ .PHONY: cmp
++
++# A dialog program linked as the apps link (-ffunction-sections -fdata-sections, --gc-sections), without
++# dlg_countdown and with it: make gc reads both with nm (gc_check.sh). Without it, none of the countdown is linked
++G       := $(B)/gc
++GCFLAGS := $(filter-out -DDLG_TRACE,$(TCFLAGS)) -ffunction-sections -fdata-sections
++GOBJS   := $(G)/crt0.o $(G)/dialog.o $(G)/gem.o $(G)/libc.o $(G)/tos.o $(G)/nf.o
++gc: $(G)/none.elf $(G)/with.elf gc_check.sh
++	sh gc_check.sh $(CROSS)nm $(G)/none.elf $(G)/with.elf
++	@$(CROSS)size $(G)/none.elf $(G)/with.elf
++$(G)/none.elf: $(G)/gc.o $(GOBJS)
++	$(CROSS)gcc $(TLDFLAGS) -Wl,--gc-sections -o $@ $^ -lgcc
++$(G)/with.elf: $(G)/gc_cd.o $(GOBJS)
++	$(CROSS)gcc $(TLDFLAGS) -Wl,--gc-sections -o $@ $^ -lgcc
++$(G)/gc.o: gc.c $(U)/dialog.h | $(G)
++	$(CROSS)gcc $(GCFLAGS) -c -o $@ $<
++$(G)/gc_cd.o: gc.c $(U)/dialog.h | $(G)
++	$(CROSS)gcc $(GCFLAGS) -DCD -c -o $@ $<
++$(G)/%.o: $(U)/%.c $(U)/dialog.h | $(G)
++	$(CROSS)gcc $(GCFLAGS) -c -o $@ $<
++$(G)/%.o: $(A)/%.c | $(G)
++	$(CROSS)gcc $(GCFLAGS) -c -o $@ $<
++$(G)/%.o: $(A)/%.S | $(G)
++	$(CROSS)gcc -m68000 -c -o $@ $<
++$(G):
++	mkdir -p $@
++.PHONY: gc
+diff --git a/common/tests/dialog/gc.c b/common/tests/dialog/gc.c
+new file mode 100644
+index 0000000..6b9b031
+--- /dev/null
++++ b/common/tests/dialog/gc.c
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * make gc: a program that runs a dialog, linked as the apps link (-ffunction-sections -fdata-sections,
++ * --gc-sections), without dlg_countdown and, built with -DCD, with it. gc_check.sh reads their symbols with nm:
++ * without it, none of the countdown's code or data is linked; with it, all of it is.
++ */
++#include "gem.h"
++#include "dialog.h"
++
++enum { ROOT, OK, NOBJ };
++static OBJECT tree[NOBJ];
++
++int main(void)
++{
++	tree[ROOT].ob_next = -1;
++	tree[ROOT].ob_head = tree[ROOT].ob_tail = OK;
++	tree[ROOT].ob_type = G_BOX;
++	tree[ROOT].ob_width = 160, tree[ROOT].ob_height = 48;
++	tree[OK].ob_next = ROOT;
++	tree[OK].ob_head = tree[OK].ob_tail = -1;
++	tree[OK].ob_type = G_BUTTON;
++	tree[OK].ob_flags = SELECTABLE | DEFAULT | EXIT | LASTOB;
++	tree[OK].ob_spec = (long)"OK";
++	tree[OK].ob_x = 40, tree[OK].ob_y = 16, tree[OK].ob_width = 80, tree[OK].ob_height = 16;
++#ifdef CD
++	dlg_countdown(tree, OK, 3, "OK in %u:%02u", "OK");
++#endif
++	return dlg_modal(tree, 0, OK);
++}
+diff --git a/common/tests/dialog/gc_check.sh b/common/tests/dialog/gc_check.sh
+new file mode 100755
+index 0000000..c2f7a90
+--- /dev/null
++++ b/common/tests/dialog/gc_check.sh
+@@ -0,0 +1,19 @@
++#!/bin/sh
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Copyright (C) 2026 AERA | Erez Yaary
++# gc_check.sh NM NONE.elf WITH.elf: the countdown's symbols (dialog.c's cd_op, cd_set, cd_find, the slots' pointer
++# cd, dlg_countdown) absent from the program that never calls dlg_countdown, present in the one that does; cd_hook,
++# the one pointer dlg_do tests, in both
++NM=$1 NONE=$2 WITH=$3
++CD='^(cd|cd_op|cd_set|cd_find|dlg_countdown|dlg_countdown_left)$'
++fail=0
++none=$($NM "$NONE" | awk '{print $NF}' | grep -E "$CD")
++with=$($NM "$WITH" | awk '{print $NF}' | grep -E "$CD" | tr '\n' ' ')
++hook=$($NM -S "$NONE" | grep ' cd_hook$')
++if [ -n "$none" ]; then echo "FAIL without dlg_countdown, linked: $none"; fail=1
++else echo "ok   without dlg_countdown: no countdown symbol linked (nm)"; fi
++echo "     its one: $hook"
++$NM -S "$NONE" | grep -E ' [bBdD] ' | grep -iE 'cd' | sed 's/^/     data: /'
++case "$with" in *cd_op*cd_set*|*cd_set*cd_op*) echo "ok   with dlg_countdown: $with";;
++*) echo "FAIL with dlg_countdown, the countdown not seen: $with"; fail=1;; esac
++exit $fail
 diff --git a/common/tests/dialog/test_dialog.c b/common/tests/dialog/test_dialog.c
 index cf29f9f..4c33793 100644
 --- a/common/tests/dialog/test_dialog.c
@@ -310,37 +429,40 @@ index cf29f9f..4c33793 100644
  	check(dlg_esc(KEY_ESC) && dlg_esc(KEY_UNDO) && !dlg_esc(KEY_RETURN) && !dlg_esc(K('a')) &&
  	      !dlg_esc(0x0e08), "dlg_esc: Esc and Undo only");
 diff --git a/common/ui/dialog.c b/common/ui/dialog.c
-index 79d3280..4ae41f1 100644
+index 79d3280..a763a20 100644
 --- a/common/ui/dialog.c
 +++ b/common/ui/dialog.c
-@@ -1926,6 +1926,12 @@ static void badge(OBJECT *tree)
+@@ -1926,6 +1926,13 @@ static void badge(OBJECT *tree)
  		dlg_badge(tree, dw[ndw - 1].tband);
  }
  
-+/* a button's countdown (dlg_countdown, at the end of the file): cd_live counts the buttons counting, in any tree */
-+static short cd_live;
-+static void cd_tick(OBJECT *tree, int draw);
-+static unsigned long cd_wait(OBJECT *tree);
-+static int cd_on(OBJECT *tree, short obj);
++/* a button's countdown (dlg_countdown, at the end of the file), reached through this one pointer, which only
++   dlg_countdown sets: an app that never calls it links none of the countdown's code or data (--gc-sections).
++   op CD_TICK: the tree's countdowns brought to now, a button drawn when its text changed (live at zero);
++   CD_WAIT: *wait the ms until one of the tree's changes its text, 0 when none counts; CD_ON: 1 when obj counts */
++enum { CD_TICK, CD_WAIT, CD_ON };
++static int (*cd_hook)(int op, OBJECT *tree, short obj, unsigned long *wait);
 +
  short dlg_do(OBJECT *tree, short start, short cancel)
  {
  	short next, edit = 0, idx = 0, cont = 1, m[8];
-@@ -1953,6 +1959,8 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+@@ -1953,6 +1960,8 @@ short dlg_do(OBJECT *tree, short start, short cancel)
  				objc_edit(tree, edit, 0, &idx, ED_INIT);
  		}
  		lf = lf_of && edit > 0 ? lf_of(tree, edit) : 0;
-+		if (cd_live)
-+			cd_tick(tree, 1);	/* a countdown's text, drawn when it changed; live at zero */
++		if (cd_hook)
++			cd_hook(CD_TICK, tree, 0, 0);	/* a countdown's text, drawn when it changed; live at zero */
  #ifndef DLG_NO_LATER
  		if (sl_run && sl_tree == tree && sl_n > sl_next) {
  			/* objects queued by dlg_later: a slice of them, then a look at the mouse and keys */
-@@ -1967,7 +1975,21 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+@@ -1967,7 +1976,23 @@ short dlg_do(OBJECT *tree, short start, short cancel)
  		} else
  #endif
  		{
 -			dlg_evnt(MU_KEYBD | MU_BUTTON, DLG_CLICKS, 1, 1, 0, m, &e);
-+			unsigned long cw = cd_live ? cd_wait(tree) : 0;
++			unsigned long cw = 0;
++			if (cd_hook)
++				cd_hook(CD_WAIT, tree, 0, &cw);
 +			if (!cw) {
 +				dlg_evnt(MU_KEYBD | MU_BUTTON, DLG_CLICKS, 1, 1, 0, m, &e);
 +			} else {
@@ -358,22 +480,22 @@ index 79d3280..4ae41f1 100644
  		}
  		if (e.which & MU_KEYBD) {
  			if (dlg_esc(e.kreturn) && !dlg_undo(e.kreturn))
-@@ -1986,7 +2008,9 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+@@ -1986,7 +2011,9 @@ short dlg_do(OBJECT *tree, short start, short cancel)
  #ifndef DLG_NO_LATER
  			} else if (dlg_keys && (hk = dlg_keys(tree, e.kreturn, e.kstate, edit, &want)) != 0) {
  				/* the app's own key (settings.c's focus, Space, the arrows); it says where the text cursor goes */
 -				if (hk == 2 && want > 0) {
-+				if (hk == 2 && want > 0 && cd_on(tree, want)) {
++				if (hk == 2 && want > 0 && cd_hook && cd_hook(CD_ON, tree, want, 0)) {
 +					/* a button counting down: refused, as a click on it is */
 +				} else if (hk == 2 && want > 0) {
  					/* the key acts on an object (Space on a button, a tick): dlg_do ends with it, as a
  					   click on it would, an EXIT button drawn selected for the caller to deselect */
  					if ((tree[want].ob_flags & EXIT) && !(tree[want].ob_state & SELECTED)) {
-@@ -2026,6 +2050,12 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+@@ -2026,6 +2053,12 @@ short dlg_do(OBJECT *tree, short start, short cancel)
  			} else {
  				short kr;
  				cont = form_keybd(tree, edit, next, e.kreturn, &next, &kr);
-+				if (!cont && next > 0 && cd_on(tree, next)) {
++				if (!cont && next > 0 && cd_hook && cd_hook(CD_ON, tree, next, 0)) {
 +					/* Return on a default button that counts down: refused, the dialog goes on */
 +					tree[next].ob_state &= ~SELECTED;
 +					cont = 1;
@@ -382,16 +504,16 @@ index 79d3280..4ae41f1 100644
  				if (kr && edit > 0 && !lf) {	/* a long field's text isn't objc_edit's */
  					/* a letter key types its Hebrew letter while that keyboard is on */
  					if (key_char && (kr & 0xff) == (e.kreturn & 0xff))
-@@ -2039,6 +2069,8 @@ short dlg_do(OBJECT *tree, short start, short cancel)
+@@ -2039,6 +2072,8 @@ short dlg_do(OBJECT *tree, short start, short cancel)
  			if (next < 0) {
  				Bconout(2, 7);		/* outside the box: the bell, as form_do */
  				next = 0;
-+			} else if (cd_on(tree, next)) {
++			} else if (cd_hook && cd_hook(CD_ON, tree, next, 0)) {
 +				next = 0;		/* a button counting down: refused, whatever the AES's form_button does */
  			} else {
  				cont = form_button(tree, next, e.breturn, &next);
  				if (!cont && lf_eye_click && lf_eye_click(tree, next, &idx, edit)) {
-@@ -2292,3 +2324,121 @@ short pen_nearest(short h, short npens, short r, short g, short b, int text)
+@@ -2292,3 +2327,128 @@ short pen_nearest(short h, short npens, short r, short g, short b, int text)
  	return best < 0 ? 1 : best;
  }
  
@@ -399,17 +521,21 @@ index 79d3280..4ae41f1 100644
 + * A button that can't be pressed until a time has passed (EChat's "Send it again" at sign-in): greyed, its text
 + * counting the seconds down, then its own text and live. The text is drawn in a buffer of ours while it counts, so
 + * the caller's strings are only read. dlg_do asks evnt_multi for a timer only while a button of its tree counts,
-+ * and wakes when the text changes, not oftener. The time is tos_ms(), which dialog.c already reads. */
++ * and wakes when the text changes, not oftener. The time is tos_ms(), which dialog.c already reads. Nothing here is
++ * reached but through dlg_countdown (it sets cd_hook), and the slots are taken from the heap at its first call, so
++ * an app that never calls it pays one pointer (cd_hook) and one test of it in dlg_do. */
 +#define CD_MAX 4			/* buttons counting at once, in all the dialogs */
 +#define CD_TEXT 48
 +
-+static struct {
++typedef struct {
 +	OBJECT *tree;			/* 0: free */
 +	short obj;
 +	unsigned long end;		/* tos_ms() at zero */
 +	const char *fmt, *plain;
 +	char text[CD_TEXT];
-+} cd[CD_MAX];
++} CDSLOT;
++
++static CDSLOT *cd;			/* CD_MAX of them, from the first dlg_countdown */
 +
 +/* slot k brought to time now: 1 when the button's text or state changed */
 +static int cd_set(short k, unsigned long now)
@@ -422,7 +548,6 @@ index 79d3280..4ae41f1 100644
 +		o->ob_spec = (long)cd[k].plain;
 +		o->ob_state &= ~(DISABLED | SELECTED);
 +		cd[k].tree = 0;
-+		cd_live--;
 +		return 1;
 +	}
 +	secs = (unsigned)((left + 999) / 1000);
@@ -444,48 +569,52 @@ index 79d3280..4ae41f1 100644
 +	return -1;
 +}
 +
-+static void cd_tick(OBJECT *tree, int draw)
++/* dlg_do's cd_hook */
++static int cd_op(int op, OBJECT *tree, short obj, unsigned long *wait)
 +{
-+	unsigned long now = tos_ms();
-+	short k, obj;
-+	for (k = 0; k < CD_MAX; k++)
-+		if (cd[k].tree == tree) {
-+			obj = cd[k].obj;
-+			if (cd_set(k, now) && draw)
-+				dlg_draw(tree, obj);
-+		}
-+}
-+
-+/* the milliseconds until a countdown of the tree changes its text (1 at least); 0 when none counts */
-+static unsigned long cd_wait(OBJECT *tree)
-+{
-+	unsigned long now = tos_ms(), best = 0, w;
-+	short k;
-+	for (k = 0; k < CD_MAX; k++)
-+		if (cd[k].tree == tree) {
++	unsigned long now, w;
++	short k, o;
++	if (op == CD_ON)
++		return obj > 0 && cd_find(tree, obj) >= 0;
++	now = tos_ms();
++	if (op == CD_WAIT)
++		*wait = 0;
++	for (k = 0; k < CD_MAX; k++) {
++		if (cd[k].tree != tree)
++			continue;
++		if (op == CD_TICK) {
++			o = cd[k].obj;
++			if (cd_set(k, now))
++				dlg_draw(tree, o);
++		} else {
++			/* the ms until its text changes (1 at least) */
 +			long left = (long)(cd[k].end - now);
 +			w = left <= 0 ? 1 : left % 1000 ? (unsigned long)(left % 1000) : 1000;
-+			if (!best || w < best)
-+				best = w;
++			if (!*wait || w < *wait)
++				*wait = w;
 +		}
-+	return best;
-+}
-+
-+static int cd_on(OBJECT *tree, short obj)
-+{
-+	return cd_live && obj > 0 && cd_find(tree, obj) >= 0;
++	}
++	return 0;
 +}
 +
 +int dlg_countdown(OBJECT *tree, short obj, unsigned seconds, const char *fmt, const char *plain)
 +{
-+	short k = cd_find(tree, obj);
 +	unsigned long now = tos_ms();
++	short k;
++	if (!cd && (cd = calloc(CD_MAX, sizeof(*cd))) == 0) {
++		if (seconds)
++			return 0;		/* no memory: the button as it was */
++		tree[obj].ob_spec = (long)plain;
++		tree[obj].ob_state &= ~DISABLED;
++		return 1;
++	}
++	cd_hook = cd_op;
++	k = cd_find(tree, obj);
 +	if (k < 0 && seconds) {
 +		for (k = 0; k < CD_MAX && cd[k].tree; k++)
 +			;
 +		if (k == CD_MAX)
 +			return 0;
-+		cd_live++;
 +	}
 +	if (k < 0) {			/* none counting: the plain text, live */
 +		tree[obj].ob_spec = (long)plain;
@@ -504,9 +633,9 @@ index 79d3280..4ae41f1 100644
 +
 +unsigned dlg_countdown_left(OBJECT *tree, short obj)
 +{
-+	short k = cd_find(tree, obj);
++	short k;
 +	unsigned long now = tos_ms();
-+	if (k < 0)
++	if (!cd || (k = cd_find(tree, obj)) < 0)
 +		return 0;
 +	cd_set(k, now);
 +	if (!cd[k].tree)
@@ -514,10 +643,10 @@ index 79d3280..4ae41f1 100644
 +	return (unsigned)(((long)(cd[k].end - now) + 999) / 1000);
 +}
 diff --git a/common/ui/dialog.h b/common/ui/dialog.h
-index d7b91e9..a1f1922 100644
+index d7b91e9..d5e177b 100644
 --- a/common/ui/dialog.h
 +++ b/common/ui/dialog.h
-@@ -65,6 +65,24 @@ int dlg_later_waiting(void);		/* 1 while objects wait */
+@@ -65,6 +65,25 @@ int dlg_later_waiting(void);		/* 1 while objects wait */
  void dlg_press_later(short x, short y, short kstate);
  int dlg_press_waiting(void);		/* 1 while one waits */
  
@@ -533,8 +662,9 @@ index d7b91e9..a1f1922 100644
 +   the time gone by. A press on the button, Return when it is the DEFAULT, or a dlg_keys key acting on it, does
 +   nothing while it counts; Esc and Undo are as ever (cancel is never refused). Nothing is drawn by dlg_countdown
 +   itself: call it before the dialog is drawn, or dlg_draw the button after. seconds 0 ends a countdown at once (the
-+   plain text, live). Four buttons may count at once, in all the dialogs: 0 when there is no room (the button as it
-+   was), else 1. dlg_countdown_left: the seconds left (rounded up), 0 when it doesn't count; the button's text and
++   plain text, live). Four buttons may count at once, in all the dialogs: 0 when there is no room, or no memory for
++   the four's slots (taken from the heap at the first call; the button as it was), else 1. dlg_do reaches the
++   countdown through one pointer that only dlg_countdown sets: an app that never calls it links none of it. dlg_countdown_left: the seconds left (rounded up), 0 when it doesn't count; the button's text and
 +   state are brought up to date, not drawn. */
 +int dlg_countdown(OBJECT *tree, short obj, unsigned seconds, const char *fmt, const char *plain);
 +unsigned dlg_countdown_left(OBJECT *tree, short obj);
