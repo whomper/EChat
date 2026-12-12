@@ -24,6 +24,15 @@ for kind, port in (("tcp", tcp), ("http", http)):
     if not ok:
         print(r.stdout + r.stderr)
     bad += not ok
+    # Dana's photo, both sizes: the bytes the stand-in has, the big one in 64 KB parts
+    f = standin.photo_files()
+    same = all(open(os.path.join("build", "mtplive_%s.jpg" % t), "rb").read() == f[t][2] for t in ("m", "x"))
+    xs = sorted({c[2] for c in standin.DCS.calls if c[0] == "file" and c[1] == "x"})
+    ok = same and "photos: 4 asked for, 4 came whole" in r.stdout and xs == [0, 65536, 131072]
+    print("itest %s photos: %s" % (kind, "PASS" if ok else "FAIL"))
+    bad += not ok
+    for t in ("m", "x"):
+        os.remove(os.path.join("build", "mtplive_%s.jpg" % t))
 # signing in by a QR code instead (TCP): the token shown, "the phone" scans it, signed in
 env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_QR="1")
 env.pop("TG_API_ID", None)

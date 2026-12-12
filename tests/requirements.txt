@@ -1,2 +1,4 @@
 # the host tests' reference (tests/telegram/mtp/ref.py: AES for the IGE vectors)
 cryptography
+# the stand-in DC's photos (tests/standin/standin.py: JPEGs made at its start, no EXIF)
+Pillow

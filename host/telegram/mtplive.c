@@ -161,7 +161,7 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr, away, by_pw, pw_asked, pw_wrong;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
 
@@ -227,6 +227,29 @@ static int run(const char *what, unsigned long limit_ms)
 					answered++;
 				if (!strcmp(ev.msg.text, "While you were away") && !strcmp(ev.msg.sender, "Ann Levi"))
 					away++;		/* the second start's getDifference */
+				if (ev.msg.kind == ECN_KIND_PHOTO) {	/* its chat size, then the viewer's */
+					printf("        a photo, %d x %d: both sizes asked for\n", ev.msg.photo_w, ev.msg.photo_h);
+					if (t->get_photo(n, ev.msg.chat, ev.msg.id, 0) == ECN_OK &&
+					    t->get_photo(n, ev.msg.chat, ev.msg.id, 1) == ECN_OK)
+						photos_asked += 2;
+				}
+			} else if (ev.type == ECN_EV_PHOTO) {
+				/* a whole JPEG: its start and end marks, kept in build/ to look at */
+				int whole = ev.data && ev.len > 4 && ev.data[0] == 0xff && ev.data[1] == 0xd8 &&
+					    ev.data[ev.len - 2] == 0xff && ev.data[ev.len - 1] == 0xd9;
+				printf("  photo %s #%s %s, %d x %d: %ld bytes%s%s\n", ev.msg.chat, ev.msg.id,
+				       ev.code ? "big" : "small", ev.msg.photo_w, ev.msg.photo_h, ev.len,
+				       whole ? ", a whole JPEG" : ", NOT a JPEG ", ev.data ? "" : ev.text);
+				photos_ok += whole;
+				photo_big += whole && ev.code && ev.len > 64 * 1024L;
+				listed = ms_now();
+				if (whole) {
+					FILE *f = fopen(ev.code ? "build/mtplive_x.jpg" : "build/mtplive_m.jpg", "wb");
+					if (f) {
+						fwrite(ev.data, 1, (size_t)ev.len, f);
+						fclose(f);
+					}
+				}
 			} else if (ev.type == ECN_EV_ERROR) {
 				printf("  error  (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				/* a wrong code is answered by asking again; anything else ends the run */
@@ -282,6 +305,7 @@ static int run(const char *what, unsigned long limit_ms)
 				printf("  Ann's chat opened, and marked read\n");
 				t->open(n, "u2001", "", 20);
 				t->mark_read(n, "u2001", "11");
+				t->open(n, "u2003", "", 20);	/* Dana's, with a photo */
 				phase = 1;
 			} else if (getenv("MTPLIVE_STANDIN") && phase == 1 && signed_in == 1) {
 				printf("  a reply sent\n");
@@ -337,7 +361,9 @@ int main(int argc, char **argv)
 			       msgs_right >= 2 ? ", hers and ours as they should be" : ", NOT as they should be",
 			       sent_back >= 1 ? "confirmed" : "NOT confirmed", answered >= 1 ? "came" : "did NOT come");
 			printf("while away: Ann's message %s\n", away ? "came on the second start" : "did NOT come");
+			printf("photos: %d asked for, %d came whole, %d of them big (in parts)\n", photos_asked, photos_ok, photo_big);
 			bad |= rows != 6 || rows_right != 4 || msgs_right < 2 || sent_back < 1 || answered < 1 || !away;
+			bad |= photos_asked < 2 || photos_ok != photos_asked || !photo_big;
 		}
 	}
 	printf("mtplive: %s\n", bad ? "FAIL" : "PASS");

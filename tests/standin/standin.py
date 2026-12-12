@@ -224,10 +224,47 @@ HISTORY = {
                   (11, 2001, False, 5, "See you at 8", 10)],
     ("g", 3001): [(5, 2003, False, 50, "Welcome to the club!", 0),
                   (12, 2002, False, 30, "Has anyone got a DSP56001 manual?\nMine is lost.", 0)],
-    ("u", 2003): [(13, 0, True, 600, "See you on Monday", 0)],
+    ("u", 2003): [(8, 2003, False, 700, "Our club's stand at the fair", 0), (13, 0, True, 600, "See you on Monday", 0)],
     ("c", 4001): [(14, 0, False, 900, "The new accelerator ships in spring", 0)],
 }
 NEXT_ID = [100]
+# photos, by message: Dana's picture of the stand. Its sizes as Telegram gives them: a stripped
+# thumbnail (no file), 's', 'm', and 'x' as a progressive JPEG with its scans' lengths
+PHOTO_MSG = {8: 7001}
+PHOTO_ID, PHOTO_REF = 7001, b"\x02stand-in-ref-7001"
+_photos = {}
+
+
+def photo_files():
+    """the photo's JPEGs by size, made once: a pattern of our own (Pillow writes no EXIF)"""
+    if not _photos:
+        import io
+        from PIL import Image, ImageDraw
+        for t, (w, h) in (("s", (90, 68)), ("m", (320, 240)), ("x", (800, 600))):
+            im = Image.new("RGB", (w, h))
+            px = im.load()
+            for y in range(h):
+                for x in range(w):
+                    px[x, y] = (x * 255 // w, y * 255 // h, (x * 7 + y * 13) % 256)
+            d = ImageDraw.Draw(im)
+            d.rectangle((w // 4, h // 4, w * 3 // 4, h * 3 // 4), outline=(255, 255, 255), width=max(1, w // 80))
+            b = io.BytesIO()
+            im.save(b, "JPEG", quality=95, progressive=(t == "x"))
+            _photos[t] = (w, h, b.getvalue())
+    return _photos
+
+
+def photo_obj(dc):
+    f = photo_files()
+    sizes = [i32(0xe0b0bc2e) + tlbytes(b"i") + tlbytes(b"\x01\x28\x1e" + bytes(40))]
+    for t in ("s", "m"):
+        w, h, b = f[t]
+        sizes.append(i32(0x75c78e60) + tlbytes(t.encode()) + i32(w) + i32(h) + i32(len(b)))
+    w, h, b = f["x"]
+    sizes.append(i32(0xfa3efb95) + tlbytes(b"x") + i32(w) + i32(h) +
+                 vec([i32(len(b) // 4), i32(len(b) // 2), i32(len(b))]))
+    return (i32(0xe216eb63) + i32(1) + i32(0xfb197a65) + i32(0) + i64(PHOTO_ID) + i64(PHOTO_ID * 31) +
+            tlbytes(PHOTO_REF) + i32(int(time.time()) - 700 * 60) + vec(sizes) + i32(dc))
 UNREAD = {2001: 2, 3001: 1}
 PINNED = {3001}
 
@@ -242,12 +279,13 @@ def peer_obj(kind, pid):
     return i32(C["peerUser" if kind == "u" else "peerChat" if kind == "g" else "peerChannel"]) + i64(pid)
 
 
-def msg_obj(kind, pid, m):
+def msg_obj(kind, pid, m, dc=2):
     mid, frm, out, ago, text, reply = m
-    flags = (1 << 1 if out else 0) | (1 << 8 if frm else 0) | (1 << 3 if reply else 0)
+    photo = mid in PHOTO_MSG
+    flags = (1 << 1 if out else 0) | (1 << 8 if frm else 0) | (1 << 3 if reply else 0) | (1 << 9 if photo else 0)
     return (i32(C["message"]) + i32(flags) + i32(0) + i32(mid) + (peer_obj("u", frm) if frm else b"") +
             peer_obj(kind, pid) + (i32(0xddb5ab75) + i32(1 << 4) + i32(reply) if reply else b"") +
-            i32(int(time.time()) - ago * 60) + tlbytes(text.encode()))
+            i32(int(time.time()) - ago * 60) + tlbytes(text.encode()) + (photo_obj(dc) if photo else b""))
 
 
 def vec(items):
@@ -504,8 +542,8 @@ class Session:
         self.seq = 0
         self.waiting = False        # an http_wait outstanding
 
-    def result(self, req, body):
-        if len(body) > 300:             # as Telegram does: a big answer gzip_packed
+    def result(self, req, body, pack=True):
+        if pack and len(body) > 300:    # as Telegram does: a big answer gzip_packed
             body = i32(0x3072cfa1) + tlbytes(gzip.compress(body))
         self.out.append((True, i32(C["rpc_result"]) + i64(req) + body))
 
@@ -605,8 +643,32 @@ class Session:
             kind, pid = read_input_peer(r)
             offset_id, _, _, limit = r.int(), r.int(), r.int(), r.int()
             msgs = [m for m in HISTORY.get((kind, pid), []) if not offset_id or m[0] < offset_id][::-1][:limit]
-            self.result(mid, i32(C["messages_messages"]) + vec([msg_obj(kind, pid, m) for m in msgs]) + vec([]) +
-                        chats_users(self.dc.accounts[phone]))
+            home = self.dc.dc_of.get(self.kid, 2)
+            self.result(mid, i32(C["messages_messages"]) + vec([msg_obj(kind, pid, m, home) for m in msgs]) +
+                        vec([]) + chats_users(self.dc.accounts[phone]))
+        elif cid == 0xbe5335be:         # upload.getFile: a photo's part, by Telegram's rules for parts
+            phone = self.dc.signed.get(self.kid)
+            if not phone:
+                self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
+                return
+            r.int()                     # flags
+            if r.int() != 0x40181ffe:
+                raise ValueError("an InputFileLocation the stand-in doesn't know")
+            pid, ph, ref, t = r.long(), r.long(), r.bytes(), r.bytes().decode()
+            offset, limit = r.long(), r.int()
+            f = photo_files()
+            if pid != PHOTO_ID or ph != PHOTO_ID * 31 or t not in f:
+                self.error(mid, 400, "LOCATION_INVALID")
+            elif ref != PHOTO_REF:
+                self.error(mid, 400, "FILE_REFERENCE_EXPIRED")
+            elif limit <= 0 or limit % 4096 or limit > 1048576 or 1048576 % limit:
+                self.error(mid, 400, "LIMIT_INVALID")
+            elif offset % 4096 or offset // 1048576 != (offset + limit - 1) // 1048576:
+                self.error(mid, 400, "OFFSET_INVALID")
+            else:
+                data = f[t][2][offset:offset + limit]
+                self.dc.calls.append(("file", t, offset, len(data)))
+                self.result(mid, i32(0x096a18d5) + i32(0x007efe0e) + i32(int(time.time())) + tlbytes(data), pack=False)
         elif cid == C["messages_sendMessage"]:
             phone = self.dc.signed.get(self.kid)
             if not phone:

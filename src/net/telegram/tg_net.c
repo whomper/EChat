@@ -58,7 +58,25 @@ typedef struct {
 	char *text;
 } SENT;
 #define SENTS 8
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_OTHER };
+
+/* a photo the chat has shown, kept so that get_photo can fetch it: its
+   message, its file (TG_PHOTO's, the reference copied) */
+typedef struct {
+	char kind;
+	uint64_t peer;
+	uint32_t msg;
+	uint64_t id, hash;
+	unsigned char ref[TG_FREF];
+	unsigned char reflen, dc;
+	char type[2];
+	int w[2], h[2];
+	uint32_t bytes[2];
+} PHOTO;
+#define PHOTOS 64
+#define WANTS 8			/* photos asked for and waiting their turn */
+#define PART (64 * 1024L)		/* upload.getFile's part (DESIGN 3.5) */
+#define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_OTHER };
 
 struct ECN {
 	const ECN_HOST *h;
@@ -98,6 +116,15 @@ struct ECN {
 	char *qtext[QLEN];		/* a message event's text, kept until its slot is used again */
 	int qhead, qn;
 	SENT sent[SENTS];
+	/* photos: those seen (a ring), those asked for, the one coming */
+	PHOTO ph[PHOTOS];
+	int ph_next;
+	struct { char kind; uint64_t peer; uint32_t msg; int big; } want[WANTS];
+	int nwant;
+	PHOTO dl;
+	int dl_on, dl_big;
+	unsigned char *dl_buf;
+	long dl_len, dl_max;
 };
 
 static const char *setting(const ECN *n, const char *name)
@@ -742,6 +769,173 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 	    kind == R_SIGNUP ? ECN_ASK_NAME : ECN_ASK_CODE, "");
 }
 
+/* ---------------- photos (DESIGN 3.5) ---------------- */
+
+static void photo_failed(ECN *n, const char *why);
+
+static PHOTO *photo_find(ECN *n, char kind, uint64_t peer, uint32_t msg)
+{
+	int i;
+	for (i = 0; i < PHOTOS; i++)
+		if (n->ph[i].id && n->ph[i].msg == msg && n->ph[i].peer == peer && n->ph[i].kind == kind)
+			return &n->ph[i];
+	return 0;
+}
+
+/* a photo message seen: its file kept (the same message again: its entry
+   brought up to date, as the file reference may be new) */
+static void photo_seen(ECN *n, const TG_MSG *m)
+{
+	PHOTO *p = photo_find(n, m->kind, m->peer, m->id);
+	if (!p) {
+		p = &n->ph[n->ph_next];
+		n->ph_next = (n->ph_next + 1) % PHOTOS;
+	}
+	memset(p, 0, sizeof *p);
+	p->kind = m->kind;
+	p->peer = m->peer;
+	p->msg = m->id;
+	p->id = m->ph.id;
+	p->hash = m->ph.hash;
+	p->reflen = (unsigned char)m->ph.reflen;
+	memcpy(p->ref, m->ph.ref, m->ph.reflen);
+	p->dc = (unsigned char)m->ph.dc;
+	memcpy(p->type, m->ph.type, 2);
+	memcpy(p->w, m->ph.w, sizeof p->w);
+	memcpy(p->h, m->ph.h, sizeof p->h);
+	memcpy(p->bytes, m->ph.bytes, sizeof p->bytes);
+}
+
+/* the photo event: its bytes kept with the queue's slot until it is used
+   again (buf 0: it couldn't be fetched, and why) */
+static void photo_event(ECN *n, const PHOTO *p, int big, unsigned char *buf, long len, const char *why)
+{
+	ECN_EVENT ev;
+	int k;
+	if (n->qn >= QLEN) {
+		free(buf);
+		return;
+	}
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_PHOTO;
+	tg_chat_id(p->kind, p->peer, ev.msg.chat);
+	snprintf(ev.msg.id, sizeof ev.msg.id, "%lu", (unsigned long)p->msg);
+	ev.msg.kind = ECN_KIND_PHOTO;
+	ev.msg.photo_w = p->w[big];
+	ev.msg.photo_h = p->h[big];
+	ev.code = big;
+	ev.data = buf;
+	ev.len = buf ? len : 0;
+	if (!buf)
+		snprintf(ev.text, sizeof ev.text, "Telegram: %s.", why);
+	k = (n->qhead + n->qn) % QLEN;
+	push(n, &ev);
+	n->qtext[k] = (char *)buf;
+}
+
+static void photo_part(ECN *n)
+{
+	unsigned char b[200];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_upload_getFile);
+	tlw_int(&w, 0);					/* flags: not precise, not via the CDN */
+	tlw_int(&w, (uint32_t)TL_inputPhotoFileLocation);
+	tlw_long(&w, n->dl.id);
+	tlw_long(&w, n->dl.hash);
+	tlw_bytes(&w, n->dl.ref, n->dl.reflen);
+	tlw_bytes(&w, &n->dl.type[n->dl_big], 1);
+	tlw_long(&w, (uint64_t)n->dl_len);		/* offset */
+	tlw_int(&w, (uint32_t)PART);			/* limit */
+	if (w.err || api_call(n, R_FILE, b, tlw_len(&w)))
+		photo_failed(n, "there isn't the memory to ask for the photo");
+}
+
+/* the next photo asked for, when none is coming */
+static void photo_next(ECN *n)
+{
+	while (!n->dl_on && n->nwant) {
+		PHOTO *p = photo_find(n, n->want[0].kind, n->want[0].peer, n->want[0].msg);
+		int big = n->want[0].big;
+		n->nwant--;
+		memmove(n->want, n->want + 1, sizeof n->want[0] * (size_t)n->nwant);
+		if (!p)
+			continue;			/* gone from the ring meanwhile: asked again when shown */
+		if (p->dc && p->dc != n->m.dc) {
+			photo_event(n, p, big, 0, 0, "photos kept at another data centre come in a later EChat");
+			continue;
+		}
+		n->dl = *p;
+		n->dl_big = big;
+		if (!n->dl.type[big])
+			n->dl_big = big = 0;
+		n->dl_max = n->dl.bytes[big] ? (long)n->dl.bytes[big] : PART;
+		if (n->dl_max > PHOTO_MAX) {
+			photo_event(n, p, big, 0, 0, "that photo is too big for EChat");
+			continue;
+		}
+		n->dl_buf = malloc((size_t)n->dl_max);
+		if (!n->dl_buf) {
+			photo_event(n, p, big, 0, 0, "there isn't the memory for that photo");
+			continue;
+		}
+		n->dl_len = 0;
+		n->dl_on = 1;
+		photo_part(n);
+	}
+}
+
+static void photo_failed(ECN *n, const char *why)
+{
+	free(n->dl_buf);
+	n->dl_buf = 0;
+	n->dl_on = 0;
+	photo_event(n, &n->dl, n->dl_big, 0, 0, why);
+	photo_next(n);
+}
+
+/* upload.file: the part taken; the photo whole when a part comes short */
+static void photo_answer(ECN *n, TLR *r)
+{
+	TLOBJ o;
+	const uint8_t *d = 0;
+	uint32_t len = 0;
+	if (!n->dl_on)
+		return;
+	if (tl_open(&o, r, TLT_upload_File) || o.ctor != TLC_upload_file) {
+		photo_failed(n, "the photo came in a way EChat can't take");
+		return;
+	}
+	tl_field(&o, TLF_upload_file_bytes);
+	d = tlr_bytes(r, &len);
+	tl_took(&o);
+	if (tl_close(&o) || !d) {
+		photo_failed(n, "a photo EChat can't read");
+		return;
+	}
+	if (n->dl_len + (long)len > n->dl_max) {	/* bigger than it said: room made, within the bound */
+		long m = n->dl_len + (long)len + PART;
+		unsigned char *b2 = m <= PHOTO_MAX ? realloc(n->dl_buf, (size_t)m) : 0;
+		if (!b2) {
+			photo_failed(n, "that photo is too big for EChat");
+			return;
+		}
+		n->dl_buf = b2;
+		n->dl_max = m;
+	}
+	memcpy(n->dl_buf + n->dl_len, d, len);
+	n->dl_len += (long)len;
+	if ((long)len < PART || n->dl_len >= PHOTO_MAX) {
+		unsigned char *b = n->dl_buf;
+		n->dl_buf = 0;
+		n->dl_on = 0;
+		photo_event(n, &n->dl, n->dl_big, b, n->dl_len, "");
+		photo_next(n);
+	} else {
+		photo_part(n);
+	}
+}
+
 /* a message as net.h's event: the sender's name from the peers, the text kept with the slot */
 static void emit_msg(void *u, const TG_MSG *m)
 {
@@ -768,6 +962,11 @@ static void emit_msg(void *u, const TG_MSG *m)
 	ev.msg.flags = (m->out ? ECN_MSG_OUT : 0) | (m->service ? ECN_MSG_SERVICE : 0);
 	ev.msg.kind = m->service ? ECN_KIND_OTHER : m->photo ? ECN_KIND_PHOTO : ECN_KIND_TEXT;
 	ev.msg.what = m->service ? "A change to the chat" : "";
+	if (m->photo == 1) {
+		ev.msg.photo_w = m->ph.w[0];
+		ev.msg.photo_h = m->ph.h[0];
+		photo_seen(n, m);
+	}
 	t = malloc((size_t)m->tlen + 1);
 	if (t) {
 		memcpy(t, m->text ? m->text : "", m->tlen);
@@ -1172,6 +1371,8 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 						event_text(n, ECN_EV_ERROR, "Telegram: messages EChat can't read.");
 				} else if (kind == R_SEND) {
 					updates(n, &u, sent_find(n, q->random_id));
+				} else if (kind == R_FILE) {
+					photo_answer(n, &u);
 				} else if (kind >= R_SENDCODE && kind <= R_CHECKPW) {
 					sign_in_answer(n, kind, id2, &u);
 				}
@@ -1193,7 +1394,9 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 				tlr_string(r, msg, sizeof msg);
 				snprintf(t, sizeof t, "rpc_error %lu %s", (unsigned long)code, msg);
 				say(n, t);
-				if (kind >= R_SENDCODE)
+				if (kind == R_FILE)
+					photo_failed(n, !strncmp(msg, "FILE_REFERENCE_", 15) ? "that photo has to be asked for again" : msg);
+				else if (kind >= R_SENDCODE)
 					sign_in_error(n, kind, (int)code, msg);
 			} else if (kind == R_SALTS && inner == (uint32_t)TL_future_salts) {
 				n->got_salts = 1;
@@ -1218,6 +1421,9 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 			} else if (kind == R_SEND) {
 				r->p -= 4;
 				updates(n, r, sent_find(n, q->random_id));
+			} else if (kind == R_FILE) {
+				r->p -= 4;
+				photo_answer(n, r);
 			}
 		}
 		break;
@@ -1328,6 +1534,7 @@ static void tg_destroy(ECN *n)
 			free(n->qtext[i]);
 		for (i = 0; i < SENTS; i++)
 			free(n->sent[i].text);
+		free(n->dl_buf);
 	}
 	memset(&n->m, 0, sizeof n->m);
 	memset(&n->job, 0, sizeof n->job);
@@ -1708,9 +1915,50 @@ static int tg_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 	last_req->random_id = rid;		/* the request knows its message */
 	return ECN_OK;
 }
-static int tg_get_photo(ECN *n, const char *c, const char *m, int big) { (void)n; (void)c; (void)m; (void)big; return ECN_E_NOTYET; }
+/* a photo's bytes: the chat's size, or the viewer's (big); ECN_EV_PHOTO follows */
+static int tg_get_photo(ECN *n, const char *chat, const char *msg, int big)
+{
+	char kind;
+	uint64_t peer;
+	uint32_t id = (uint32_t)atol(msg ? msg : "");
+	int i;
+	if (n->state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	if (tg_chat_parse(chat, &kind, &peer) || !photo_find(n, kind, peer, id))
+		return ECN_E_STATE;
+	big = big ? 1 : 0;
+	if (n->dl_on && n->dl.msg == id && n->dl.peer == peer && n->dl.kind == kind && n->dl_big == big)
+		return ECN_OK;				/* coming */
+	for (i = 0; i < n->nwant; i++)
+		if (n->want[i].msg == id && n->want[i].peer == peer && n->want[i].kind == kind && n->want[i].big == big)
+			return ECN_OK;
+	if (n->nwant == WANTS) {			/* the oldest wish goes: the newest is what is on screen */
+		n->nwant--;
+		memmove(n->want, n->want + 1, sizeof n->want[0] * (size_t)n->nwant);
+	}
+	n->want[n->nwant].kind = kind;
+	n->want[n->nwant].peer = peer;
+	n->want[n->nwant].msg = id;
+	n->want[n->nwant].big = big;
+	n->nwant++;
+	photo_next(n);
+	return ECN_OK;
+}
 static int tg_send_photo(ECN *n, const char *c, const char *p, const char *cap) { (void)n; (void)c; (void)p; (void)cap; return ECN_E_NOTYET; }
-static void tg_stop(ECN *n) { (void)n; }
+/* Esc: the photos asked for are dropped, and the one coming */
+static void tg_stop(ECN *n)
+{
+	int i;
+	n->nwant = 0;
+	if (n->dl_on) {
+		for (i = 0; i < REQS; i++)
+			if (n->req[i].kind == R_FILE)
+				n->req[i].kind = R_NONE;	/* its answer is let go */
+		free(n->dl_buf);
+		n->dl_buf = 0;
+		n->dl_on = 0;
+	}
+}
 
 const ECN_NET ecn_telegram = {
 	"telegram", "Telegram",

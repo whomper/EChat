@@ -382,6 +382,131 @@ int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *
 	return d.err ? -1 : rows;
 }
 
+/* the rank of a photo size's letter for each use: the chat wants 'm' (320
+   px), the viewer 'x' (800); a size bigger than the one wanted ranks below
+   every smaller one, so a phone's 'y' or 'w' is taken only when nothing
+   else is there */
+static int size_rank(char t, char want)
+{
+	static const char order[] = "smxyw";	/* 100, 320, 800, 1280, 2560 px */
+	const char *pt = strchr(order, t), *pw = strchr(order, want);
+	int a, b;
+	if (!t || !pt)
+		return -1;
+	a = (int)(pt - order), b = (int)(pw - order);
+	return a <= b ? 10 + a : 10 - a;
+}
+
+/* one PhotoSize: its letter, size and bytes; 0 for one with no file (a
+   stripped or cached thumbnail), -1 when it doesn't fit */
+static int read_size(TLR *r, char *type, int *w, int *h, uint32_t *bytes)
+{
+	TLOBJ o;
+	char t[4];
+	*type = 0;
+	if (tl_open(&o, r, TLT_PhotoSize))
+		return -1;
+	if (o.ctor == TLC_photoSize) {
+		tl_field(&o, TLF_photoSize_type);
+		tlr_string(r, t, sizeof t);
+		tl_took(&o);
+		*type = t[1] ? 0 : t[0];
+		tl_field(&o, TLF_photoSize_w);
+		*w = (int)tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_photoSize_h);
+		*h = (int)tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_photoSize_size);
+		*bytes = tlr_int(r);
+		tl_took(&o);
+	} else if (o.ctor == TLC_photoSizeProgressive) {
+		uint32_t n, i;
+		tl_field(&o, TLF_photoSizeProgressive_type);
+		tlr_string(r, t, sizeof t);
+		tl_took(&o);
+		*type = t[1] ? 0 : t[0];
+		tl_field(&o, TLF_photoSizeProgressive_w);
+		*w = (int)tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_photoSizeProgressive_h);
+		*h = (int)tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_photoSizeProgressive_sizes);
+		if (tlr_int(r) != VECTOR)
+			return -1;
+		n = tlr_int(r);
+		if (n > 64 || r->err)
+			return -1;
+		*bytes = 0;
+		for (i = 0; i < n; i++)
+			*bytes = tlr_int(r);	/* the last is the whole file */
+		tl_took(&o);
+	}
+	if (tl_close(&o) || r->err)
+		return -1;
+	return *type ? 1 : 0;
+}
+
+/* messageMediaPhoto: the photo's file and its two sizes (ph->id 0 for an
+   empty or expired one); 0, or -1 when it doesn't fit */
+static int read_media_photo(TLR *r, TG_PHOTO *ph)
+{
+	TLOBJ o, p;
+	uint32_t i, n;
+	int best[2] = { -100, -100 };
+	memset(ph, 0, sizeof *ph);
+	if (tl_open(&o, r, TLT_MessageMedia))
+		return -1;
+	if (o.ctor == TLC_messageMediaPhoto && tl_field(&o, TLF_messageMediaPhoto_photo)) {
+		if (tl_open(&p, r, TLT_Photo))
+			return -1;
+		if (p.ctor == TLC_photo) {
+			tl_field(&p, TLF_photo_id);
+			ph->id = tlr_long(r);
+			tl_took(&p);
+			tl_field(&p, TLF_photo_access_hash);
+			ph->hash = tlr_long(r);
+			tl_took(&p);
+			tl_field(&p, TLF_photo_file_reference);
+			ph->ref = tlr_bytes(r, &ph->reflen);
+			tl_took(&p);
+			tl_field(&p, TLF_photo_sizes);
+			if (tlr_int(r) != VECTOR)
+				return -1;
+			n = tlr_int(r);
+			if (n > 32 || r->err)
+				return -1;
+			for (i = 0; i < n; i++) {
+				char t;
+				int w = 0, h = 0, k, rank;
+				uint32_t b = 0;
+				if ((k = read_size(r, &t, &w, &h, &b)) < 0)
+					return -1;
+				if (!k)
+					continue;
+				for (k = 0; k < 2; k++) {
+					rank = size_rank(t, k ? 'x' : 'm');
+					if (rank > best[k]) {
+						best[k] = rank;
+						ph->type[k] = t, ph->w[k] = w, ph->h[k] = h, ph->bytes[k] = b;
+					}
+				}
+			}
+			tl_took(&p);
+			tl_field(&p, TLF_photo_dc_id);
+			ph->dc = (int)tlr_int(r);
+			tl_took(&p);
+			if (!ph->type[0] || ph->reflen > TG_FREF)
+				ph->id = 0;	/* nothing EChat can fetch */
+		}
+		if (tl_close(&p))
+			return -1;
+		tl_took(&o);
+	}
+	return tl_close(&o) || r->err ? -1 : 0;
+}
+
 int tg_read_message(TLR *r, TG_MSG *m)
 {
 	TLOBJ o;
@@ -424,7 +549,12 @@ int tg_read_message(TLR *r, TG_MSG *m)
 		tl_took(&o);
 		if (tl_field(&o, TLF_message_media)) {
 			TLR t = *r;
-			m->photo = tlr_int(&t) == (uint32_t)TL_messageMediaPhoto;
+			if (tlr_int(&t) == (uint32_t)TL_messageMediaPhoto) {
+				if (read_media_photo(r, &m->ph) < 0)
+					return -1;
+				m->photo = m->ph.id ? 1 : 2;
+				tl_took(&o);
+			}
 		}
 		if (!m->from_kind && !m->out && m->kind == 'u') {	/* a one-to-one chat: the other side's */
 			m->from_kind = 'u';

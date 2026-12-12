@@ -42,6 +42,21 @@ int tg_chat_parse(const char *s, char *kind, uint64_t *id);
    of rows, or -1 when the answer doesn't fit */
 int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *c), void *u);
 
+/* a photo's file, as upload.getFile asks for it: the size EChat shows in
+   the chat ('m', 320 px, or the largest under it) and the one the viewer
+   shows ('x', 800 px, or the nearest); each with its width, height and
+   bytes. The file reference points into the packet. */
+#define TG_FREF 64
+typedef struct {
+	uint64_t id, hash;
+	const uint8_t *ref;
+	uint32_t reflen;
+	int dc;
+	char type[2];			/* [0] the chat's size, [1] the viewer's */
+	int w[2], h[2];
+	uint32_t bytes[2];
+} TG_PHOTO;
+
 /* one message as the network core needs it: the text points into the
    packet (tlen bytes, no NUL), valid while the packet is */
 typedef struct {
@@ -52,6 +67,7 @@ typedef struct {
 	int64_t date;
 	const char *text;
 	uint32_t tlen;
+	TG_PHOTO ph;			/* photo: 1 and this filled (photo: 2, an empty one) */
 } TG_MSG;
 
 /* a Message: 1 and *m filled, 0 for one EChat leaves out (messageEmpty), -1 when it doesn't fit */

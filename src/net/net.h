@@ -88,7 +88,9 @@ enum {
 	ECN_EV_MESSAGE,			/* a message, new or changed: msg */
 	ECN_EV_DELETED,			/* msg.chat, msg.id */
 	ECN_EV_READ,			/* the other side read up to msg.id in msg.chat */
-	ECN_EV_PHOTO,			/* a photo's bytes came: msg.chat, msg.id, data, len */
+	ECN_EV_PHOTO,			/* a photo's bytes came: msg.chat, msg.id, msg.photo_w/h,
+					   data, len (a JPEG); code 1 the big one. data 0: it
+					   couldn't be fetched, and text says why */
 	ECN_EV_WAIT,			/* the network asks for a pause: seconds */
 	ECN_EV_ERROR			/* text, for an alert; code the network's */
 };
