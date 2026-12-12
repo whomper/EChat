@@ -18,6 +18,8 @@ jobs:
         run: python3 -m pip install --user --break-system-packages -r tests/requirements.txt
       - name: make test
         run: make test
+      - name: make itest (the adapter against the stand-in Telegram DC)
+        run: make itest
 
   atari:
     name: Atari build

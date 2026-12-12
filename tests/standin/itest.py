@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 AERA | Erez Yaary
+"""itest.py - make itest: EChat's Telegram adapter (build/itest_live, mtplive
+built with the stand-in's key) against standin.py, on the TCP transport and
+on the HTTP one: the key made, then the kept key. usage: itest.py PROGRAM"""
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import standin  # noqa: E402
+
+tcp, http = standin.serve()
+standin.LOG = open(os.devnull, "w") if not os.environ.get("ITEST_VERBOSE") else sys.stdout
+bad = 0
+for kind, port in (("tcp", tcp), ("http", http)):
+    env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT=kind)
+    env.pop("TG_API_ID", None)
+    r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % port], env=env, capture_output=True, text=True, timeout=120)
+    ok = r.returncode == 0 and "Online" in r.stdout
+    print("itest %s: %s" % (kind, "PASS" if ok else "FAIL"))
+    if not ok:
+        print(r.stdout + r.stderr)
+    bad += not ok
+keys = [c for c in standin.DCS.calls if c[0] == "auth_key"]
+print("itest: %d auth keys made (one a transport), %s" % (len(keys), "PASS" if not bad and len(keys) == 2 else "FAIL"))
+sys.exit(1 if bad or len(keys) != 2 else 0)

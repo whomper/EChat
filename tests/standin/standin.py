@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 AERA | Erez Yaary
+"""standin.py - a stand-in Telegram data centre for EChat's rigs: MTProto 2.0's
+server side, on the TCP "intermediate" transport and the HTTP one, so the
+adapter and the window can be tested without an api_id or an account.
+
+What it does (more comes with each step of phase 1a):
+  - the auth key's creation: resPQ with a pq of two 31-bit primes, RSA_PAD
+    undone with its own RSA key (standin_key.pem: only a rig build of EChat,
+    -DTG_STANDIN, knows it), server_DH_inner_data with Telegram's prime, the
+    client's DH checked, dh_gen_ok;
+  - the encrypted layer: msg_key checked both ways (MTProto 2.0), the salt,
+    new_session_created, containers;
+  - the service calls: get_future_salts, ping and ping_delay_disconnect
+    (pong), msgs_ack, http_wait (the HTTP long poll);
+  - anything else: rpc_error 400 METHOD_NOT_IN_STANDIN, with its constructor.
+
+usage: standin.py [--tcp PORT] [--http PORT] [--log FILE]
+  (defaults: TCP 0 and HTTP 0, i.e. any free port; it prints
+   "standin tcp PORT http PORT" when it listens)
+"""
+import hashlib
+import os
+import socket
+import socketserver
+import struct
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Telegram's 2048-bit safe prime (the one EChat accepts: mtp_keys.c), g = 3
+DH_PRIME = int(
+    "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b",
+    16)
+G = 3
+
+# ---------------- TL ----------------
+
+
+def i32(v):
+    return struct.pack("<I", v & 0xffffffff)
+
+
+def i64(v):
+    return struct.pack("<Q", v & 0xffffffffffffffff)
+
+
+def tlbytes(b):
+    if len(b) < 254:
+        out = bytes([len(b)]) + b
+    else:
+        out = b"\xfe" + struct.pack("<I", len(b))[:3] + b
+    return out + b"\0" * ((-len(out)) % 4)
+
+
+class R:
+    def __init__(self, b):
+        self.b, self.p = b, 0
+
+    def int(self):
+        v = struct.unpack_from("<I", self.b, self.p)[0]
+        self.p += 4
+        return v
+
+    def long(self):
+        v = struct.unpack_from("<Q", self.b, self.p)[0]
+        self.p += 8
+        return v
+
+    def raw(self, n):
+        v = self.b[self.p:self.p + n]
+        if len(v) != n:
+            raise ValueError("short")
+        self.p += n
+        return v
+
+    def bytes(self):
+        n = self.b[self.p]
+        if n < 254:
+            v = self.raw_at(self.p + 1, n)
+            self.p += 1 + n
+            self.p += (-(1 + n)) % 4
+        else:
+            n = struct.unpack_from("<I", self.b, self.p)[0] >> 8
+            v = self.raw_at(self.p + 4, n)
+            self.p += 4 + n
+            self.p += (-n) % 4
+        return v
+
+    def raw_at(self, at, n):
+        v = self.b[at:at + n]
+        if len(v) != n:
+            raise ValueError("short")
+        return v
+
+
+def be(n, size=None):
+    b = n.to_bytes((n.bit_length() + 7) // 8 or 1, "big")
+    return b.rjust(size, b"\0") if size else b
+
+
+# ---------------- crypto ----------------
+
+
+def sha1(*p):
+    return hashlib.sha1(b"".join(p)).digest()
+
+
+def sha256(*p):
+    return hashlib.sha256(b"".join(p)).digest()
+
+
+def _aes(key, data, enc):
+    c = Cipher(algorithms.AES(key), modes.ECB())
+    op = c.encryptor() if enc else c.decryptor()
+    return op.update(data) + op.finalize()
+
+
+def ige(key, iv, data, enc):
+    x, y = iv[16:], iv[:16]       # (x: the previous ciphertext; y: the previous plaintext), as Telegram lays the iv
+    if enc:
+        x, y = iv[:16], iv[16:]
+    out = b""
+    for i in range(0, len(data), 16):
+        blk = data[i:i + 16]
+        if enc:
+            o = bytes(a ^ b for a, b in zip(_aes(key, bytes(a ^ b for a, b in zip(blk, x)), True), y))
+            x, y = o, blk
+        else:
+            o = bytes(a ^ b for a, b in zip(_aes(key, bytes(a ^ b for a, b in zip(blk, x)), False), y))
+            x, y = o, blk
+        out += o
+    return out
+
+
+def kdf2(auth_key, msg_key, x):
+    a = sha256(msg_key, auth_key[x:x + 36])
+    b = sha256(auth_key[40 + x:76 + x], msg_key)
+    return a[:8] + b[8:24] + a[24:32], b[:8] + a[8:24] + b[24:32]
+
+
+def is_prime(n):
+    if n < 2:
+        return False
+    for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
+        if n % p == 0:
+            return n == p
+    d, s = n - 1, 0
+    while d % 2 == 0:
+        d //= 2
+        s += 1
+    for a in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
+        x = pow(a, d, n)
+        if x in (1, n - 1):
+            continue
+        for _ in range(s - 1):
+            x = x * x % n
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def prime31():
+    while True:
+        p = int.from_bytes(os.urandom(4), "big") | 0x40000001
+        p &= 0x7fffffff
+        if is_prime(p):
+            return p
+
+
+KEY = serialization.load_pem_private_key(open(os.path.join(HERE, "standin_key.pem"), "rb").read(), None)
+KN = KEY.public_key().public_numbers().n
+KE = KEY.public_key().public_numbers().e
+KD = KEY.private_numbers().d
+FINGERPRINT = struct.unpack("<Q", sha1(tlbytes(be(KN)), tlbytes(be(KE)))[12:20])[0]
+
+# ---------------- constructors ----------------
+
+C = dict(
+    req_pq_multi=0xbe7e8ef1, resPQ=0x05162463, req_DH_params=0xd712e4be, p_q_inner_data_dc=0xa9f55f95,
+    server_DH_params_ok=0xd0e8075c, server_DH_inner_data=0xb5890dba, set_client_DH_params=0xf5045f1f,
+    client_DH_inner_data=0x6643b654, dh_gen_ok=0x3bcbf734, vector=0x1cb5c415,
+    msg_container=0x73f1f8dc, rpc_result=0xf35c6d01, rpc_error=0x2144ca19, msgs_ack=0x62d6b459,
+    new_session_created=0x9ec20908, get_future_salts=0xb921bd04, future_salts=0xae500895,
+    future_salt=0x0949d9dc, ping=0x7abe77ec, ping_delay_disconnect=0xf3427b8c, pong=0x347773c5,
+    http_wait=0x9299359f, bad_server_salt=0xedab447b, invokeWithLayer=0xda9b0d0d,
+    initConnection=0xc1cd5ea9,
+)
+NAME = {v: k for k, v in C.items()}
+
+LOG = sys.stdout
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, file=LOG, flush=True)
+
+
+# ---------------- the data centre ----------------
+
+
+class DC:
+    """the server's state: auth keys by id, sessions, what waits to go"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pending = {}           # handshake: server_nonce -> state
+        self.keys = {}              # auth_key_id -> auth_key
+        self.salts = {}             # auth_key_id -> salt
+        self.sessions = {}          # (auth_key_id, session_id) -> Session
+        self.last_id = 0
+        self.calls = []             # what the client asked, for the rigs: (name, ...)
+
+    def msg_id(self, answer):
+        """a server's msg_id: 1 mod 4 for an answer, 3 for others, rising"""
+        with self.lock:
+            i = int(time.time()) << 32 | (int(time.time() * 1e6) & 0xfffffffc)
+            i = (i & ~3) | (1 if answer else 3)
+            if i <= self.last_id:
+                i = ((self.last_id + 4) & ~3) | (1 if answer else 3)
+            self.last_id = i
+            return i
+
+    # ---- the key exchange (unencrypted) ----
+
+    def plain(self, body):
+        r = R(body)
+        cid = r.int()
+        if cid == C["req_pq_multi"]:
+            nonce = r.raw(16)
+            p, q = sorted((prime31(), prime31()))
+            sn = os.urandom(16)
+            self.pending[sn] = dict(nonce=nonce, p=p, q=q)
+            log("key: req_pq_multi -> resPQ")
+            return i32(C["resPQ"]) + nonce + sn + tlbytes(be(p * q)) + i32(C["vector"]) + i32(1) + i64(FINGERPRINT)
+        if cid == C["req_DH_params"]:
+            nonce, sn = r.raw(16), r.raw(16)
+            st = self.pending.get(sn)
+            pb, qb, fp, enc = r.bytes(), r.bytes(), r.long(), r.bytes()
+            if not st or st["nonce"] != nonce or fp != FINGERPRINT:
+                raise ValueError("req_DH_params for a handshake we don't know")
+            if int.from_bytes(pb, "big") != st["p"] or int.from_bytes(qb, "big") != st["q"]:
+                raise ValueError("wrong p and q")
+            # RSA_PAD undone
+            x = be(pow(int.from_bytes(enc, "big"), KD, KN), 256)
+            aes_enc = x[32:]
+            temp_key = bytes(a ^ b for a, b in zip(x[:32], sha256(aes_enc)))
+            dwh = ige(temp_key, b"\0" * 32, aes_enc, False)
+            padded = dwh[:192][::-1]
+            if sha256(temp_key, padded) != dwh[192:]:
+                raise ValueError("RSA_PAD's hash is wrong")
+            ir = R(padded)
+            if ir.int() != C["p_q_inner_data_dc"]:
+                raise ValueError("no p_q_inner_data_dc")
+            ir.bytes(), ir.bytes(), ir.bytes()
+            if ir.raw(16) != nonce or ir.raw(16) != sn:
+                raise ValueError("inner data for another handshake")
+            new_nonce = ir.raw(32)
+            dc = ir.int()
+            st["new_nonce"] = new_nonce
+            st["a"] = int.from_bytes(os.urandom(256), "big") % (DH_PRIME - 2) + 1
+            g_a = pow(G, st["a"], DH_PRIME)
+            inner = (i32(C["server_DH_inner_data"]) + nonce + sn + i32(G) + tlbytes(be(DH_PRIME, 256)) +
+                     tlbytes(be(g_a, 256)) + i32(int(time.time())))
+            data = sha1(inner) + inner
+            data += os.urandom((-len(data)) % 16)
+            key, iv = tmp_key(new_nonce, sn)
+            log("key: req_DH_params (DC %d) -> server_DH_params_ok" % dc)
+            return i32(C["server_DH_params_ok"]) + nonce + sn + tlbytes(ige(key, iv, data, True))
+        if cid == C["set_client_DH_params"]:
+            nonce, sn = r.raw(16), r.raw(16)
+            st = self.pending.pop(sn, None)
+            if not st or st["nonce"] != nonce:
+                raise ValueError("set_client_DH_params for a handshake we don't know")
+            key, iv = tmp_key(st["new_nonce"], sn)
+            dec = ige(key, iv, r.bytes(), False)
+            ir = R(dec[20:])
+            if ir.int() != C["client_DH_inner_data"] or ir.raw(16) != nonce or ir.raw(16) != sn:
+                raise ValueError("no client_DH_inner_data")
+            ir.long()
+            g_b = int.from_bytes(ir.bytes(), "big")
+            if sha1(dec[20:20 + ir.p]) != dec[:20]:
+                raise ValueError("client_DH_inner_data's hash is wrong")
+            lo, hi = 1 << (2048 - 64), DH_PRIME - (1 << (2048 - 64))
+            if not lo <= g_b <= hi:
+                raise ValueError("g_b out of the safe range")
+            auth_key = be(pow(g_b, st["a"], DH_PRIME), 256)
+            aux = sha1(auth_key)
+            kid = struct.unpack("<Q", aux[12:20])[0]
+            with self.lock:
+                self.keys[kid] = auth_key
+                self.salts[kid] = struct.unpack("<Q", bytes(a ^ b for a, b in zip(st["new_nonce"][:8], sn[:8])))[0]
+            h = sha1(st["new_nonce"], b"\x01", aux[:8])[4:20]
+            self.calls.append(("auth_key", kid))
+            log("key: set_client_DH_params -> dh_gen_ok, key %016x" % kid)
+            return i32(C["dh_gen_ok"]) + nonce + sn + h
+        raise ValueError("an unencrypted %08x" % cid)
+
+    # ---- the encrypted layer ----
+
+    def packet(self, pkt):
+        """one packet in; the packets to send back now (a list)"""
+        r = R(pkt)
+        kid = r.long()
+        if kid == 0:
+            r.long()
+            n = r.int()
+            out = self.plain(r.raw(n))
+            return [i64(0) + i64(self.msg_id(True)) + i32(len(out)) + out]
+        auth_key = self.keys.get(kid)
+        if not auth_key:
+            log("an unknown auth key %016x: -404" % kid)
+            return [struct.pack("<i", -404)]
+        msg_key = r.raw(16)
+        k, iv = kdf2(auth_key, msg_key, 0)
+        plain = ige(k, iv, pkt[24:], False)
+        if sha256(auth_key[88:120], plain)[8:24] != msg_key:
+            raise ValueError("a msg_key that is wrong")
+        pr = R(plain)
+        salt, sid, mid, seq, n = pr.long(), pr.long(), pr.long(), pr.int(), pr.int()
+        body = pr.raw(n)
+        with self.lock:
+            s = self.sessions.get((kid, sid))
+            if not s:
+                s = self.sessions[(kid, sid)] = Session(self, kid, sid)
+                s.out.append((False, i32(C["new_session_created"]) + i64(mid) + i64(sid & 0xffff) +
+                              i64(self.salts[kid])))
+        if salt != self.salts[kid]:
+            s.out.append((True, i32(C["bad_server_salt"]) + i64(mid) + i32(seq) + i32(48) + i64(self.salts[kid])))
+            log("bad salt: bad_server_salt")
+        else:
+            s.handle(R(body), mid)
+        return s.flush()
+
+
+def tmp_key(new_nonce, server_nonce):
+    a, b, c = sha1(new_nonce, server_nonce), sha1(server_nonce, new_nonce), sha1(new_nonce, new_nonce)
+    return a + b[:12], b[12:] + c + new_nonce[:4]
+
+
+class Session:
+    def __init__(self, dc, kid, sid):
+        self.dc, self.kid, self.sid = dc, kid, sid
+        self.out = []               # (content?, body)
+        self.seq = 0
+        self.waiting = False        # an http_wait outstanding
+
+    def result(self, req, body):
+        self.out.append((True, i32(C["rpc_result"]) + i64(req) + body))
+
+    def error(self, req, code, text):
+        self.result(req, i32(C["rpc_error"]) + i32(code) + tlbytes(text.encode()))
+
+    def handle(self, r, mid):
+        cid = r.int()
+        name = NAME.get(cid, "%08x" % cid)
+        if cid == C["msg_container"]:
+            for _ in range(r.int()):
+                imid, _seq, n = r.long(), r.int(), r.int()
+                self.handle(R(r.raw(n)), imid)
+            return
+        if cid not in (C["msgs_ack"], C["http_wait"]):
+            log("<- %s" % name)
+        self.dc.calls.append((name,))
+        if cid == C["get_future_salts"]:
+            num = min(r.int(), 64)
+            now = int(time.time())
+            salts = b"".join(i32(C["future_salt"]) + i32(now + i * 1800) + i32(now + (i + 1) * 1800) +
+                             i64(self.dc.salts[self.kid]) for i in range(num))
+            self.out.append((False, i32(C["future_salts"]) + i64(mid) + i32(now) + i32(C["vector"]) + i32(num) + salts))
+        elif cid in (C["ping"], C["ping_delay_disconnect"]):
+            self.out.append((False, i32(C["pong"]) + i64(mid) + i64(r.long())))
+        elif cid in (C["msgs_ack"], C["http_wait"]):
+            self.waiting = cid == C["http_wait"]
+        elif cid in (C["invokeWithLayer"],):
+            r.int()
+            self.handle(r, mid)
+        elif cid == C["initConnection"]:
+            self.error(mid, 400, "METHOD_NOT_IN_STANDIN")
+        else:
+            self.error(mid, 400, "METHOD_NOT_IN_STANDIN")
+
+    def flush(self):
+        """what waits, as one packet (a container when there are several)"""
+        if not self.out:
+            return []
+        msgs = []
+        for content, body in self.out:
+            if content:
+                seq = self.seq * 2 + 1
+                self.seq += 1
+            else:
+                seq = self.seq * 2
+            msgs.append((self.dc.msg_id(content), seq, body))
+        self.out = []
+        if len(msgs) == 1:
+            mid, seq, body = msgs[0]
+        else:
+            body = i32(C["msg_container"]) + i32(len(msgs)) + b"".join(
+                i64(m) + i32(s) + i32(len(b)) + b for m, s, b in msgs)
+            mid, seq = self.dc.msg_id(False), self.seq * 2
+        auth_key = self.dc.keys[self.kid]
+        plain = i64(self.dc.salts[self.kid]) + i64(self.sid) + i64(mid) + i32(seq) + i32(len(body)) + body
+        plain += os.urandom(12 + (-(len(plain) + 12)) % 16)
+        msg_key = sha256(auth_key[96:128], plain)[8:24]
+        k, iv = kdf2(auth_key, msg_key, 8)
+        return [i64(self.kid) + msg_key + ige(k, iv, plain, True)]
+
+
+DCS = DC()
+
+# ---------------- transports ----------------
+
+
+class TCP(socketserver.BaseRequestHandler):
+    def handle(self):
+        s = self.request
+        if self.recv(4) != b"\xee" * 4:
+            return
+        while True:
+            h = self.recv(4)
+            if not h:
+                return
+            n = struct.unpack("<I", h)[0]
+            pkt = self.recv(n)
+            if pkt is None:
+                return
+            try:
+                for out in DCS.packet(pkt):
+                    s.sendall(struct.pack("<I", len(out)) + out)
+            except Exception as e:      # noqa: BLE001 - a rig's server says what went wrong and closes
+                log("error:", e)
+                return
+
+    def recv(self, n):
+        b = b""
+        while len(b) < n:
+            k = self.request.recv(n - len(b))
+            if not k:
+                return None
+            b += k
+        return b
+
+
+class HTTP(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        pkt = self.rfile.read(n)
+        try:
+            out = DCS.packet(pkt)
+        except Exception as e:          # noqa: BLE001
+            log("error:", e)
+            self.send_response(400)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if out and len(out[0]) == 4:    # a transport error: 404
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = out[0] if out else b""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+class TCPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        log("a connection ended:", sys.exc_info()[1])
+
+
+class HTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass                        # a client that closes a kept connection: nothing to say
+
+
+def serve(tcp_port=0, http_port=0):
+    """start both in threads; (tcp_port, http_port)"""
+    t = TCPServer(("127.0.0.1", tcp_port), TCP)
+    h = HTTPServer(("127.0.0.1", http_port), HTTP)
+    for srv in (t, h):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return t.server_address[1], h.server_address[1]
+
+
+def main():
+    global LOG
+    a = sys.argv[1:]
+
+    def opt(name, d):
+        if name in a:
+            i = a.index(name)
+            v = a[i + 1]
+            del a[i:i + 2]
+            return v
+        return d
+    tcp, http = int(opt("--tcp", 0)), int(opt("--http", 0))
+    lf = opt("--log", None)
+    if lf:
+        LOG = open(lf, "a")
+    tcp, http = serve(tcp, http)
+    print("standin tcp %d http %d" % (tcp, http), flush=True)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

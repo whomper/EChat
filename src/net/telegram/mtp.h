@@ -32,6 +32,7 @@ typedef struct {
 
 	int dc;				/* 1..5; the test DCs are dc + 10000 in p_q_inner_data_dc */
 	int test;
+	int standin;			/* a rig build's stand-in DC (-DTG_STANDIN): its own RSA key */
 
 	unsigned char auth_key[256];
 	uint64_t auth_key_id;

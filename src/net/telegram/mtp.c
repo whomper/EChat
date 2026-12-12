@@ -7,6 +7,21 @@
 #include "mtp_crypto.h"
 #include "tl.h"
 
+/* a rig build (-DTG_STANDIN) also knows the stand-in's key (tests/standin),
+   taken when the adapter says so; a released EChat never has it */
+#ifdef TG_STANDIN
+#include "../../../tests/standin/standin_key.h"
+#endif
+
+static const MTP_RSAKEY *dc_key(const MTP *m)
+{
+#ifdef TG_STANDIN
+	if (m->standin)
+		return &mtp_rsa_standin;
+#endif
+	return m->test ? &mtp_rsa_test : &mtp_rsa_main;
+}
+
 static int fail(MTP *m, const char *msg)
 {
 	snprintf(m->err, sizeof m->err, "%s", msg);
@@ -225,7 +240,7 @@ int mtp_key_begin(MTP *m, MTP_KEYJOB *j, int exp_bits)
 
 static int k_respq(MTP *m, MTP_KEYJOB *j, TLR *r)
 {
-	const MTP_RSAKEY *rsa = m->test ? &mtp_rsa_test : &mtp_rsa_main;
+	const MTP_RSAKEY *rsa = dc_key(m);
 	unsigned char ans[16];
 	const unsigned char *pqs;
 	uint32_t pqlen, i, count;
@@ -261,7 +276,7 @@ static int k_respq(MTP *m, MTP_KEYJOB *j, TLR *r)
 /* 3. p_q_inner_data_dc, RSA_PAD, req_DH_params */
 static int k_reqdh(MTP *m, MTP_KEYJOB *j)
 {
-	const MTP_RSAKEY *rsa = m->test ? &mtp_rsa_test : &mtp_rsa_main;
+	const MTP_RSAKEY *rsa = dc_key(m);
 	unsigned char body[1024], enc[256], pb[4], qb[4];
 	int plen, qlen;
 	TLW w;

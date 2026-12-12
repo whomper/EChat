@@ -13,6 +13,8 @@
  * there. The transport is MTProto's HTTP one by default (this container
  * passes only HTTP); MTPLIVE_TRANSPORT=tcp tries the TCP one.
  * usage: mtplive [DC_IP]   (default: test DC 2, 149.154.167.40)
+ * Built with -DTG_STANDIN (build/itest_live) and MTPLIVE_STANDIN=1 it runs
+ * against tests/standin's stand-in DC at DC_IP:PORT (make itest).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -123,11 +125,13 @@ static const char *h_setting(const char *name)
 {
 	const char *v;
 	if (!strcmp(name, "test"))
-		return "1";
+		return getenv("MTPLIVE_STANDIN") ? "0" : "1";
 	if (!strcmp(name, "transport"))
 		return (v = getenv("MTPLIVE_TRANSPORT")) ? v : "http";
 	if (!strcmp(name, "server"))
 		return server;
+	if (!strcmp(name, "standin"))		/* a stand-in DC (make itest): its own key, in a -DTG_STANDIN build */
+		return (v = getenv("MTPLIVE_STANDIN")) ? v : "";
 	if (!strcmp(name, "api_id"))		/* only whether it is set: never printed */
 		return getenv("TG_API_ID") && getenv("TG_API_ID")[0] ? "set" : "";
 	return "";
@@ -174,7 +178,8 @@ int main(int argc, char **argv)
 {
 	int bad = 0;
 	server = argc > 1 ? argv[1] : "149.154.167.40";
-	printf("mtplive: EChat's Telegram adapter against the test DC at %s\n", server);
+	printf("mtplive: EChat's Telegram adapter against %s at %s\n",
+	       getenv("MTPLIVE_STANDIN") ? "the stand-in DC" : "the test DC", server);
 	bad |= run("1. a fresh start: the key made, then the session", 120000);
 	if (!kept_len) {
 		printf("FAIL: no key kept\n");

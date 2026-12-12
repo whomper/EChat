@@ -50,7 +50,7 @@ typedef struct {
 	char why[80];
 } TG_LINK;
 
-/* buffers of MTP_MAXPACKET + 1 KB each from malloc; 0 or -1 */
+/* buffers of MTP_MAXPACKET + 1 KB each from malloc; host may say its port ("host:port"); 0 or -1 */
 int tg_link_init(TG_LINK *l, const ECN_HOST *h, int kind, const char *host);
 void tg_link_free(TG_LINK *l);
 /* queue one packet (copied); 0, or -1 when there is no room */

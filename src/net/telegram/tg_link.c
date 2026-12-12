@@ -40,6 +40,13 @@ int tg_link_init(TG_LINK *l, const ECN_HOST *h, int kind, const char *host)
 	l->port = kind == LINK_HTTP ? 80 : 443;
 	l->http_len = -1;
 	snprintf(l->host, sizeof l->host, "%s", host);
+	{	/* "host:port": a stand-in's (the rigs') */
+		char *c = strchr(l->host, ':');
+		if (c) {
+			*c = 0;
+			l->port = atoi(c + 1);
+		}
+	}
 	l->out = malloc(BUFSZ);
 	l->in = malloc(BUFSZ);
 	if (!l->out || !l->in) {

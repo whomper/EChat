@@ -5,6 +5,7 @@
 #   make                   binary/TGBENCH.TOS, and the Atari build (atari/Makefile:
 #                          build/atari/TGNET.TOS, the adapter's rig); needs m68k-linux-gnu-gcc
 #   make test              the host tests (gcc only)
+#   make itest             the adapter against tests/standin's stand-in DC
 #   make dist              dist/: each file and ECHAT-<version>.zip
 CC ?= gcc
 SAN = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
@@ -84,6 +85,14 @@ test-mtp: $(B)/test_mtp $(B)/test_mtp_tlsc $(B)/dhprime.hex
 $(B)/mtplive: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(TG)/mtp.h $(TG)/tg_link.h src/net/net.h $(B)/libbear.a | $(B)
 	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
 
+# the same against tests/standin's stand-in DC, which a -DTG_STANDIN build knows the key of
+$(B)/itest_live: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(TG)/mtp.h $(TG)/tg_link.h src/net/net.h tests/standin/standin_key.h $(B)/libbear.a | $(B)
+	$(CC) $(SAN) -DTG_STANDIN $(HOSTINC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
+
+# integration tests against local servers: the adapter and the stand-in DC, both transports
+itest: $(B)/itest_live
+	python3 tests/standin/itest.py $(B)/itest_live
+
 # ---- the networks' interface ----
 $(B)/test_net: tests/net/test_net.c src/net/net.h src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a | $(B)
 	$(CC) $(SAN) $(HOSTINC) -DTG_TEST_DC=1 -o $@ tests/net/test_net.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
@@ -98,4 +107,4 @@ clean:
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari test test-tl test-mtp test-net clean dist FORCE
+.PHONY: all atari itest test test-tl test-mtp test-net clean dist FORCE

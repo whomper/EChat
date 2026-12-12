@@ -356,6 +356,9 @@ static ECN *tg_create(const ECN_HOST *host)
 	now_host = host;
 	v = setting(n, "test");
 	mtp_init(&n->m, 2, v[0] == '1');
+#ifdef TG_STANDIN
+	n->m.standin = setting(n, "standin")[0] == '1';
+#endif
 	n->m.send = t_send;
 	n->m.ctx = n;
 	n->m.now = t_now;

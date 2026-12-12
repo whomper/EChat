@@ -49,7 +49,10 @@ Work pauses on 10 Dec 2026 and resumes on Saturday. This page is where to pick i
       adapter on Hatari's Falcon-4 through FAKESTNG to the test DC: the key in 33 s, then online in
       0.9 s with the kept key. Random bytes from TLS.OVL 1.28's `tlsc_random` (common since 12 Dec).
    3. A stand-in Telegram server on the build machine (MTProto over TCP and HTTP), for the rigs without an
-      api_id.
+      api_id: **begun 12 Dec**, `tests/standin/standin.py` (the key exchange with its own RSA key, which only
+      a `-DTG_STANDIN` rig build knows; the encrypted layer; the service calls). `make itest` runs the
+      adapter against it on both transports. The API calls (sign-in, dialogs, history, sending) come with
+      step 6.
    4. The window: the chat list, the chat, the reply line, sign-in's dialogs and Settings (section 5),
       against the stand-in server, with the rigs on TT, Falcon and Falcon-4. Hebrew and the Font dialog are
       the family's (DESIGN 5.8): bidi everywhere, F10 and its badge, `fontsel.c`, `FONT=`.
