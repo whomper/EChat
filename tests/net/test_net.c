@@ -61,7 +61,7 @@ int main(void)
 				}
 			}
 			check(status >= 1 && error == 1, "a refused network: a status, then one error");
-			check(t->list(n, 0, 20) == ECN_E_NOTYET, "the chat list: phase 1a");
+			check(t->list(n, 0, 20) == ECN_E_STATE, "the chat list: not before signing in");
 			t->destroy(n);
 		}
 	}

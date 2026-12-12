@@ -56,8 +56,9 @@ test-tl: $(B)/test_tl
 BEAR = $(COMMON)/third_party/bearssl
 BEAR_SRC = $(shell find $(BEAR)/src -name '*.c')
 BEAR_OBJ = $(patsubst $(BEAR)/src/%.c,$(B)/bear/%.o,$(BEAR_SRC))
-HOSTINC = -I$(BEAR)/inc -I$(BEAR)/src -I$(TG) -Isrc/net
-MTP_CORE = $(TG)/mtp.c $(TG)/mtp_pq.c $(TG)/mtp_keys.c $(TG)/tl.c $(TG)/tl_gen.c $(TG)/tg_link.c
+HOSTINC = -I$(BEAR)/inc -I$(BEAR)/src -I$(TG) -Isrc/net -I$(COMMON)/src -Isrc
+MTP_CORE = $(TG)/mtp.c $(TG)/mtp_pq.c $(TG)/mtp_keys.c $(TG)/tl.c $(TG)/tl_gen.c $(TG)/tg_link.c $(TG)/tg_chats.c \
+           $(COMMON)/src/inflate.c $(COMMON)/src/util.c
 MTP_SRC = $(MTP_CORE) host/telegram/crypto_bearssl.c
 
 $(B)/bear/%.o: $(BEAR)/src/%.c

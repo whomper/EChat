@@ -14,12 +14,16 @@ What it does (more comes with each step of phase 1a):
     new_session_created, containers;
   - the service calls: get_future_salts, ping and ping_delay_disconnect
     (pong), msgs_ack, http_wait (the HTTP long poll);
+  - signing in (auth.sendCode, signIn, signUp: the code is 22222) and a
+    signed-in account's chat list (messages.getDialogs: three chats and a
+    broadcast channel); answers over 300 bytes gzip_packed, as Telegram's;
   - anything else: rpc_error 400 METHOD_NOT_IN_STANDIN, with its constructor.
 
 usage: standin.py [--tcp PORT] [--http PORT] [--log FILE]
   (defaults: TCP 0 and HTTP 0, i.e. any free port; it prints
    "standin tcp PORT http PORT" when it listens)
 """
+import gzip
 import hashlib
 import os
 import socket
@@ -196,7 +200,57 @@ C = dict(
     initConnection=0xc1cd5ea9, auth_sendCode=0xa677244f, auth_signIn=0x8d52a951, auth_signUp=0xaac7b717,
     codeSettings=0xad253d78, auth_sentCode=0x5e002502, auth_sentCodeTypeApp=0x3dbb5986,
     auth_authorization=0x2ea2c0d4, auth_authorizationSignUpRequired=0x44747e9a, user=0xb1b8cc83,
+    messages_getDialogs=0xa0f4cb4f, messages_dialogs=0x2dfdd993, dialog=0xfc89f7f3, message=0x7600b9d3,
+    peerUser=0x59511722, peerChat=0x36c6019a, peerChannel=0xa2a5371e, peerNotifySettings=0x99622c0c,
+    chat=0x41cbf256, channel=0x7ad15240, chatPhotoEmpty=0x37c1011c, inputPeerEmpty=0x7f3b18ea,
 )
+# what a signed-in account finds: people, a group, a broadcast channel (which EChat leaves out);
+# words of our own, English only (no Hebrew in the fixtures)
+PEOPLE = [(2001, "Ann", "Levi"), (2002, "Tom", "Baker"), (2003, "Dana", "Cohen")]
+GROUP = (3001, "Atari Club")
+CHANNEL = (4001, "Falcon News")
+# (peer kind, peer id, message id, from user, out?, minutes ago, text)
+MESSAGES = [
+    ("u", 2001, 11, 2001, False, 5, "See you at 8"),
+    ("g", 3001, 12, 2002, False, 30, "Has anyone got a DSP56001 manual?\nMine is lost."),
+    ("u", 2003, 13, 0, True, 600, "See you on Monday"),
+    ("c", 4001, 14, 0, False, 900, "The new accelerator ships in spring"),
+]
+UNREAD = {2001: 2, 3001: 1}
+PINNED = {3001}
+
+
+def user_obj(uid, first, last, phone="", self_=False):
+    flags = 1 << 0 | 1 << 1 | 1 << 2 | (1 << 4 if phone else 0) | (1 << 10 if self_ else 0)
+    return (i32(C["user"]) + i32(flags) + i32(0) + i64(uid) + i64(uid * 7919) + tlbytes(first.encode()) +
+            tlbytes(last.encode()) + (tlbytes(phone.encode()) if phone else b""))
+
+
+def peer_obj(kind, pid):
+    return i32(C["peerUser" if kind == "u" else "peerChat" if kind == "g" else "peerChannel"]) + i64(pid)
+
+
+def dialogs(me):
+    now = int(time.time())
+    ds, ms = [], []
+    for kind, pid, mid, frm, out, ago, text in MESSAGES:
+        flags = (1 << 1 if out else 0) | (1 << 8 if frm else 0)
+        ms.append(i32(C["message"]) + i32(flags) + i32(0) + i32(mid) + (peer_obj("u", frm) if frm else b"") +
+                  peer_obj(kind, pid) + i32(now - ago * 60) + tlbytes(text.encode()))
+        ds.append(i32(C["dialog"]) + i32(1 << 2 if pid in PINNED else 0) + peer_obj(kind, pid) + i32(mid) +
+                  i32(mid) + i32(mid) + i32(UNREAD.get(pid, 0)) + i32(0) + i32(0) + i32(0) +
+                  i32(C["peerNotifySettings"]) + i32(0))
+    chats = [i32(C["chat"]) + i32(0) + i64(GROUP[0]) + tlbytes(GROUP[1].encode()) + i32(C["chatPhotoEmpty"]) +
+             i32(4) + i32(now - 86400) + i32(1),
+             i32(C["channel"]) + i32(1 << 5 | 1 << 13) + i32(0) + i64(CHANNEL[0]) + i64(CHANNEL[0] * 31) +
+             tlbytes(CHANNEL[1].encode()) + i32(C["chatPhotoEmpty"]) + i32(now - 86400)]
+    users = [user_obj(*p) for p in PEOPLE] + [user_obj(me["id"], me["first"], me["last"], "", True)]
+
+    def vec(items):
+        return i32(C["vector"]) + i32(len(items)) + b"".join(items)
+    return i32(C["messages_dialogs"]) + i32(0) + vec(ds) + vec(ms) + vec(chats) + vec(users)
+
+
 CODE = "22222"          # the code every phone gets, as Telegram's test DC 2 gives its 99966 2 xxxx numbers
 NAME = {v: k for k, v in C.items()}
 
@@ -360,6 +414,8 @@ class Session:
         self.waiting = False        # an http_wait outstanding
 
     def result(self, req, body):
+        if len(body) > 300:             # as Telegram does: a big answer gzip_packed
+            body = i32(0x3072cfa1) + tlbytes(gzip.compress(body))
         self.out.append((True, i32(C["rpc_result"]) + i64(req) + body))
 
     def error(self, req, code, text):
@@ -438,6 +494,12 @@ class Session:
                     i64(0x5eed) + tlbytes(a["first"].encode()) + tlbytes(a["last"].encode()) +
                     tlbytes(phone.encode()))
             self.result(mid, i32(C["auth_authorization"]) + i32(0) + user)
+        elif cid == C["messages_getDialogs"]:
+            phone = self.dc.signed.get(self.kid)
+            if not phone:
+                self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
+                return
+            self.result(mid, dialogs(self.dc.accounts[phone]))
         else:
             self.error(mid, 400, "METHOD_NOT_IN_STANDIN")
 

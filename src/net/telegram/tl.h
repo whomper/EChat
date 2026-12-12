@@ -54,6 +54,9 @@ int tl_open(TLOBJ *o, TLR *r, int type);
 int tl_field(TLOBJ *o, int k);
 /* skip whatever fields are left; 0 on success */
 int tl_close(TLOBJ *o);
+/* the field tl_field moved to was read by the caller (tlr_int, tlr_string, a
+   nested tl_open...): the next tl_field or tl_close goes on from after it */
+void tl_took(TLOBJ *o);
 
 /* ---------------- writing ---------------- */
 

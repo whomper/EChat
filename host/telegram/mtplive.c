@@ -145,7 +145,7 @@ static const char *h_setting(const char *name)
 }
 
 static char phone[16];
-static int signed_in, wrong_given, asked_name;
+static int signed_in, wrong_given, asked_name, rows, rows_right;
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
 
@@ -157,6 +157,7 @@ static int run(const char *what, unsigned long limit_ms)
 	ECN_EVENT ev;
 	unsigned long t0 = ms_now(), longest = 0, last;
 	int online = 0, done = 0, steps = 0;
+	unsigned long listed = 0;
 	printf("%s\n", what);
 	t->start(n);
 	while (!done && ms_now() - t0 < limit_ms) {
@@ -169,6 +170,24 @@ static int run(const char *what, unsigned long limit_ms)
 			if (ev.type == ECN_EV_STATUS) {
 				printf("  status (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				online |= !strcmp(ev.text, "Online");
+			} else if (ev.type == ECN_EV_CHAT) {
+				char when[16];
+				time_t tt = (time_t)ev.chat.time;
+				strftime(when, sizeof when, "%H:%M", localtime(&tt));
+				printf("  chat %-8s %-14s %5s %s%s(%d) %s\n", ev.chat.id, ev.chat.title, when,
+				       ev.chat.flags & ECN_CHAT_PINNED ? "pinned " : "",
+				       ev.chat.flags & ECN_CHAT_GROUP ? "group " : "", ev.chat.unread, ev.chat.preview);
+				rows++;
+				listed = ms_now();
+				/* the stand-in's: Atari Club pinned, a group, one unread, Tom's line, the channel left out */
+				if (!strcmp(ev.chat.title, "Atari Club") && ev.chat.flags & ECN_CHAT_PINNED &&
+				    ev.chat.flags & ECN_CHAT_GROUP && ev.chat.unread == 1 &&
+				    !strcmp(ev.chat.preview, "Tom: Has anyone got a DSP56001 manual?"))
+					rows_right++;
+				if (!strcmp(ev.chat.title, "Dana Cohen") && !strcmp(ev.chat.preview, "You: See you on Monday"))
+					rows_right++;
+				if (!strcmp(ev.chat.title, "Falcon News"))
+					rows_right -= 10;
 			} else if (ev.type == ECN_EV_ERROR) {
 				printf("  error  (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				/* a wrong code is answered by asking again; anything else ends the run */
@@ -187,9 +206,11 @@ static int run(const char *what, unsigned long limit_ms)
 					give = "Ada Lovelace";
 					break;
 				case ECN_ASK_NONE:
-					printf("  signed in%s%s\n", ev.hint[0] ? " as " : "", ev.hint);
+					printf("  signed in%s%s; the chat list asked for\n", ev.hint[0] ? " as " : "", ev.hint);
 					signed_in++;
-					done = 1;
+					listed = ms_now();
+					if (t->list(n, 0, 20) != ECN_OK)
+						printf("  list refused\n");
 					break;
 				}
 				if (give) {
@@ -200,6 +221,8 @@ static int run(const char *what, unsigned long limit_ms)
 				}
 			}
 		}
+		if (listed && ms_now() - listed > 2000)
+			done = 1;		/* the chat list in, nothing more for 2 s */
 		usleep(2000);
 	}
 	printf("  %d steps; the longest %lu ms\n", steps, longest);
@@ -224,7 +247,11 @@ int main(int argc, char **argv)
 		printf("signing in: %s, a wrong code refused %s, a new account's name %s\n",
 		       signed_in == 2 ? "both starts" : signed_in ? "the first start only" : "NOT",
 		       wrong_given >= 2 ? "yes" : "NO", asked_name ? "asked" : "not asked (an old account)");
+		printf("the chat list: %d rows%s\n", rows, getenv("MTPLIVE_STANDIN") ?
+		       (rows == 6 && rows_right == 4 ? ", the stand-in's as they should be" : ", NOT the stand-in's") : "");
 		bad |= signed_in != 2 || wrong_given < 2;
+		if (getenv("MTPLIVE_STANDIN"))
+			bad |= rows != 6 || rows_right != 4;
 	}
 	printf("mtplive: %s\n", bad ? "FAIL" : "PASS");
 	return bad;

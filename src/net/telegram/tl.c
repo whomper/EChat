@@ -399,3 +399,9 @@ size_t tlw_len(const TLW *w)
 {
 	return (size_t)(w->p - w->start);
 }
+
+void tl_took(TLOBJ *o)
+{
+	if (o->ctor >= 0)
+		o->next++;
+}

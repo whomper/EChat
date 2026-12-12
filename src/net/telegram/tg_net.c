@@ -24,13 +24,15 @@
 #include "mtp.h"
 #include "tl.h"
 #include "tg_link.h"
+#include "tg_chats.h"
+#include "inflate.h"
 
 #define TL_MSG_CONTAINER 0x73f1f8dcUL
 #define TL_RPC_RESULT 0xf35c6d01UL
 
 enum { S_IDLE, S_CONNECT, S_KEY, S_ONLINE, S_FAILED };
 
-#define QLEN 16
+#define QLEN 128		/* a chat list's rows at a time, and room besides */
 #define REQS 8
 #define ACKS 64
 #define KEYFILE "TGKEY"
@@ -42,7 +44,7 @@ typedef struct {
 	size_t n;
 	unsigned char body[256];
 } REQ;
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_DIALOGS, R_OTHER };
 
 struct ECN {
 	const ECN_HOST *h;
@@ -60,6 +62,7 @@ struct ECN {
 	int inited;			/* initConnection went with a call this session */
 	int signed_in;			/* the key is an account's (kept with it) */
 	char phone[24], code_hash[80];
+	TG_PEERS peers;
 	ECN_EVENT q[QLEN];
 	int qhead, qn;
 };
@@ -402,6 +405,16 @@ static void sign_in_error(ECN *n, int kind, int code, const char *msg)
 	    kind == R_SIGNUP ? ECN_ASK_NAME : ECN_ASK_CODE, "");
 }
 
+static void emit_chat(void *u, const ECN_CHAT *c)
+{
+	ECN *n = u;
+	ECN_EVENT ev;
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_CHAT;
+	ev.chat = *c;
+	push(n, &ev);
+}
+
 /* ---------------- what comes ---------------- */
 
 static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth);
@@ -440,6 +453,33 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 		inner = tlr_int(r);
 		if (!q)
 			break;
+		if (inner == (uint32_t)TL_gzip_packed) {	/* a big answer comes packed: unpacked, then read */
+			SBUF b;
+			uint32_t len;
+			const uint8_t *z = tlr_bytes(r, &len);
+			int kind = q->kind;
+			sb_init(&b);
+			if (z && inflate_gzip(z, (long)len, &b, MTP_MAXPACKET * 4L) == 1 && b.len >= 4) {
+				TLR u;
+				uint32_t id2;
+				tlr_init(&u, b.s, (size_t)b.len);
+				id2 = tlr_int(&u);
+				u.p -= 4;		/* the readers take the object from its id */
+				q->kind = R_NONE;
+				n->inited = 1;
+				if (kind == R_DIALOGS) {
+					if (tg_read_dialogs(&n->peers, &u, emit_chat, n) < 0)
+						event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
+				} else if (kind >= R_SENDCODE && kind <= R_SIGNUP) {
+					sign_in_answer(n, kind, id2, &u);
+				}
+			} else {
+				q->kind = R_NONE;
+				event_text(n, ECN_EV_ERROR, "Telegram: a packed answer EChat can't unpack.");
+			}
+			sb_free(&b);
+			break;
+		}
 		{
 			int kind = q->kind;
 			q->kind = R_NONE;
@@ -458,6 +498,10 @@ static void handle(ECN *n, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 			} else if (kind == R_SENDCODE || kind == R_SIGNIN || kind == R_SIGNUP) {
 				r->p -= 4;
 				sign_in_answer(n, kind, inner, r);
+			} else if (kind == R_DIALOGS) {
+				r->p -= 4;
+				if (tg_read_dialogs(&n->peers, r, emit_chat, n) < 0)
+					event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
 			}
 		}
 		break;
@@ -532,6 +576,10 @@ static ECN *tg_create(const ECN_HOST *host)
 	/* DC 2: the test DC's address, or the main one's (help.getConfig's list later) */
 	snprintf(n->server, sizeof n->server, "%s", v[0] ? v : n->m.test ? "149.154.167.40" : "149.154.167.50");
 	n->budget = 200;
+	if (tg_peers_init(&n->peers, 400)) {
+		free(n);
+		return 0;
+	}
 	key_load(n);
 	return n;
 }
@@ -542,6 +590,7 @@ static void tg_destroy(ECN *n)
 		return;
 	if (n->linked)
 		tg_link_free(&n->l);
+	tg_peers_free(&n->peers);
 	memset(&n->m, 0, sizeof n->m);
 	memset(&n->job, 0, sizeof n->job);
 	free(n);
@@ -742,7 +791,26 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 	return ECN_E_NOTSUP;
 }
 static int tg_sign_out(ECN *n) { (void)n; return ECN_E_NOTYET; }
-static int tg_list(ECN *n, int off, int cnt) { (void)n; (void)off; (void)cnt; return ECN_E_NOTYET; }
+/* the chat list: its rows come as ECN_EV_CHAT, newest first (offset: later) */
+static int tg_list(ECN *n, int off, int cnt)
+{
+	unsigned char b[64];
+	TLW w;
+	if (n->state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	if (cnt <= 0 || cnt > 100)
+		cnt = 100;
+	(void)off;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_messages_getDialogs);
+	tlw_int(&w, 0);				/* flags */
+	tlw_int(&w, 0);				/* offset_date */
+	tlw_int(&w, 0);				/* offset_id */
+	tlw_int(&w, (uint32_t)TL_inputPeerEmpty);
+	tlw_int(&w, (uint32_t)cnt);
+	tlw_long(&w, 0);			/* hash */
+	return api_call(n, R_DIALOGS, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+}
 static int tg_open(ECN *n, const char *c, const char *b, int cnt) { (void)n; (void)c; (void)b; (void)cnt; return ECN_E_NOTYET; }
 static int tg_mark_read(ECN *n, const char *c, const char *u) { (void)n; (void)c; (void)u; return ECN_E_NOTYET; }
 static int tg_send_text(ECN *n, const char *c, const char *r, const char *t) { (void)n; (void)c; (void)r; (void)t; return ECN_E_NOTYET; }

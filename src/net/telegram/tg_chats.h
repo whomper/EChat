@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 AERA | Erez Yaary */
+/*
+ * tg_chats.h - Telegram's people and chats as EChat's network core sees them
+ * (net.h's ECN_CHAT): the peers Telegram has told us of (users, groups,
+ * supergroups) with the access hashes later calls need, and
+ * messages.dialogs read into chat-list rows. A chat's id in net.h is the
+ * peer's kind and number: "u42" a user, "g42" a basic group, "s42" a
+ * supergroup. Broadcast channels are left out (decided 10 Dec 2026: not in
+ * phase 1).
+ */
+#ifndef TG_CHATS_H
+#define TG_CHATS_H
+#include <stdint.h>
+#include "../net.h"
+#include "tl.h"
+
+typedef struct {
+	uint64_t id, hash;		/* hash: the access hash (users, supergroups) */
+	char kind;			/* 'u', 'g', 's'; 'b' a broadcast channel (kept, never listed) */
+	char self;			/* the account's own user */
+	char name[ECN_NAME];		/* a user's first and last name, a group's title */
+} TG_PEER;
+
+typedef struct {
+	TG_PEER *p;
+	int n, max;
+} TG_PEERS;
+
+int tg_peers_init(TG_PEERS *ps, int max);
+void tg_peers_free(TG_PEERS *ps);
+TG_PEER *tg_peer(TG_PEERS *ps, char kind, uint64_t id);
+/* a Vector<User> or Vector<Chat> read into the table: 0, or -1 when it doesn't fit */
+int tg_read_users(TG_PEERS *ps, TLR *r);
+int tg_read_chats(TG_PEERS *ps, TLR *r);
+/* a peer's id as net.h's text ("u42"), and back: 0, or -1 */
+void tg_chat_id(char kind, uint64_t id, char out[ECN_ID]);
+int tg_chat_parse(const char *s, char *kind, uint64_t *id);
+
+/* messages.dialogs or messages.dialogsSlice: its users and chats into the
+   table, then each dialog as a row, newest first, through emit; the number
+   of rows, or -1 when the answer doesn't fit */
+int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *c), void *u);
+
+#endif
