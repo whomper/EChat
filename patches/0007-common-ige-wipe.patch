@@ -1,0 +1,92 @@
+From 3ffd3c6405e29f47aa45d8b9cfd2702b1ab6085f Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Sat, 12 Dec 2026 09:49:25 +0000
+Subject: [PATCH] tlscrypto: AES-256-IGE leaves nothing behind (the chaining
+ blocks, the frame)
+
+At the end of every call, both paths wipe what held the data:
+- ige030.S clears its 48-byte stack frame (the state, the last block's
+  plaintext and ciphertext) and the scratch register before it returns;
+- ige_030 wipes the chaining blocks (the last plaintext block is one) with
+  the key schedules;
+- the C path wipes its key schedule and the x, y, t and keep blocks, which
+  it never did before.
+The wipes go through ige_wipe, a volatile store the compiler can't leave
+out. tests/tlscrypto and tests/tlsovl pass as before (the assembly makes
+all 62 calls).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/atari/ige030.S  |  9 +++++++++
+ common/src/tlscrypto.c | 21 +++++++++++++++++++--
+ 2 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/common/atari/ige030.S b/common/atari/ige030.S
+index 5d373a6..abbe10d 100644
+--- a/common/atari/ige030.S
++++ b/common/atari/ige030.S
+@@ -156,6 +156,15 @@ ige030_enc:
+ 	subq.l	#1,NBLK(%sp)
+ 	bne	.Leblock
+ .Ldone:
++	| the frame held the state, the last block's plaintext and ciphertext:
++	| wiped before it is given back, as the scratch register that last held them
++	moveq	#0,%d0
++	move.l	%sp,%a0
++	moveq	#11,%d1			| 12 longs: the 48 bytes
++.Lwipe:
++	move.l	%d0,(%a0)+
++	dbra	%d1,.Lwipe
++	moveq	#0,%d1
+ 	lea	48(%sp),%sp
+ 	movem.l	(%sp)+,%d2-%d7/%a2-%a6
+ 	rts
+diff --git a/common/src/tlscrypto.c b/common/src/tlscrypto.c
+index cc0566d..51ff61e 100644
+--- a/common/src/tlscrypto.c
++++ b/common/src/tlscrypto.c
+@@ -80,6 +80,8 @@ void tlsc_sha512(const void *d, size_t n, unsigned char out[64])
+ /* ---- AES-256-IGE: BearSSL's aes_big a block at a time (on a 68030,
+    ige_030 at the end of this file) ----
+    (c_i = E(p_i ^ c_{i-1}) ^ p_{i-1}; c_0 = iv[0..15], p_0 = iv[16..31]) */
++static void ige_wipe(void *p, size_t n);
++
+ void tlsc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsigned char *data, size_t n,
+ 		  int encrypt)
+ {
+@@ -121,6 +123,12 @@ void tlsc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsig
+ 			memcpy(y, b, 16);
+ 		}
+ 	}
++	/* the key schedule and the last blocks, plaintext among them, don't stay behind */
++	ige_wipe(&k, sizeof k);
++	ige_wipe(x, 16);
++	ige_wipe(y, 16);
++	ige_wipe(t, 16);
++	ige_wipe(keep, 16);
+ }
+ 
+ /* ---- the exponentiation ---- */
+@@ -374,7 +382,16 @@ static void ige_030(const unsigned char key[32], const unsigned char iv[32], uns
+ 			memcpy(dk + 4 * u, k.d.skey + 4 * (r - u), 16);
+ 		ige030_dec(dk, r, ch + 16, ch, data, n / 16);
+ 	}
+-	memset(&k, 0, sizeof k);
+-	memset(dk, 0, sizeof dk);
++	ige_wipe(&k, sizeof k);
++	ige_wipe(dk, sizeof dk);
++	ige_wipe(ch, sizeof ch);	/* the chaining blocks: the last plaintext block is one */
+ }
+ #endif
++
++/* a wipe the compiler can't leave out as a store nothing reads */
++static void ige_wipe(void *p, size_t n)
++{
++	volatile unsigned char *v = p;
++	while (n--)
++		*v++ = 0;
++}
+-- 
+2.43.0
+
