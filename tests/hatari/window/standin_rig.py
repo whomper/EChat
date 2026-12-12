@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 AERA | Erez Yaary
+"""The window against tests/standin's stand-in DC: ECHATT.PRG (the rigs' build,
+which knows the stand-in's key) in Hatari through FAKESTNG, driven from the
+keyboard as a user would:
+  - signing in: a phone number, a wrong code (refused, asked again), the right
+    one (22222), a new account's name;
+  - the chat list's rows (Atari Club pinned with one unread; the broadcast
+    channel left out);
+  - Ann's chat opened from the list, her messages and ours with the reply
+    between them, a reply typed and sent, confirmed, and her answer pushed;
+  - a second start finds itself signed in.
+It reads the window's NatFeats lines (ECHAT status, ask, row, open, msg,
+sent) and leaves a screenshot of each step in WORK.
+
+    standin_rig.py WORK [MACHINE...] [--transport tcp|http]   (default Falcon-4, tcp)
+
+Make first: make -C atari (build/atari/ECHATT.PRG).
+"""
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(HERE, "..", "..", "..")
+COMMON = os.path.join(ROOT, "common")
+sys.path.insert(0, os.path.join(COMMON, "tools"))
+sys.path.insert(0, os.path.join(ROOT, "tests", "standin"))
+import machines  # noqa: E402
+import standin  # noqa: E402
+
+SCAN = {c: 0x10 + i for i, c in enumerate("qwertyuiop")}
+SCAN.update({c: 0x1e + i for i, c in enumerate("asdfghjkl")})
+SCAN.update({c: 0x2c + i for i, c in enumerate("zxcvbnm")})
+SCAN.update({str(d): 0x02 + (d - 1) for d in range(1, 10)})
+SCAN.update({"0": 0x0b, " ": 0x39, ",": 0x33, ".": 0x34, "+": 0x0d})
+RETURN, TAB, DOWN, UP, ESC = 0x1c, 0x0f, 0x50, 0x48, 0x01
+
+INF = """[OPTIONS]\r
+NATFEATS=1\r
+[SERVICES]\r
+TELEGRAM=1\r
+[TELEGRAM]\r
+TRANSPORT=%s\r
+TEST=0\r
+SERVER=127.0.0.1:%d\r
+"""
+
+
+def opt(name, default):
+    if name in sys.argv:
+        i = sys.argv.index(name)
+        v = sys.argv[i + 1]
+        del sys.argv[i:i + 2]
+        return v
+    return default
+
+
+class Rig:
+    def __init__(self, w, spec, transport, port):
+        self.w = w
+        self.hd = os.path.join(w, "hd")
+        self.shots = os.path.join(w, "shots")
+        self.fifo = os.path.join(w, "cmd.fifo")
+        self.log = os.path.join(w, "hatari.log")
+        self.notes = []
+        self.ok = True
+        self.seen = 0
+        os.makedirs(self.hd, exist_ok=True)
+        os.makedirs(self.shots, exist_ok=True)
+        shutil.copy(os.path.join(ROOT, "build", "atari", "ECHATT.PRG"), os.path.join(self.hd, "ECHAT.PRG"))
+        shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "TLS.OVL"))
+        with open(os.path.join(self.hd, "ECHAT.INF"), "w", newline="") as f:
+            f.write(INF % (transport, port))
+        self.m = machines.Machine(spec, self.hd)
+
+    def start(self):
+        net = self.m.network()
+        if os.path.exists(self.fifo):
+            os.remove(self.fifo)
+        disp = ":%d" % (70 + os.getpid() % 20)
+        self.x = machines.xvfb(disp)
+        env = self.m.env(dict(os.environ, DISPLAY=disp, SDL_VIDEODRIVER="x11"))
+        args = ["hatari"] + self.m.args() + net + [
+            "--natfeats", "yes", "--cmd-fifo", self.fifo, "--screenshot-dir", self.shots, "--log-level", "warn",
+            "--statusbar", "no", "--borders", "no", "--zoom", "1", "--sound", "off", "--auto", "C:\\ECHAT.PRG"]
+        self.p = subprocess.Popen(args, env=env, stdout=open(self.log, "a"), stderr=subprocess.STDOUT)
+        self.seen = len(self.lines())
+
+    def stop(self):
+        self.p.kill()
+        self.p.wait()
+        self.m.stop()
+        machines.xvfb_stop(self.x)
+
+    def cmd(self, *a):
+        with open(self.fifo, "w") as f:
+            f.write(" ".join(a) + "\n")
+        time.sleep(0.15)
+
+    def key(self, scan, shift=False):
+        if shift:
+            self.cmd("hatari-event keydown 42")
+        self.cmd("hatari-event keypress 0x%02x" % scan)
+        if shift:
+            self.cmd("hatari-event keyup 42")
+
+    def type(self, text):
+        for c in text:
+            self.key(SCAN[c.lower()], shift=c.isupper())
+
+    def shot(self, name):
+        before = set(os.listdir(self.shots))
+        self.cmd("hatari-shortcut screenshot")
+        time.sleep(1.5)
+        new = sorted(set(os.listdir(self.shots)) - before)
+        if new:
+            os.rename(os.path.join(self.shots, new[-1]), os.path.join(self.shots, name + ".png"))
+
+    def lines(self):
+        try:
+            return [l.rstrip() for l in open(self.log, errors="replace") if l.startswith("ECHAT ")]
+        except FileNotFoundError:
+            return []
+
+    def wait(self, pred, secs=120):
+        """the next window line from here on that pred accepts, or None"""
+        end = time.time() + secs
+        while time.time() < end and self.p.poll() is None:
+            ls = self.lines()
+            for i in range(self.seen, len(ls)):
+                print("  " + ls[i])
+                if pred(ls[i]):
+                    self.seen = i + 1
+                    return ls[i]
+            self.seen = len(ls)
+            time.sleep(0.5)
+        return None
+
+    def expect(self, cond, what):
+        self.notes.append(("ok: " if cond else "NOT: ") + what)
+        self.ok = self.ok and bool(cond)
+
+
+def run(work, spec, transport):
+    w = os.path.join(work, spec.replace(":", "-") + "-standin")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    standin.LOG = open(os.path.join(work, "standin.log"), "a")
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    print("ECHATT on %s, %s to the stand-in" % (r.m.describe(), transport))
+    r.start()
+    try:
+        # 1. signing in
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone")), "asked for the phone number")
+        r.shot("1-phone")
+        r.type("999662" + time.strftime("%M%S"))
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
+        r.type("11111")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT alert") and "code" in l, 60), "a wrong code refused")
+        r.key(RETURN)                               # the alert's OK
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code again")
+        r.type("22222")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask name"), 60), "a new account's name asked")
+        r.shot("2-name")
+        r.type("Ada")
+        r.key(TAB)
+        r.type("Lovelace")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT status Signed in", 60), "signed in")
+        # 2. the chat list
+        rows = []
+        while True:
+            l = r.wait(lambda l: l.startswith("ECHAT row "), 15)
+            if not l:
+                break
+            rows.append(l)
+        r.shot("3-list")
+        r.expect(any("Atari Club" in l and " 1 " in l for l in rows), "Atari Club's row, one unread")
+        r.expect(any("Ann Levi" in l for l in rows), "Ann's row")
+        r.expect(not any("Falcon News" in l for l in rows), "the broadcast channel left out")
+        # 3. Ann's chat: down the list to her row, Return
+        titles = []
+        for l in rows:
+            t = l.split(" ", 5)[5] if len(l.split(" ", 5)) > 5 else ""
+            if t not in titles:
+                titles.append(t)
+        for _ in range(titles.index("Ann Levi") if "Ann Levi" in titles else 0):
+            r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open") and "u2001" in l, 30), "Ann's chat opened")
+        msgs = []
+        while True:
+            l = r.wait(lambda l: l.startswith("ECHAT msg "), 10)
+            if not l:
+                break
+            msgs.append(l)
+        r.expect(any(l.startswith("ECHAT msg 10 out 9 ") for l in msgs), "ours, a reply to her 9")
+        r.expect(any(l.startswith("ECHAT msg 11 in ") for l in msgs), "her last")
+        r.shot("4-chat")
+        # 4. a message sent: typed into the reply line, Return
+        r.type("Hello from the Atari")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT sent", 30), "sent")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " out " in l and "Hello from the Atari" in l, 30),
+                 "confirmed, our line in the chat")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " in " in l and "Got it: Hello" in l, 30),
+                 "her answer, pushed")
+        r.shot("5-answered")
+    finally:
+        r.stop()
+    # 5. a second start: signed in with the kept key
+    r.start()
+    try:
+        r.expect(r.wait(lambda l: l == "ECHAT status Signed in" or l.startswith("ECHAT ask"), 120) ==
+                 "ECHAT status Signed in", "the second start signed in, with no question")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT row "), 30), "its chat list")
+        r.shot("6-again")
+    finally:
+        r.stop()
+    for n in r.notes:
+        print("  " + n)
+    print("  screenshots: %s" % r.shots)
+    return r.ok
+
+
+def main():
+    transport = opt("--transport", "tcp")
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    specs = sys.argv[2:] or ["Falcon-4"]
+    bad = [s for s in specs if not run(sys.argv[1], s, transport)]
+    print("window with the stand-in: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
+    sys.exit(1 if bad else 0)
+
+
+main()

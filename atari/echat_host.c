@@ -56,6 +56,16 @@ static const char *h_setting(const char *name)
 	for (i = 0; i < SETS; i++)
 		if (set_name[i][0] && !strcmp(set_name[i], name))
 			return set_val[i];
+#ifdef TG_STANDIN
+	/* the rigs' build (ECHATT.PRG): tests/standin's DC, its key and a made-up api_id it takes;
+	   a released EChat has none of this */
+	if (!strcmp(name, "standin"))
+		return "1";
+	if (!strcmp(name, "api_id"))
+		return "12345";
+	if (!strcmp(name, "api_hash"))
+		return "0123456789abcdef0123456789abcdef";
+#endif
 	return "";
 }
 

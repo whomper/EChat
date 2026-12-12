@@ -48,7 +48,23 @@ PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version
 HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
            $(COMMON)/src/*.h $(COMMON)/ui/*.h ../ui/*.h)
 
-all: $(O)/ECHAT.PRG $(O)/TGNET.TOS
+all: $(O)/ECHAT.PRG $(O)/TGNET.TOS $(O)/ECHATT.PRG
+
+# ECHATT.PRG: the rigs' build, ECHAT.PRG with tests/standin's DC (its RSA key,
+# a made-up api_id): only the files that know of it are built again
+# (-DTG_STANDIN). Never in a release (make dist takes ECHAT.PRG alone)
+STOBJS  := $(patsubst $(O)/mtp.o,$(O)/st/mtp.o,$(patsubst $(O)/tg_net.o,$(O)/st/tg_net.o,\
+           $(patsubst $(O)/echat_host.o,$(O)/st/echat_host.o,$(PRGOBJS))))
+$(O)/ECHATT.PRG: $(O)/echatt.elf $(COMMON)/tools/elf2tos.py
+	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
+$(O)/echatt.elf: $(STOBJS) $(COMMON)/atari/link.ld
+	$(CC) $(LDFLAGS) -o $@ $(STOBJS) -lgcc
+$(O)/st/%.o: $(TG)/%.c $(HDRS) ../tests/standin/standin_key.h | $(O)
+	@mkdir -p $(O)/st
+	$(CC) $(CFLAGS) -DTG_STANDIN -c -o $@ $<
+$(O)/st/%.o: %.c $(HDRS) | $(O)
+	@mkdir -p $(O)/st
+	$(CC) $(CFLAGS) -DTG_STANDIN -c -o $@ $<
 
 # ECHAT.PRG: fast load, program and memory in TT RAM where there is some
 $(O)/ECHAT.PRG: $(O)/echat.elf $(COMMON)/tools/elf2tos.py
