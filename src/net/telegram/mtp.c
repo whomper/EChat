@@ -37,13 +37,16 @@ static void note(MTP *m, const char *msg)
 }
 
 /* ---------------- the random pool ----------------
-   TLS.OVL's random bytes cost much more for each call than for each byte,
-   so they are drawn a 256-byte block at a time, in a turn of the adapter's
-   own (mtp_pool_fill), and used up by the messages: their ids, padding,
-   nonces. Bytes handed out are wiped and never handed out again; a need
-   the pool can't meet whole is drawn from TLS.OVL at once. */
-static unsigned char pool[MTP_POOL_BLOCK + MTP_POOL_BLOCK / 2];	/* a block, and what is left of the last */
+   TLS.OVL's random bytes cost much more for each call than for each byte
+   (the entropy and the DRBG's update: about 65 ms on a Falcon for one call
+   of 256 bytes), so they are drawn MTP_POOL_STEP bytes at a time, each in
+   a turn of the adapter's own (mtp_pool_fill), from when the pool falls to
+   half until it is nearly full, and used up by the messages: their ids,
+   padding, nonces. Bytes handed out are wiped and never handed out again;
+   a need the pool can't meet whole is drawn from TLS.OVL at once. */
+static unsigned char pool[MTP_POOL_SIZE];
 static size_t pool_pos, pool_len;
+static int pool_filling;
 
 void mtp_random(void *out, size_t n)
 {
@@ -58,25 +61,31 @@ void mtp_random(void *out, size_t n)
 
 int mtp_pool_low(void)
 {
-	return sizeof pool - (pool_len - pool_pos) >= MTP_POOL_BLOCK;
+	size_t have = pool_len - pool_pos;
+	if (have <= MTP_POOL_SIZE / 2)
+		pool_filling = 1;
+	else if (have + MTP_POOL_STEP > MTP_POOL_SIZE)
+		pool_filling = 0;
+	return pool_filling;
 }
 
 void mtp_pool_fill(void)
 {
 	size_t have = pool_len - pool_pos;
-	if (sizeof pool - have < MTP_POOL_BLOCK)
+	if (have + MTP_POOL_STEP > MTP_POOL_SIZE)
 		return;
 	memmove(pool, pool + pool_pos, have);
 	memset(pool + have, 0, sizeof pool - have);
 	pool_pos = 0;
-	mc_random(pool + have, MTP_POOL_BLOCK);
-	pool_len = have + MTP_POOL_BLOCK;
+	mc_random(pool + have, MTP_POOL_STEP);
+	pool_len = have + MTP_POOL_STEP;
 }
 
 void mtp_pool_wipe(void)
 {
 	memset(pool, 0, sizeof pool);
 	pool_pos = pool_len = 0;
+	pool_filling = 0;
 }
 
 void mtp_init(MTP *m, int dc, int test)

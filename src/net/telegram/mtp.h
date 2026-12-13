@@ -89,10 +89,12 @@ int mtp_key_waits(const MTP_KEYJOB *j);
 /* a new session (a new session_id; the key and salt kept) */
 void mtp_new_session(MTP *m);
 
-/* random bytes from the pool (mtp.c): mtp_pool_fill draws a block from
-   TLS.OVL, one call, in a turn that does nothing else, when mtp_pool_low
-   says there is room for one; mtp_random hands bytes out, each once */
-#define MTP_POOL_BLOCK 256
+/* random bytes from the pool (mtp.c): mtp_pool_fill draws MTP_POOL_STEP
+   bytes from TLS.OVL, one call, in a turn that does nothing else, while
+   mtp_pool_low says the pool is filling (from half to nearly full);
+   mtp_random hands bytes out, each once */
+#define MTP_POOL_SIZE 384	/* the random pool (mtp.c) */
+#define MTP_POOL_STEP 64	/* drawn in one turn */
 void mtp_random(void *out, size_t n);
 int mtp_pool_low(void);
 void mtp_pool_fill(void);
