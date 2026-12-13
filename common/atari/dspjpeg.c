@@ -110,8 +110,7 @@ static void sup_put24(void)
 		if (!(HISR & 2) && !wait_bit(2))
 			return;
 		HTXH = b[0];
-		HTXM = b[1];
-		HTXL = b[2];
+		HTX16 = *(const unsigned short *)(b + 1);	/* M and L in one (the 68030 reads it unaligned) */
 		b += 3;
 	}
 }
@@ -407,4 +406,4 @@ const PIC_DSP dspjpeg_port = { begin, end, put, put16, putpx, get16, get24, put2
 #else
 const PIC_DSP dspjpeg_port = { begin, end, put, put16, putpx, get16, get24, 0 };	/* no PNG: no put24 */
 #endif
-const PIC_DSP dspjpeg_port_jpeg = { begin_jpeg, end, put, put16, putpx, get16, get24 };
+const PIC_DSP dspjpeg_port_jpeg = { begin_jpeg, end, put, put16, putpx, get16, get24, 0 };	/* JPEG only: no put24 */
