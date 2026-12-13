@@ -21,6 +21,24 @@ void mc_sha256(const void *a, size_t alen, const void *b, size_t blen, const voi
 {
 	tlsc_sha256(a, alen, b, blen, c, clen, out);
 }
+/* common's tlscrypto.c is linked as it is here: its pieces always work */
+int mc_test_no_pieces;		/* the tests: as with a TLS.OVL older than 1.31 */
+int mc_sha256_pieces(void)
+{
+	return !mc_test_no_pieces;
+}
+void mc_sha256_begin(MC_SHA256 *s)
+{
+	tlsc_sha256_begin((TLSC_SHA256 *)s);
+}
+void mc_sha256_update(MC_SHA256 *s, const void *d, size_t n)
+{
+	tlsc_sha256_update((TLSC_SHA256 *)s, d, n);
+}
+void mc_sha256_end(MC_SHA256 *s, unsigned char out[32])
+{
+	tlsc_sha256_end((TLSC_SHA256 *)s, out);
+}
 void mc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsigned char *data, size_t n,
 		int encrypt)
 {

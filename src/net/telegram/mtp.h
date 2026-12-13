@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "mtp_keys.h"
+#include "mtp_crypto.h"
 
 #define MTP_DH_EXP_BITS 320		/* the secret exponent (decided 10 Dec 2026); 2048 = the specification */
 /* the largest packet either way; two buffers of it are static. 1 MB fits any
@@ -22,6 +23,18 @@
 #ifndef MTP_MAXPACKET
 #define MTP_MAXPACKET (1024 * 1024 + 4096)
 #endif
+
+/* a received packet being opened in slices (mtp_open_begin, mtp_open_step):
+   decrypted in place, its msg_key's hash taken as it goes */
+typedef struct {
+	unsigned char *buf;		/* the packet, as it came: auth_key_id, msg_key, then the encrypted part */
+	size_t len, done;		/* the encrypted part's bytes; of them decrypted */
+	unsigned char key[32];
+	unsigned char iv[32];		/* the chain: the last ciphertext block, the last plaintext block */
+	MC_SHA256 sha;			/* auth_key[96..127], then the plaintext so far */
+	int pieces;			/* the hash taken in pieces (else in one at the end: an older TLS.OVL) */
+	int on;
+} MTP_RX;
 
 typedef struct {
 	/* the caller's: one whole packet to the transport (0 on success) */
@@ -45,6 +58,8 @@ typedef struct {
 	/* what the last mtp_open gave */
 	uint64_t in_msg_id;
 	uint32_t in_seq;
+
+	MTP_RX rx;			/* the packet being opened */
 
 	unsigned long dh_ms[2];		/* the two exponentiations' times, for the log and TGBENCH */
 	char err[160];
@@ -104,6 +119,17 @@ void mtp_pool_wipe(void);
 int mtp_send(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id);
 /* a packet that came, checked and decrypted in place: its body at *body, *n bytes */
 int mtp_open(MTP *m, unsigned char *pkt, size_t len, unsigned char **body, size_t *n);
+/* the same in slices (a 64 KB file part is seconds of a 68030's AES and
+   SHA-256): begin takes the packet (it stays where it is until the end;
+   0, or -1 with m->err), then each step decrypts and hashes up to `bytes`
+   more (a multiple of 16; at least 16): 0 for more, 1 when it is whole and
+   its msg_key, session, length and padding have been checked (*body, *n
+   as mtp_open's), -1 when it is refused. Nothing of it is given before the
+   last step's checks, so a forged packet costs only the time */
+int mtp_open_begin(MTP *m, unsigned char *pkt, size_t len);
+int mtp_open_step(MTP *m, size_t bytes, unsigned char **body, size_t *n);
+/* a packet being opened let go (its connection closed) */
+void mtp_open_cancel(MTP *m);
 /* a new msg_id now (for the caller's containers) */
 uint64_t mtp_msg_id(MTP *m);
 

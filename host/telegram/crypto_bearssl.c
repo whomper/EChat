@@ -31,6 +31,27 @@ void mc_sha256(const void *a, size_t alen, const void *b, size_t blen, const voi
 	br_sha256_out(&x, out);
 }
 
+/* SHA-256 in pieces: BearSSL's context in the caller's MC_SHA256 */
+typedef char mc_sha256_fits[sizeof(br_sha256_context) <= sizeof(MC_SHA256) ? 1 : -1];
+int mc_test_no_pieces;		/* the tests: as with a TLS.OVL older than 1.31 */
+int mc_sha256_pieces(void)
+{
+	return !mc_test_no_pieces;
+}
+void mc_sha256_begin(MC_SHA256 *s)
+{
+	br_sha256_init((br_sha256_context *)s);
+}
+void mc_sha256_update(MC_SHA256 *s, const void *d, size_t n)
+{
+	br_sha256_update((br_sha256_context *)s, d, n);
+}
+void mc_sha256_end(MC_SHA256 *s, unsigned char out[32])
+{
+	br_sha256_out((br_sha256_context *)s, out);
+	memset(s, 0, sizeof *s);
+}
+
 /* one AES block through BearSSL's CBC with a zero IV: plain ECB */
 static void block(const void *keys, int enc, unsigned char b[16])
 {

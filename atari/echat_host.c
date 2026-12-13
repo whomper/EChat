@@ -24,6 +24,7 @@
 #include "ctime.h"
 #include "secret.h"
 #include "tlscrypto.h"
+#include "tlsovl.h"
 #include "net.h"
 #include "mtp_crypto.h"
 #include "echat_host.h"
@@ -295,6 +296,41 @@ void mc_sha256(const void *a, size_t alen, const void *b, size_t blen, const voi
 	       unsigned char out[32])
 {
 	tlsc_sha256(a, alen, b, blen, c, clen, out);
+}
+
+/* SHA-256 in pieces: TLS.OVL 1.31's. With an older one mtp.c hashes a
+   packet in one piece (the hub's decision: by the version, no call of its
+   own for each feature); asked once TLS.OVL is there, and kept */
+int mc_sha256_pieces(void)
+{
+	static int known, have;
+	if (!known && tlsc_have()) {
+		const char *v = tls_ovl_version();
+		long major = 0, minor = 0;
+		while (*v >= '0' && *v <= '9')
+			major = major * 10 + (*v++ - '0');
+		if (*v == '.')
+			for (v++; *v >= '0' && *v <= '9'; v++)
+				minor = minor * 10 + (*v - '0');
+		have = major > 1 || (major == 1 && minor >= 31);
+		known = 1;
+	}
+	return have;
+}
+
+void mc_sha256_begin(MC_SHA256 *s)
+{
+	tlsc_sha256_begin((TLSC_SHA256 *)s);
+}
+
+void mc_sha256_update(MC_SHA256 *s, const void *d, size_t n)
+{
+	tlsc_sha256_update((TLSC_SHA256 *)s, d, n);
+}
+
+void mc_sha256_end(MC_SHA256 *s, unsigned char out[32])
+{
+	tlsc_sha256_end((TLSC_SHA256 *)s, out);
 }
 
 void mc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsigned char *data, size_t n,

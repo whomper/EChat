@@ -616,36 +616,98 @@ int mtp_send(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id)
 	return m->send(m->ctx, buf, 24 + plain) ? fail(m, "the connection closed") : 0;
 }
 
-int mtp_open(MTP *m, unsigned char *buf, size_t len, unsigned char **body, size_t *n)
+void mtp_open_cancel(MTP *m)
 {
-	unsigned char msg_key_large[32], key[32], iv[32];
-	size_t plain;
-	uint32_t dlen;
+	memset(&m->rx, 0, sizeof m->rx);
+}
+
+int mtp_open_begin(MTP *m, unsigned char *buf, size_t len)
+{
+	MTP_RX *x = &m->rx;
 	TLR r;
+	mtp_open_cancel(m);
 	if (len < 24 + 32 || (len - 24) % 16)
 		return fail(m, "an encrypted message of the wrong size");
 	tlr_init(&r, buf, len);
 	if (tlr_long(&r) != m->auth_key_id)
 		return fail(m, "a message for another auth key");
-	plain = len - 24;
-	mtp_kdf2(m->auth_key, buf + 8, 8, key, iv);
-	mc_aes_ige(key, iv, buf + 24, plain, 0);
+	x->buf = buf;
+	x->len = len - 24;
+	mtp_kdf2(m->auth_key, buf + 8, 8, x->key, x->iv);
+	/* msg_key = SHA-256(auth_key[88+8 .. +32], plaintext)[8..23]: begun now,
+	   each slice's plaintext added as it is decrypted */
+	x->pieces = mc_sha256_pieces();
+	if (x->pieces) {
+		mc_sha256_begin(&x->sha);
+		mc_sha256_update(&x->sha, m->auth_key + 88 + 8, 32);
+	}
+	x->on = 1;
+	return 0;
+}
+
+int mtp_open_step(MTP *m, size_t bytes, unsigned char **body, size_t *n)
+{
+	MTP_RX *x = &m->rx;
+	unsigned char msg_key_large[32], last[16], *p, *plain;
+	size_t k, len;
+	uint32_t dlen, seq;
+	uint64_t id;
+	int wrong;
+	TLR r;
+	if (!x->on)
+		return fail(m, "no message being read");
+	k = x->len - x->done;
+	bytes &= ~(size_t)15;
+	if (bytes < 16)
+		bytes = 16;
+	if (k > bytes)
+		k = bytes;
+	/* this slice: decrypted in place, the chain carried to the next (IGE's
+	   iv is the previous ciphertext block, then the previous plaintext block) */
+	p = x->buf + 24 + x->done;
+	memcpy(last, p + k - 16, 16);
+	mc_aes_ige(x->key, x->iv, p, k, 0);
+	memcpy(x->iv, last, 16);
+	memcpy(x->iv + 16, p + k - 16, 16);
+	if (x->pieces)
+		mc_sha256_update(&x->sha, p, k);
+	x->done += k;
+	if (x->done < x->len)
+		return 0;
+
+	/* whole: nothing of it is used until these checks pass */
+	plain = x->buf + 24;
+	len = x->len;
+	if (x->pieces)
+		mc_sha256_end(&x->sha, msg_key_large);
+	else
+		mc_sha256(m->auth_key + 88 + 8, 32, plain, len, 0, 0, msg_key_large);
+	wrong = memcmp(msg_key_large + 8, x->buf + 8, 16) != 0;
+	mtp_open_cancel(m);
 	/* msg_key must be what this plaintext gives (the MTProto 2.0 check) */
-	mc_sha256(m->auth_key + 88 + 8, 32, buf + 24, plain, 0, 0, msg_key_large);
-	if (memcmp(msg_key_large + 8, buf + 8, 16))
+	if (wrong)
 		return fail(m, "a message whose msg_key is wrong");
-	tlr_init(&r, buf + 24, plain);
+	tlr_init(&r, plain, len);
 	tlr_long(&r);					/* the salt: the server's, not checked */
 	if (tlr_long(&r) != m->session_id)
 		return fail(m, "a message for another session");
-	m->in_msg_id = tlr_long(&r);
-	m->in_seq = tlr_int(&r);
+	id = tlr_long(&r);
+	seq = tlr_int(&r);
 	dlen = tlr_int(&r);
-	if (r.err || dlen % 4 || dlen > plain - 32 || plain - 32 - dlen < 12 || plain - 32 - dlen > 1024)
+	if (r.err || dlen % 4 || dlen > len - 32 || len - 32 - dlen < 12 || len - 32 - dlen > 1024)
 		return fail(m, "a message whose length or padding is wrong");
-	if ((m->in_msg_id & 3) != 1 && (m->in_msg_id & 3) != 3)
+	if ((id & 3) != 1 && (id & 3) != 3)
 		return fail(m, "a server message id of the wrong parity");
-	*body = buf + 24 + 32;
+	m->in_msg_id = id;
+	m->in_seq = seq;
+	*body = plain + 32;
 	*n = dlen;
-	return 0;
+	return 1;
+}
+
+int mtp_open(MTP *m, unsigned char *buf, size_t len, unsigned char **body, size_t *n)
+{
+	if (mtp_open_begin(m, buf, len))
+		return -1;
+	return mtp_open_step(m, len, body, n) == 1 ? 0 : -1;
 }

@@ -92,6 +92,11 @@ typedef struct {
 	   instead of waiting behind it (one request at a time on each link) */
 	TG_LINK lp;
 	int lp_linked, to_poll;
+	TG_LINK *rx_l;			/* the link whose head packet m.rx is opening */
+	unsigned char *rx_pkt;		/* that packet */
+	int rx_ready;			/* opened and checked: rx_body handled the next turn */
+	unsigned char *rx_body;
+	size_t rx_blen;
 	char server[48];
 	unsigned long budget;		/* pq's steps in one slice, fitted to the slice's time */
 	unsigned long t_key;
@@ -108,6 +113,7 @@ struct ECN {
 	const ECN_HOST *h;
 	CONN home, file;
 	int kind;			/* the transport, both connections' */
+	int rx_sliced;			/* this turn opened a slice of a big packet */
 	int said_online;
 	int resend_code;
 	unsigned char qr_mig[256];	/* a QR token to import at the account's DC, once there */
@@ -2233,6 +2239,8 @@ static int tg_start(ECN *n)
 
 static void conn_online(CONN *c)
 {
+	mtp_open_cancel(&c->m);		/* a packet half opened on the link before */
+	c->rx_ready = 0;
 	c->state = S_ONLINE;
 	c->got_salts = c->got_pong = 0;
 	c->inited = 0;
@@ -2327,26 +2335,85 @@ static void key_slices(ECN *n, CONN *c, unsigned ms)
 	}
 }
 
-/* a connection's packets read and handled; 0, or -1 when it failed */
-static int conn_read(ECN *n, CONN *c)
+/* a received packet's decryption and msg_key hash, in slices of this many
+   bytes (TLS.OVL's AES-IGE about 18 us a byte on a Falcon, its SHA-256
+   about 20: some 20 ms a slice), so that a 64 KB file part is many short
+   turns instead of seconds in one. A packet of more than one slice is
+   handled in the turn after its last slice */
+#define RX_SLICE 512
+
+/* the packet being opened (or opened, its body waiting for the next turn)
+   is still at the head of its link */
+static int rx_head(CONN *c)
+{
+	unsigned char *p;
+	size_t len;
+	return (c->rx_l == &c->l || (c->lp_linked && c->rx_l == &c->lp)) && tg_link_packet(c->rx_l, &p, &len) &&
+	       p == c->rx_pkt;
+}
+
+/* a connection's packets read and handled, a big one a slice a turn, within
+   about ms; 0, or -1 when it failed */
+static int conn_read(ECN *n, CONN *c, unsigned ms)
 {
 	unsigned char *p, *body;
 	size_t len, blen;
-	TG_LINK *l = &c->l;
+	unsigned long t0 = n->h->ms();
+	TG_LINK *l;
+	int r, big;
 	for (;;) {
 		if (c->state != S_ONLINE)
 			break;
-		if (!tg_link_packet(&c->l, &p, &len)) {	/* the call link's, then the poll's */
-			if (!c->lp_linked || !tg_link_packet(&c->lp, &p, &len))
-				break;
-			l = &c->lp;
-		} else {
-			l = &c->l;
+		if ((c->m.rx.on || c->rx_ready) && !rx_head(c)) {
+			mtp_open_cancel(&c->m);
+			c->rx_ready = 0;
 		}
-		if (mtp_open(&c->m, p, len, &body, &blen)) {
+		if (c->rx_ready) {	/* opened and checked at the end of the turn before: handled now */
+			c->rx_ready = 0;
+			handle_body(n, c, c->rx_body, c->rx_blen, c->m.in_msg_id, c->m.in_seq, 0);
+			tg_link_drop(c->rx_l);
+			if (n->h->ms() - t0 >= ms / 2)
+				break;
+			continue;
+		}
+		if (!c->m.rx.on) {
+			if (n->h->ms() - t0 >= ms / 2)
+				break;
+			if (!tg_link_packet(&c->l, &p, &len)) {	/* the call link's, then the poll's */
+				if (!c->lp_linked || !tg_link_packet(&c->lp, &p, &len))
+					break;
+				l = &c->lp;
+			} else {
+				l = &c->l;
+			}
+			c->rx_l = l;
+			c->rx_pkt = p;
+			if (mtp_open_begin(&c->m, p, len)) {
+				tg_link_drop(l);
+				conn_failed(n, c, c->m.err);
+				return -1;
+			}
+		}
+		l = c->rx_l;
+		big = c->m.rx.len > RX_SLICE;
+		r = mtp_open_step(&c->m, RX_SLICE, &body, &blen);
+		if (r < 0) {
 			tg_link_drop(l);
 			conn_failed(n, c, c->m.err);
 			return -1;
+		}
+		if (big)
+			n->rx_sliced = 1;	/* this turn's time is the packet's */
+		if (r == 1 && big) {		/* its last slice: what it says, the next turn */
+			c->rx_ready = 1;
+			c->rx_body = body;
+			c->rx_blen = blen;
+			break;
+		}
+		if (r == 0) {
+			if (n->h->ms() - t0 >= ms / 2)
+				break;
+			continue;
 		}
 		handle_body(n, c, body, blen, c->m.in_msg_id, c->m.in_seq, 0);
 		tg_link_drop(l);
@@ -2355,9 +2422,9 @@ static int conn_read(ECN *n, CONN *c)
 	return 0;
 }
 
-static void session_slices(ECN *n)
+static void session_slices(ECN *n, unsigned ms)
 {
-	if (conn_read(n, &n->home))
+	if (conn_read(n, &n->home, ms))
 		return;
 	state_save(n, 0);
 	if (n->home.got_salts && n->home.got_pong && !n->said_online) {
@@ -2470,8 +2537,8 @@ static int conn_step(ECN *n, CONN *c, unsigned ms)
 	if (c->state == S_KEY)
 		key_slices(n, c, ms ? ms : 20);
 	else if (home)
-		session_slices(n);
-	else if (conn_read(n, c))
+		session_slices(n, ms ? ms : 20);
+	else if (conn_read(n, c, ms ? ms : 20))
 		return -1;
 	if ((c->state == S_KEY || c->state == S_ONLINE) && tg_link_step(&c->l)) {
 		conn_failed(n, c, c->l.why);
@@ -2516,7 +2583,10 @@ static void file_step(ECN *n, unsigned ms)
 		file_close(n);
 		return;
 	}
-	if (n->kind == LINK_HTTP && waiting && tg_link_idle(&c->l))
+	/* the poll only while nothing that came is still being read: an answer
+	   being opened in slices may be the one awaited, and the next call
+	   would queue behind the poll */
+	if (n->kind == LINK_HTTP && waiting && tg_link_idle(&c->l) && !c->m.rx.on && !c->rx_ready)
 		http_wait(c);
 }
 
@@ -2549,8 +2619,11 @@ static void tg_step(ECN *n, unsigned ms)
 		n->wait_until = 0;
 		ask(n, a, "");
 	}
+	n->rx_sliced = 0;
 	if (conn_step(n, &n->home, ms))
 		return;
+	if (n->rx_sliced)
+		return;		/* the turn went on a slice of home's packet: the file connection's next */
 	file_step(n, ms);
 }
 
