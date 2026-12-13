@@ -15,6 +15,9 @@
  *                             DSP and on the 68030, to 4, 16 and 256
  *                             colours, at its size and at 61 x 37: the
  *                             same pens to the bit; prints how many
+ *   test_pic -T A W H B W H   (test_pic_dsp, test_pic_tjdsp) A's DSP
+ *                             decode stopped at each of its turns, B
+ *                             decoded after each: still on the DSP
  *   test_pic -r FILE...       robustness: each file cut short at many
  *                             lengths and with bytes changed, decoded at
  *                             three sizes (AddressSanitizer and UBSan
@@ -632,6 +635,9 @@ static int gsame(int argc, char **argv)
 #ifdef PIC_OVL_BUILD
 static int steps(int argc, char **argv);
 #endif
+#ifdef WITH_DSP_SIM
+static int stop_then(int argc, char **argv);
+#endif
 
 static int run(int argc, char **argv)
 {
@@ -652,6 +658,8 @@ static int run(int argc, char **argv)
 		return dsame(argc - 2, argv + 2);
 	if (argc >= 2 && strcmp(argv[1], "-N") == 0)
 		return nsame(argc - 2, argv + 2);
+	if (argc >= 2 && strcmp(argv[1], "-T") == 0)
+		return stop_then(argc - 2, argv + 2);
 #endif
 #ifdef PIC_OVL_BUILD
 	if (argc >= 2 && strcmp(argv[1], "-P") == 0)
@@ -774,6 +782,105 @@ static int steps(int argc, char **argv)
 	}
 	pic_dsp_dither = 0;
 	printf("prepare in steps: %ld tried, %ld differ\n", tried, bad);
+	return bad != 0;
+}
+#endif
+
+#ifdef WITH_DSP_SIM
+/* -T A W H B W H: a DSP decode of A at W x H stopped by pic_poll at its
+   Nth turn (every N of a whole decode's, at most 48 of them spread over
+   it), each time followed by B decoded: B still on the DSP (its cycles
+   counted), the very pixels it had before any stop, and pic_dsp_failed
+   never set by a stop (EChat's photo stopped part way, after which every
+   photo went to the 68030). The first decode of all (the DSP's check
+   among it) is stopped too, at its second turn */
+static int stop_then(int argc, char **argv)
+{
+	long na, nb, total, n, step, tried = 0, bad = 0;
+	int wa, ha, wb, hb, why;
+	unsigned char *da, *db;
+	PIC *ref, *q;
+	unsigned long long c0;
+	if (argc != 6) {
+		fprintf(stderr, "test_pic -T A W H B W H\n");
+		return 2;
+	}
+	da = load(argv[0], &na);
+	db = load(argv[3], &nb);
+	wa = atoi(argv[1]);
+	ha = atoi(argv[2]);
+	wb = atoi(argv[4]);
+	hb = atoi(argv[5]);
+	if (da == NULL || db == NULL) {
+		fprintf(stderr, "can't read %s or %s\n", argv[0], argv[3]);
+		return 2;
+	}
+	pic_dsp_dither = 0;
+	/* the first decode, stopped in the DSP's check or just after it */
+	polls = 0;
+	stop_at = 2;
+	pic_poll = count_poll;
+	q = pic_decode(da, na, wa, ha, 16L << 20, &why);
+	if (q != NULL || why != PIC_STOPPED) {
+		printf("FAIL the first decode not stopped (%s)\n", q != NULL ? "decoded" : pic_why_text(why));
+		bad++;
+	}
+	pic_free(q);
+	pic_poll = NULL;
+	c0 = sim_cycles;
+	ref = pic_decode(db, nb, wb, hb, 16L << 20, &why);
+	if (ref == NULL || sim_cycles == c0 || strcmp(pic_dsp_state(), "DSP") != 0 || pic_dsp_failed) {
+		printf("FAIL %s after the first decode stopped: %s, on the %s, pic_dsp_failed %d\n", argv[3],
+		       ref != NULL ? "decoded" : pic_why_text(why), pic_dsp_state(), pic_dsp_failed);
+		free(da);
+		free(db);
+		pic_free(ref);
+		return 1;
+	}
+	/* A whole: its turns */
+	polls = 0;
+	stop_at = 0;
+	pic_poll = count_poll;
+	q = pic_decode(da, na, wa, ha, 16L << 20, &why);
+	total = polls;
+	pic_free(q);
+	step = total > 48 ? total / 48 : 1;
+	for (n = 1; n <= total; n += step) {
+		PIC *b;
+		polls = 0;
+		stop_at = n;
+		pic_poll = count_poll;
+		q = pic_decode(da, na, wa, ha, 16L << 20, &why);
+		pic_poll = NULL;
+		tried++;
+		if (q != NULL || why != PIC_STOPPED) {
+			printf("FAIL %s stopped at turn %ld of %ld: %s\n", argv[0], n, total,
+			       q != NULL ? "decoded" : pic_why_text(why));
+			bad++;
+		} else if (pic_dsp_failed) {
+			printf("FAIL %s stopped at turn %ld of %ld: pic_dsp_failed set\n", argv[0], n, total);
+			bad++;
+		}
+		pic_free(q);
+		c0 = sim_cycles;
+		b = pic_decode(db, nb, wb, hb, 16L << 20, &why);
+		if (b == NULL || sim_cycles == c0 || strcmp(pic_dsp_state(), "DSP") != 0 || pic_dsp_failed ||
+		    b->w != ref->w || b->h != ref->h || memcmp(b->px, ref->px, (size_t) b->w * b->h * 2) != 0) {
+			printf("FAIL %s after %s stopped at turn %ld of %ld: %s, on the %s, pic_dsp_failed %d\n", argv[3],
+			       argv[0], n, total, b == NULL ? pic_why_text(why) : sim_cycles == c0 ? "not by the DSP" :
+			       "decoded", pic_dsp_state(), pic_dsp_failed);
+			bad++;
+			pic_free(b);
+			break;		/* (the 68030's from here on) */
+		}
+		pic_free(b);
+	}
+	pic_dsp_dither = 1;
+	printf("stopped on the DSP: %s %dx%d stopped at %ld of its %ld turns, %s %dx%d after each: %ld failed\n",
+	       argv[0], wa, ha, tried, total, argv[3], wb, hb, bad);
+	free(da);
+	free(db);
+	pic_free(ref);
 	return bad != 0;
 }
 #endif

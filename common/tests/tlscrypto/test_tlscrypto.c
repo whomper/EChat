@@ -8,7 +8,10 @@
  * nothing at all sealed; tlsc_pbkdf2 against Python's hashlib (PBKDF2-HMAC-
  * SHA512 of "password" and "salt", 1, 2 and 4096 iterations), in one step
  * and 7 at a time; tlsc_random: two calls differ, 0, 1, 31, 32, 33 and 4096
- * bytes each written whole and not a byte past (a guard after them). The ColdFire's tlsfb.ovl runs the same vector in
+ * bytes each written whole and not a byte past (a guard after them);
+ * tlsc_sha256_begin/update/end: FIPS 180-2's "abc" and the empty message,
+ * and 8195 bytes fed in pieces of 1, 63, 64, 65 and 4096 bytes, each the
+ * hash tlsc_sha256 gives of them at once, the state wiped at the end. The ColdFire's tlsfb.ovl runs the same vector in
  * tests/coldfire's test_tlsfb.
  * tlsc_aes_ige both ways against Python's (ige_vec.h, mkige.py: 3 keys, 16,
  * 32, 48, 4096 and 65536 bytes) and against BearSSL's aes_big a block at a
@@ -146,6 +149,39 @@ int main(void)
 			if (n >= 4)
 				check(zero < 4, (snprintf(what, sizeof what, "random: %u bytes, written to the end",
 							  (unsigned)n), what));
+		}
+	}
+	{
+		static const size_t pieces[] = { 1, 63, 64, 65, 4096 };
+		static unsigned char d[8195];
+		unsigned char want[32], got[32], exp[32];
+		TLSC_SHA256 s;
+		size_t i, p, at, wiped;
+		char what[80];
+		tlsc_sha256_begin(&s);
+		tlsc_sha256_update(&s, "a", 1);
+		tlsc_sha256_update(&s, "bc", 2);
+		tlsc_sha256_end(&s, got);
+		unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", exp);
+		check(memcmp(got, exp, 32) == 0, "sha256 in pieces: \"abc\" as \"a\" and \"bc\", FIPS 180-2's hash");
+		for (wiped = 1, i = 0; i < sizeof s.w / sizeof s.w[0]; i++)
+			wiped &= s.w[i] == 0;
+		check(wiped, "sha256 in pieces: the state wiped at the end");
+		tlsc_sha256_begin(&s);
+		tlsc_sha256_end(&s, got);
+		unhex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", exp);
+		check(memcmp(got, exp, 32) == 0, "sha256 in pieces: nothing fed, the empty message's hash");
+		for (i = 0; i < sizeof d; i++)
+			d[i] = (unsigned char)(i * 131 + (i >> 8));
+		tlsc_sha256(d, sizeof d, 0, 0, 0, 0, want);
+		for (p = 0; p < sizeof pieces / sizeof pieces[0]; p++) {
+			tlsc_sha256_begin(&s);
+			for (at = 0; at < sizeof d; at += pieces[p])
+				tlsc_sha256_update(&s, d + at, sizeof d - at < pieces[p] ? sizeof d - at : pieces[p]);
+			tlsc_sha256_end(&s, got);
+			snprintf(what, sizeof what, "sha256 in pieces: %u bytes %u at a time, tlsc_sha256's hash",
+				 (unsigned)sizeof d, (unsigned)pieces[p]);
+			check(memcmp(got, want, 32) == 0, what);
 		}
 	}
 	ige_tests();

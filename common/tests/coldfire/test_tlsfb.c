@@ -492,6 +492,37 @@ static void aead_check(void)
 	check(ov->aead(key, nonce, aad, 12, buf, 114, tag, 0) == -1, "aead: a byte changed: refused");
 }
 
+/* TLS.OVL 1.31's SHA-256 in pieces, the overlay's own code (tests/tlscrypto
+   has it here and as 68030 code): 8195 bytes fed 1, 63, 64, 65 and 4096 at a
+   time, each the hash its sha256 entry gives of them at once */
+static void sha256_check(void)
+{
+	static const unsigned long pieces[5] = { 1, 63, 64, 65, 4096 };
+	static unsigned char d[8195];
+	unsigned long st[32], i, at, p;
+	unsigned char want[32], got[32];
+	char line[100], s[12];
+	if (!TLSOVL_HAS(ov, sha256_end)) {
+		check(0, "sha256 in pieces: the table has it (1.31)");
+		return;
+	}
+	for (i = 0; i < sizeof(d); i++)
+		d[i] = (unsigned char)(i * 131 + (i >> 8));
+	ov->sha256(d, sizeof(d), 0, 0, 0, 0, want);
+	for (p = 0; p < 5; p++) {
+		ov->sha256_begin(st);
+		for (at = 0; at < sizeof(d); at += pieces[p])
+			ov->sha256_update(st, d + at, sizeof(d) - at < pieces[p] ? sizeof(d) - at : pieces[p]);
+		ov->sha256_end(st, got);
+		line[0] = 0;
+		cat(line, "sha256 in pieces: 8195 bytes ", sizeof(line));
+		num_str(s, pieces[p]);
+		cat(line, s, sizeof(line));
+		cat(line, " at a time, its sha256's hash", sizeof(line));
+		check(!memcmp(got, want, 32), line);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	char err[160], line[200], s[12], seed_path[200], sigs_path[200], roots[200];
@@ -564,6 +595,7 @@ int main(int argc, char **argv)
 	ov->dsp_ec(1);
 	check(!ov->ec_fast(), "the curves are not fast (no DSP), so RSA is asked for first");
 	aead_check();
+	sha256_check();
 
 	v = ov->vars;
 	seed_path[0] = sigs_path[0] = roots[0] = 0;
