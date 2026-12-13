@@ -254,13 +254,34 @@ int echat_api_load(const char *file)
 	return echat_api_isset();
 }
 
+/* ---------------- a file the user picked (a photo to send) ---------------- */
+
+static long h_file_size(const char *path)
+{
+	return pf_size(path);
+}
+
+/* a part at an offset (GEMDOS Fopen, Fseek, Fread, Fclose: plat_tos.c's),
+   opened and closed for each part so nothing stays open between slices */
+static long h_file_read(const char *path, long offset, void *buf, long n)
+{
+	int h = pf_open(path, PF_READ);
+	long r = -1;
+	if (h < 0)
+		return -1;
+	if (pf_seek(h, offset) == offset)
+		r = pf_read(h, buf, n);
+	pf_close(h);
+	return r < 0 ? -1 : r;
+}
+
 static void h_log(const char *line)
 {
 	pf_debug(line);
 }
 
 const ECN_HOST echat_host = {
-	h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, 0, 0
+	h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_file_size, h_file_read
 };
 
 /* ---------------- MTProto's cryptography: TLS.OVL 1.26 ---------------- */

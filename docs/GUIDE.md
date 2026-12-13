@@ -151,11 +151,14 @@ is shown as dots) and press **Sign in**.
 
 The Atari then works the password out itself, which takes a long time:
 Telegram asks for a hundred thousand rounds of SHA-512. On a stock
-Falcon expect about 25 minutes, less on a TT or an accelerated Falcon. The status line counts it:
-"Checking your password... 12%", then "Checking your password...". The
-window stays usable while it runs. When it is done Telegram is asked,
-and EChat is signed in, or says "Telegram: that password isn't right."
-and asks again.
+Falcon expect about 25 minutes, less on a TT or an accelerated Falcon.
+A dialog shows it while it runs: "Checking your password... 12%", then,
+once EChat has seen how fast it goes, the time left ("Checking your
+password... 22 min 40 s left"), the family's progress bar, and **Stop**.
+The status line says the same. When it is done Telegram is asked, the
+dialog closes, and EChat is signed in, or says "Telegram: that password
+isn't right." and asks again. **Stop** (also Return, Esc or Undo) ends
+the check, and the password is asked again.
 
 ### Signed in
 
@@ -179,8 +182,16 @@ again."
   ([Direct connection](#direct-connection)) and asks for the code there.
 - "Not signed in": a sign-in dialog was cancelled. EChat stays connected
   but asks nothing more until you choose **Options > Account...**, which
-  shows the phone number's dialog again (signed in, it opens Settings at
-  the service's page).
+  shows the phone number's dialog again.
+
+### Signing out
+
+Signed in, **Options > Account...** signs out. It asks first: "Sign out
+of Telegram? This Atari's keys and cache for it are wiped: signing in
+again needs a new code." with **Sign out** and **Cancel**. Signed out,
+the service's chats leave the list and the phone number's dialog comes
+back. If the service can't do it at that moment, EChat says "Telegram
+can't sign out now: try again in a moment."
 - "Can't sign in here yet": the service asked for a step EChat doesn't
   have yet (a user name, or a server). Telegram never asks for these.
 
@@ -223,8 +234,9 @@ use it only when TCP doesn't get through.
 
 ## The main window
 
-One window, titled EChat: the chat list on the left, the open chat on
-the right, the reply line under the chat, and the status line at the
+One window, titled EChat ("EChat (3)" while chats have 3 unread
+messages, muted chats not counted): the chat list on the left, the open
+chat on the right, the reply line under the chat, and the status line at the
 bottom left. Drag the line between the list and the chat to make the
 list wider or narrower (EChat keeps the width), and **View > Hide chat
 list** (Shift+^S) gives the chat the whole window; the item then reads
@@ -245,7 +257,7 @@ The marks on a row:
 - **a bar at its left edge**: the chat has unread messages (blue in
   colour, black in monochrome); their number is in brackets at the
   row's end, as "(2)";
-- **a small diamond** before the time: a pinned chat;
+- **a star** before the time: a pinned chat;
 - **a bell** before the count, and the row's last line in grey: a muted
   chat.
 
@@ -256,9 +268,27 @@ Before EChat is connected the list says "Not connected"; signed in with
 no chats, "No chats yet".
 
 Click a chat to open it (it is chosen as you press, and opens as you let
-go over it). From the keyboard, Tab and Shift+Tab move a frame through
-the list and Return opens the chat it is on. A right-click on a chat, or
-Insert, opens its menu: **Open**.
+go over it). From the keyboard, **Tab** gives the keys to the list: a
+frame shows on the open chat's row (else the first), **Up** and **Down**
+move it, and **Return** opens the chat it is on. Tab again, Esc, or
+typing gives the keys back to the reply line. A right-click on a chat, or
+Insert, opens its menu: **Open**, **Mark as read**, **Mute** (or
+**Unmute**) and **Pin to top** (or **Unpin**). The same for the open
+chat are in the **Chat** menu, where Mute and Pin to top are ticked
+while the chat is muted or pinned. They are greyed while the service
+can't mute or pin; when it refuses, a notice says "Not muted" or "Not
+pinned".
+
+### New messages
+
+A new message in a chat that isn't on show (another chat is open, or
+EChat's window is behind another or iconified) rings the family's bell,
+and, where BGEM.NG runs, shows a notification from EChat: "New
+message", with "Ann Levi: See you at 8" (or "3 new messages in Atari
+Club"), and **Open** and **Later**. Open brings the window forward with
+that chat. Each chat rings and notifies once, until it is read. Muted
+chats stay quiet unless Settings says otherwise
+([Notices](#notices)).
 
 ### The status line
 
@@ -308,7 +338,8 @@ Under it, the messages:
   answers, and that message's start;
 - a change to the chat (someone joined or left, a new name) is a grey
   line in the middle: "A change to the chat";
-- a photo is a framed box in the message (see [Photos](#photos));
+- a photo is a framed box in the message (see [Photos](#photos)); a
+  click on it opens it big ([The photo viewer](#the-photo-viewer));
 - a sticker, voice message, video, file and the like is named in grey,
   in brackets: "[Sticker]", "[Voice message]", "[Video message]",
   "[Video]", "[GIF]", "[Audio]", "[File]", "[Location]", "[Contact]",
@@ -331,14 +362,18 @@ Clr/Home (the top; with Shift, the end), or a click in the upper or
 lower half of the chat (a page up or down).
 
 A right-click on a message opens its menu: **Reply** and **Copy text**
-(which says "Copied to the clipboard.").
+(which says "Copied to the clipboard."). On a photo it starts with
+**Open photo** and ends with **Save photo as...**.
 
 ## Writing
 
 The reply line is under the chat: "> " and "Write a message..." while it
-is empty ("Pick a chat on the left" while no chat is open). Type, and
-press **Return** to send. The line empties, and your message shows in
-the chat, with its tick, once the service has confirmed it. If it can't
+is empty ("Pick a chat on the left" while no chat is open), with a
+**Send** button at its right. Type, and press **Return** (or click
+Send) to send. A long message wraps, and the line grows to four rows as
+you type; **Shift+Return** starts a new line in the message. The line
+empties, and your message shows in the chat, with its tick, once the
+service has confirmed it. If it can't
 go, the text stays in the line and a grey notice at the top right of the
 chat says "Not sent" (or "Pick a chat first").
 
@@ -351,9 +386,9 @@ chat says "Not sent" (or "Pick a chat first").
   Delete; **Shift+Delete** or **Esc** empties the line.
 - **The clipboard:** ^C copies the line, ^X cuts it, ^V pastes at the
   cursor (Edit > Copy, Edit > Paste). Text dropped on the window goes
-  into the line as well. A reply is one line of up to 1000 characters:
-  line breaks become spaces, and what doesn't fit is left out ("Only the
-  start fits").
+  into the line as well. A message is up to 1000 characters; in pasted
+  or dropped text line breaks become spaces, and what doesn't fit is
+  left out ("Only the start fits").
 
 ## Photos
 
@@ -373,9 +408,40 @@ steps so the window stays usable. On a Falcon the DSP decodes ordinary
   over it, and a grey notice at the top right says why, in the service's
   words, or "The photo didn't come" or "Not enough memory for the
   photo".
+- While the photo comes, its box shows the tiny preview the service
+  sends with the message, enlarged and blurred, in place of the grey.
 
 EChat keeps the eight photos shown last in memory, and lets them go when
 you open another chat.
+
+### The photo viewer
+
+A click on a photo, or **Open photo** in its menu, opens it in a window
+of its own, titled with who sent it and when ("Photo: Dana Cohen,
+09:53"). EChat asks for the photo's big size and makes it fit the screen;
+until it is ready the window shows the chat's size of it, or
+"Loading...". **Left** and **Right** show the chat's photo before or
+after. **Esc**, **Undo**, ^U or the window's closer close it; ^W goes
+back to the chat's window. Opening another chat closes it.
+
+**File > Save photo as...** (^S, also in the photo's menu) saves the
+photo as it came, a JPEG, through the family's file dialog, proposing a
+name from the sender and the time (`DANA0953.JPG`). EChat says "Photo
+saved", or "Couldn't write that file. Is the disk write-protected or
+full?". Asked before the photo has come, it says "Saved when the photo
+has come" and opens the dialog then.
+
+### Sending a photo
+
+**File > Send photo...** (^T) opens the family's file dialog on JPEG and
+PNG files (it opens in the folder you last sent from). Pick one and
+press **Send**. What is in the reply line goes with it as its caption,
+and the line empties. The status line follows it ("Sending the photo:
+12 KB of 30 KB", then "Photo sent"), and the photo shows in the chat
+once the service has it. A photo over 10 MB is refused: "That photo is
+over 10 MB: EChat sends photos of up to 10 MB. Pick a smaller one."
+Esc or Undo stops it on its way. The item is greyed while no chat is
+open or its service can't send photos.
 
 ## Settings
 
@@ -407,10 +473,17 @@ A tick for each service, with its own line under it:
   shows.") and Settings stays open. Empty both to take them away.
   Changed, Telegram connects again and signs in with them.
 
+### Notices
+
+- **Ring a bell for a new message**: the family's bell. On by default.
+- **Show a notification (BGEM.NG, where it runs)**: on by default.
+- **Also for muted chats**: off by default; ticked, muted chats ring,
+  notify and count in the window's title too.
+
 ### The other options
 
 - **Options > Account...**: signs in again a service that isn't signed
-  in; else Settings at the service's page.
+  in, or signs out of one that is ([Signing out](#signing-out)).
 - **Options > Font...**: the font of the list, the chat and the reply
   line ([Hebrew](#hebrew)).
 - **Options > Write a log**: ticked, EChat writes `ECHAT.LOG` next to the
@@ -427,7 +500,11 @@ changed. Most of it is set from the menus; a few lines only here:
 |---|---|
 | `FONT=System font,0` | the text font and its size in points (system font: 0, 8 small, 16 large); set in Options > Font... |
 | `LOG=0` | 1: write ECHAT.LOG at the quit (Options > Write a log) |
+| `BELL=1` | 0: no bell for a new message (Settings > Notices) |
+| `NOTIFY=1` | 0: no BGEM.NG notification (Settings > Notices) |
+| `NOTIFY_MUTED=0` | 1: muted chats notify too (Settings > Notices) |
 | `PANES=0` | the chat list's width in pixels; 0: EChat's choice (drag its edge) |
+| `PHOTO_DIR=C:\PHOTOS\` | the folder File > Send photo... opens at: the one you last sent from |
 | `WINDOW=x,y,w,h` | the window's place and size, kept at the quit |
 | `TZ=Europe/London` | the time zone, for the messages' times and the country guess; empty: the system's TZ, else UTC |
 | `[SERVICES]` | the services, each `NAME=1` (on) or `0` (off): `TELEGRAM=1` (Settings > Services) |
@@ -464,24 +541,30 @@ EChat shows and types Hebrew as every AERA program does.
 
 | Key | What it does |
 |---|---|
-| Return | send what you typed; with the reply line empty and a chat framed in the list, open that chat |
-| Tab, Shift+Tab | move the frame down or up the chat list |
-| Insert | the menu of the framed chat (else the open one): Open, Mark as read |
+| Return | send what you typed; with the list's frame on a chat, open that chat |
+| Shift+Return | a new line in the message |
+| Tab, Shift+Tab | the keys to the chat list and back to the reply line |
+| Insert | the menu of the framed chat (else the open one): Open, Mark as read, Mute, Pin to top |
 | Shift+^S | hide or show the chat list (View > Hide chat list) |
-| Up, Down | scroll the chat a line; with Shift, a page |
+| ^T | send a photo (File > Send photo...) |
+| ^S | save the viewer's photo (File > Save photo as...) |
+| Up, Down | scroll the chat a line; with Shift, a page; with the keys in the list, move its frame |
+| Left, Right (the viewer) | the photo before or after |
 | Clr/Home | the chat's top; with Shift, its end |
 | Left, Right | move in the reply line; with Shift, to its start or end; with Control, a word |
 | Backspace, Delete | delete in the reply line |
 | Shift+Delete | empty the reply line |
 | ^R | reply to their newest message (Chat > Reply) |
 | ^M | mark the open chat as read (Chat > Mark as read) |
-| Esc | empty the reply line, or drop the reply while the line is empty; stop what the service is doing and the photos; take the frame off the list |
+| Esc | empty the reply line, or drop the reply while the line is empty; stop what the service is doing and the photos; give the keys back from the list; close the photo viewer |
 | Undo | stop what the service is doing and the photos |
 | ^C ^X ^V | copy, cut, paste in the reply line |
 | F10 | the Hebrew keyboard, on and off |
 | ^, | Settings |
 | Help | this guide |
-| ^U, ^Q | quit (EChat has one window) |
+| ^U | quit; in the photo viewer, close it |
+| ^Q | quit |
+| ^W | from the photo viewer back to the chat's window |
 
 **Help > EChat help** opens this guide, as the Help key does. **Help >
 Keys...** shows the main keys in a box of their own; any key or click
@@ -611,7 +694,9 @@ While signing in:
 Short notices show in grey at the top right of the chat for a few
 seconds: "Copied to the clipboard.", "Couldn't write the clipboard.",
 "Only the start fits", "Pick a chat first", "Not sent", "Sending comes
-later", "Not marked as read", and why a photo didn't come (see
+later", "Not marked as read", "Not muted", "Not pinned", "Sending the
+photo...", "Photo saved", "Saved when the photo has come", "The photo
+can't be asked for now", and why a photo didn't come (see
 [Photos](#photos)).
 
 ## Limits
@@ -621,8 +706,6 @@ EChat is being built. What it doesn't do yet:
 - **Through the Gateway**, and so on an ST or STE: later.
 - **Channels** (Telegram's broadcast channels) are left out of the chat
   list: not in this phase. Groups and supergroups are in.
-- **Sending photos**, and a **photo viewer** (a photo shown big, saved to
-  disk): not yet. Photos show only in the chat, at chat size.
 - **Stickers, voice messages, videos and files** are only named ("[Voice
   message]"): they can't be played, shown or saved. The chat list shows
   "[Attachment]" for them.
@@ -630,13 +713,9 @@ EChat is being built. What it doesn't do yet:
   ones asked for by scrolling up stop coming when that is full. The
   chat list shows the 50 newest chats: Telegram is asked for more as
   you scroll to the end, but this version gets the same 50 back.
-- **Signing out**, and **Mute** and **Pin** (greyed in the menus): not
-  yet.
-- **Two-step verification** can't be stopped once the password is being
-  checked, and isn't done on the Gateway yet.
+- **Two-step verification** isn't done on the Gateway yet.
 - **Emoji** and scripts the Atari's fonts don't have show as "?".
-- **Notifications** (the bell, BGEM.NG) and a **desk accessory**: not
-  yet.
+- A **desk accessory**: not yet.
 
 ## About EChat
 

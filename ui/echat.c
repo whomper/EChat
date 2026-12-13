@@ -43,6 +43,15 @@
 #include "offdraw.h"
 #include "click.h"
 #include "hebkey.h"
+#include "notify.h"
+#include "filepick.h"
+#include "progbar.h"
+#include "bell.h"
+
+/* a line for the rigs on the emulator's console (NATFEATS=1 in ECHAT.INF;
+   nothing otherwise), as ClaudeST's QUITSTEP lines */
+static char nf_buf[256];
+#define NF_LINE(...) do { if (nf_on) { snprintf(nf_buf, sizeof(nf_buf), __VA_ARGS__); nf_debug(nf_buf); } } while (0)
 #include "arrowed.h"
 #include "theme.h"
 #include "tooltip.h"
@@ -237,6 +246,7 @@ typedef struct {
 	int64_t time;			/* of its last message: the list's order */
 	short unread;
 	char pinned, muted, group;
+	char noticed;			/* told (bell, BGEM.NG) since it was last read (5.6) */
 	char heading;			/* 0: EChat's list has no date headings (ClaudeST's code keeps the test) */
 } ITEM;
 
@@ -273,6 +283,8 @@ typedef struct {
 	short kind;			/* ECN_KIND_... */
 	char what[24];			/* ECN_KIND_OTHER: what it is ("Sticker", "Voice message") */
 	char *text;			/* Atari characters (malloc), 0 none */
+	unsigned char *thumb;		/* ECN_KIND_PHOTO: its tiny blurred JPEG (malloc), 0 none */
+	short thumb_len;
 	long beg, end;			/* its paragraphs in tb, as last made */
 } MSG;
 #define MAXMSG 160
@@ -292,6 +304,15 @@ static short reply_x0 = -1;		/* where the reply bar's x is, for a click */
 static char input[INMAX + 1];
 static short inlen;
 static short in_cur, in_start;		/* cursor and scroll position in input */
+/* the reply line as rows (DESIGN 5.1): wrapped at the field's width and at
+   Shift+Return's line breaks, up to 4 rows shown (in_rows), scrolled to
+   the cursor's (in_top); in_ls[k] and in_le[k] each row's start and end */
+#define IN_ROWS 4
+#define IN_LINES 64
+static short in_ls[IN_LINES], in_le[IN_LINES], in_nl = 1, in_rows = 1, in_top;
+/* Tab: the keys go to the chat list (Up, Down, Return) or the reply line */
+static short focus_list;
+static short send_x0 = -1, send_y0, send_x1, send_y1;	/* the Send button, as drawn */
 /* typing in Hebrew (SI-1452): common's hebkey.c, the family's one
    keyboard (hebrew_kbd, key_char, set_hebrew_kbd; guideline 1.2) */
 
@@ -408,7 +429,7 @@ static char *put_num(char *p, u16 v);
    an item with nothing behind it yet is left out, not shown dead) */
 enum {
 	C_NONE, C_ABOUT, C_QUIT, C_COPY, C_PASTE, C_FONT, C_HELP, C_KEYS, C_SET, C_SIDEBAR, C_LOG,
-	C_REPLY, C_READ, C_MUTE, C_ACCOUNT
+	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH
 };
 
 /* the menu bar, built by the AERA programs' shared builder
@@ -417,8 +438,13 @@ static const MBAR_ITEM m_desk[] = {
 	{ "About EChat...", 0, C_ABOUT },
 	{ 0, 0, 0 }
 };
-/* a one-window program lists Quit alone; ^U still quits (handle_key) */
+/* File (DESIGN 5.2): Send photo... greyed while the open chat's service
+   can't send photos, Save photo as... while no photo is in the viewer
+   (file_menu_update); ^U still quits (handle_key) */
 static const MBAR_ITEM m_file[] = {
+	{ "Send photo...", "^T", C_SENDPH },
+	{ "Save photo as...", "^S", C_SAVEPH },
+	{ "-", 0, 0 },
 	{ "Quit", "^Q", C_QUIT },
 	{ 0, 0, 0 }
 };
@@ -433,12 +459,14 @@ static const MBAR_ITEM m_view[] = {
 	{ "Hide chat list", "\x01^S", C_SIDEBAR },
 	{ 0, 0, 0 }
 };
-/* the Chat menu (DESIGN 5.2) as far as the services do it: Mute is greyed
-   while no service can (net.h has no call for it yet) */
+/* the Chat menu (DESIGN 5.2) as far as the services do it: Mute and Pin
+   to top ticked as the open chat is, greyed while its service has no
+   set_chat (chat_menu_update) */
 static const MBAR_ITEM m_chat[] = {
 	{ "Reply", "^R", C_REPLY },
 	{ "Mark as read", "^M", C_READ },
 	{ "Mute", 0, C_MUTE },
+	{ "Pin to top", 0, C_PIN },
 	{ 0, 0, 0 }
 };
 static const MBAR_ITEM m_opts[] = {
@@ -459,6 +487,28 @@ static const MBAR_TITLE bar[] = {
 	{ " Chat ", m_chat }, { " Options ", m_opts }, { " Help ", m_help }, { 0, 0 }
 };
 static MBAR mb;
+
+/* the rigs: where a menu item's title and the item are on the screen
+   ("ECHAT menu account title x y item x y"): the item's drop-down box is
+   the n-th, as its title is the n-th of the bar */
+static void nf_menu_at(int cmd, const char *name)
+{
+	OBJECT *t = mb.tree;
+	short o = mbar_object(&mb, cmd), box, k, ti, bx, by, ix, iy, n = 0;
+	if (o < 0 || !nf_on)
+		return;
+	for (box = o; t[box].ob_next >= 0 && t[t[box].ob_next].ob_tail != box; box = t[box].ob_next)
+		;
+	box = t[box].ob_next;			/* its parent: the drop-down box */
+	for (k = t[t[0].ob_tail].ob_head; k != box && k > 0 && k != t[0].ob_tail; k = t[k].ob_next)
+		n++;
+	for (ti = t[t[t[0].ob_head].ob_head].ob_head; n > 0 && ti > 0; n--)
+		ti = t[ti].ob_next;
+	objc_offset(t, ti, &bx, &by);
+	objc_offset(t, o, &ix, &iy);
+	NF_LINE("ECHAT menu %s title %d %d item %d %d\n", name, bx + t[ti].ob_width / 2, by + t[ti].ob_height / 2,
+		ix + 2 * sys_cw, iy + t[o].ob_height / 2);
+}
 
 /* Write a log's tick in Options, as log_on has it */
 static void log_menu(void)
@@ -1072,7 +1122,7 @@ static void layout(void)
 
 	row_h = ch + (ch >= 16 ? 4 : 2);
 	title_h = ch + (ch >= 16 ? 8 : 4);
-	input_h = ch + (ch >= 16 ? 10 : 6) + (reply_id[0] ? ch + 2 : 0);	/* "Reply to" over it (5.1) */
+	input_h = in_rows * ch + (ch >= 16 ? 10 : 6) + (reply_id[0] ? ch + 2 : 0);	/* "Reply to" over it (5.1) */
 
 	px = wx + sb_w + 1;
 	pw = ww - sb_w - 1;
@@ -1245,11 +1295,19 @@ static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 			text(lr + 1 - wn * cw, y1, it->when, wn, 0, 0);
 	}
 	if (it->pinned) {
-		/* a small filled diamond: pinned (ClaudeST's mark) */
-		short cx = lr + 1 - (wn ? wn + 1 : 0) * cw - cw + 3, cy = y1 + ch / 2, j;
-		for (j = 0; j <= 3; j++) {
-			line(cx - 3 + j, cy - j, cx + 3 - j, cy - j, fg ? accent() : 0);
-			line(cx - 3 + j, cy + j, cx + 3 - j, cy + j, fg ? accent() : 0);
+		/* DESIGN 5.1's star: pinned. The system font has no star, so it is
+		   drawn, a row of pixels at a time (every other row in ST medium) */
+		static const signed char star[9][4] = {
+			{ 0, 0, 1, 0 }, { -1, 1, 1, 0 }, { -1, 1, 1, 0 }, { -4, 4, 1, 0 }, { -3, 3, 1, 0 },
+			{ -2, 2, 1, 0 }, { -2, 2, 1, 0 }, { -3, -1, 1, 3 }, { -4, -3, 3, 4 }
+		};
+		short cx = lr + 1 - (wn ? wn + 1 : 0) * cw - cw + 3, cy = y1 + ch / 2, j, step = ch < 12 ? 2 : 1;
+		short pen = fg ? accent() : 0;
+		for (j = 0; j < 9; j += step) {
+			short yy = cy + (j - 4) / step;
+			line(cx + star[j][0], yy, cx + star[j][1], yy, pen);
+			if (star[j][3])
+				line(cx + star[j][2], yy, cx + star[j][3], yy, pen);
 		}
 	}
 	if (it->unread > 0) {
@@ -1771,63 +1829,127 @@ static short edit_key(char *buf, short *len, short *cur, short max, short kstate
 	return 0;
 }
 
-/* Draws the editable text in the area from x (cols characters wide) and
- * the cursor; scrolls *start to keep the cursor visible. Hebrew text is
- * shown right to left and right-aligned. */
-static void edit_draw(const char *buf, short len, short cur, short *start,
-		      short x, short y, short cols)
+/* one row of the reply line, its characters from buf (n of them) at x,
+   cols wide, with the cursor before character c (-1: not on this row);
+   Hebrew right to left and right-aligned (edit_draw's way) */
+static void edit_row(const char *buf, short n, short c, short x, short y, short cols)
 {
 	static char vis[BIDI_MAX];
 	static short pos[BIDI_MAX];
 	static u8 odd[BIDI_MAX];
-	short n, c, rtl, x0, xc;
-
-	if (cols > BIDI_MAX)
-		cols = BIDI_MAX;
-	if (cur < *start)
-		*start = cur;
-	if (cur > *start + cols - 1)
-		*start = cur - (cols - 1);
-	if (*start > 0 && len - *start < cols - 1)
-		*start = len - (cols - 1) > 0 ? len - (cols - 1) : 0;
-	n = len - *start;
+	short x0, xc = x, rtl;
 	if (n > cols)
 		n = cols;
-	c = cur - *start;
-
-	if (n == 0) {
-		fill(x, y, x + 1, y + ch - 1, 1);
+	if (n > BIDI_MAX)
+		n = BIDI_MAX;
+	if (n > 0) {
+		rtl = bidi_is_rtl(buf, n);
+		if (!rtl && !bidi_has_rtl(buf, n)) {
+			text_white(x, y, buf, n, 0, 1);
+			xc = x + c * cw;
+		} else {
+			bidi_visual_map(buf, n, rtl, vis, pos, odd);
+			x0 = rtl ? x + cols * cw - n * cw : x;
+			text(x0, y, vis, n, 0, 1);
+			if (c >= 0 && c < n)
+				xc = x0 + (odd[c] ? pos[c] + 1 : pos[c]) * cw;
+			else if (c >= 0)
+				xc = x0 + (odd[n - 1] ? pos[n - 1] : pos[n - 1] + 1) * cw;
+		}
+	}
+	if (c < 0)
 		return;
-	}
-	rtl = bidi_is_rtl(buf, len);
-	if (!rtl && !bidi_has_rtl(buf + *start, n)) {
-		text_white(x, y, buf + *start, n, 0, 1);
-		xc = x + c * cw;
-	} else {
-		bidi_visual_map(buf + *start, n, rtl, vis, pos, odd);
-		x0 = rtl ? x + cols * cw - n * cw : x;
-		text(x0, y, vis, n, 0, 1);
-		/* the cursor sits before character c, on its leading side */
-		if (c < n)
-			xc = x0 + (odd[c] ? pos[c] + 1 : pos[c]) * cw;
-		else
-			xc = x0 + (odd[n - 1] ? pos[n - 1] : pos[n - 1] + 1) * cw;
-	}
 	if (xc > x)
 		xc--;
 	fill(xc, y, xc + 1, y + ch - 1, 1);
 }
 
+/* the field's text columns (draw_input's sums), the Send button at its right */
+static short in_cols(void)
+{
+	short x1 = px + cw / 2, x2 = px + pw - cw / 2 - 1 - 7 * cw;
+	short n = (x2 - x1) / cw - 2 - 2;
+	return n < 4 ? 4 : n;
+}
+
+/* the reply line wrapped at cols: a row ends at a line break (Shift+
+   Return), else at the last space that fits, else where it is full */
+static void in_wrap(short cols)
+{
+	short p = 0;
+	in_nl = 0;
+	for (;;) {
+		short st = p, e = p, brk = -1;
+		while (e < inlen && input[e] != '\n' && e - st < cols) {
+			if (input[e] == ' ')
+				brk = e;
+			e++;
+		}
+		in_ls[in_nl] = st;
+		if (e >= inlen || in_nl == IN_LINES - 1) {
+			in_le[in_nl] = e < inlen ? e : inlen;
+			in_nl++;
+			break;
+		}
+		if (input[e] == '\n') {
+			in_le[in_nl++] = e;
+			p = e + 1;
+		} else if (brk > st) {
+			in_le[in_nl++] = brk + 1;
+			p = brk + 1;
+		} else {
+			in_le[in_nl++] = e;
+			p = e;
+		}
+	}
+}
+
+/* the row the cursor is on */
+static short in_cur_row(void)
+{
+	short k;
+	for (k = in_nl - 1; k > 0 && in_ls[k] > in_cur; k--)
+		;
+	return k;
+}
+
+static void update_slider(void);
+
+/* after the reply line changed: wrapped again, and the window laid out
+   again when it needs another number of rows (1 to 4); the chat above it
+   keeps its end in view */
+static void in_fit(void)
+{
+	short nr, at_end, r;
+	in_wrap(in_cols());
+	nr = in_nl < 1 ? 1 : in_nl > IN_ROWS ? IN_ROWS : in_nl;
+	if (nr == in_rows)
+		return;
+	at_end = at_bottom();
+	in_rows = nr;
+	layout();
+	if (at_end)
+		top_line = nlines - rows;
+	clamp_top();
+	last_slider_pos = last_slider_size = -1;
+	update_slider();
+	for (r = 0; r < SHOWN_MAX; r++)
+		shown[r].off = -1;
+	text_dirty_row = 0;
+	dirty |= D_TEXT | D_INPUT;
+	NF_LINE("ECHAT reply rows %d\n", in_rows);
+}
+
 static void draw_input(void)
 {
 	short y = wy + wh - input_h;
-	short x1 = px + cw / 2, x2 = px + pw - cw / 2 - 1;
+	short x1 = px + cw / 2, x2 = px + pw - cw / 2 - 1 - 7 * cw;
 	short y1 = y + 2, y2 = wy + wh - 3;
 	const char *prompt = "> ";
 	short ry = y;
 	short pl = strlen(prompt);
-	short avail = (x2 - x1) / cw - pl - 2;
-	short tyy = y1 + (y2 - y1 - ch) / 2 + 1;
+	short avail = in_cols();
+	short tyy, k, cr;
 	short tx0 = on_byte(x1 + cw / 2, x1);
 
 	fill(px, y, px + pw - 1, wy + wh - 1, 0);
@@ -1845,13 +1967,27 @@ static void draw_input(void)
 		reply_x0 = on_byte(x1 + cw / 2, x1) + (n + 1) * cw;
 		text(reply_x0, ry + 2, "x", 1, 1, 1);
 		y1 += ch + 2;
-		tyy = y1 + (y2 - y1 - ch) / 2 + 1;
 	} else
 		reply_x0 = -1;
+	tyy = y1 + (y2 - y1 - in_rows * ch) / 2 + 1;
 	line(x1, y1, x2, y1, 1);
 	line(x2, y1, x2, y2, 1);
 	line(x2, y2, x1, y2, 1);
 	line(x1, y2, x1, y1, 1);
+	/* the Send button (DESIGN 5.1), the family's framed button, its foot
+	   on the field's */
+	send_x0 = x2 + cw;
+	send_x1 = px + pw - cw / 2 - 1;
+	send_y1 = y2;
+	send_y0 = y2 - ch - (ch >= 16 ? 6 : 3);
+	if (send_y0 < y1)
+		send_y0 = y1;
+	line(send_x0, send_y0, send_x1, send_y0, 1);
+	line(send_x1, send_y0, send_x1, send_y1, 1);
+	line(send_x1, send_y1, send_x0, send_y1, 1);
+	line(send_x0, send_y1, send_x0, send_y0, 1);
+	text(on_byte(send_x0 + (send_x1 - send_x0 + 1 - 4 * cw) / 2, send_x0), send_y0 + (send_y1 - send_y0 + 1 - ch) / 2,
+	     "Send", 4, inlen && cur_id[0] ? 1 : 2, 1);
 	text(tx0, tyy, prompt, pl, 1, 1);
 	if (inlen == 0) {
 		const char *ph = cur_id[0] ? "Write a message..." : "Pick a chat on the left";
@@ -1859,10 +1995,23 @@ static void draw_input(void)
 		if (n > avail)
 			n = avail;
 		text(tx0 + pl * cw, tyy, ph, n, 2, 1);
-		fill(tx0 + pl * cw, tyy, tx0 + pl * cw + 1, tyy + ch - 1, 1);
-	} else {
-		edit_draw(input, inlen, in_cur, &in_start, tx0 + pl * cw, tyy,
-			  avail + 1);
+		if (!focus_list)
+			fill(tx0 + pl * cw, tyy, tx0 + pl * cw + 1, tyy + ch - 1, 1);
+		return;
+	}
+	cr = in_cur_row();
+	if (cr < in_top)
+		in_top = cr;
+	if (cr >= in_top + in_rows)
+		in_top = cr - in_rows + 1;
+	if (in_top > in_nl - in_rows)
+		in_top = in_nl - in_rows > 0 ? in_nl - in_rows : 0;
+	for (k = in_top; k < in_nl && k < in_top + in_rows; k++) {
+		short n = in_le[k] - in_ls[k];
+		if (n > 0 && input[in_ls[k] + n - 1] == ' ' && k < in_nl - 1)
+			n--;		/* the space it was wrapped at */
+		edit_row(input + in_ls[k], n, k == cr && !focus_list ? in_cur - in_ls[k] : -1,
+			 tx0 + pl * cw, tyy + (k - in_top) * ch, avail + 1);
 	}
 }
 
@@ -2023,6 +2172,8 @@ static void flush_dirty(void)
 		pending_scroll = 0;
 		dirty |= D_TEXT;
 	}
+	if (dirty & D_INPUT)
+		in_fit();	/* the reply line's rows, before anything is drawn */
 	if (!dirty)
 		return;
 	if (dirty & D_WHOLE) {
@@ -2074,6 +2225,7 @@ static short ask_svc = -1;		/* which service asks */
    every 30 s until the service hears otherwise, open no dialog */
 static char qr_text[sizeof(((ECN_EVENT *)0)->text)];
 static short qr_open = -1;		/* the service whose QR dialog is up, else -1 */
+static short pw_open = -1;		/* the service whose check is shown, else -1 */
 static short qr_new;			/* a fresh token came: the code drawn again */
 static short qr_end;			/* signed in, or another question: the dialog closes */
 static short qr_off[NSVC];
@@ -2084,10 +2236,6 @@ static unsigned long qr_at;		/* when it came */
 static unsigned long code_sent_at;
 static char ask_hint[ECN_NAME];
 
-/* a line for the rigs on the emulator's console (NATFEATS=1 in ECHAT.INF;
-   nothing otherwise), as ClaudeST's QUITSTEP lines */
-static char nf_buf[256];
-#define NF_LINE(...) do { if (nf_on) { snprintf(nf_buf, sizeof(nf_buf), __VA_ARGS__); nf_debug(nf_buf); } } while (0)
 
 static const char *const ask_word[] = { "none", "phone", "code", "password", "qr", "user", "server", "name" };
 
@@ -2204,15 +2352,20 @@ static void resort(void)
 
 /* a chat row, new or changed (ECN_EV_CHAT): it takes its place in the
    order at the next turn that nothing holds the list (resort) */
+static void new_msg_notice(short i);
+static void title_count(void);
+
 static void take_chat(short sv, const ECN_CHAT *c)
 {
-	short i = find_item(sv, c->id);
+	short i = find_item(sv, c->id), was = -1;
 	ITEM *it;
 	if (i < 0) {
 		if (nitems >= MAXITEMS)
 			return;
 		i = nitems++;
-	}
+		items[i].noticed = 0;
+	} else
+		was = items[i].unread;
 	it = &items[i];
 	strlcpy_(it->id, c->id, sizeof(it->id));
 	it->svc = sv;
@@ -2226,6 +2379,11 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	it->group = (c->flags & ECN_CHAT_GROUP) != 0;
 	it->heading = 0;
 	NF_LINE("ECHAT row %s %s %d %s\n", svc[sv].net->name, it->id, it->unread, it->label);
+	if (!it->unread)
+		it->noticed = 0;
+	else if (was >= 0 && it->unread > was)
+		new_msg_notice(i);	/* a new message in it (5.6) */
+	title_count();
 	if (sv == cur_svc && !strcmp(it->id, cur_id)) {
 		if (strcmp(chat_title, it->label) || cur_group != it->group) {
 			strlcpy_(chat_title, it->label, sizeof(chat_title));
@@ -2234,6 +2392,111 @@ static void take_chat(short sv, const ECN_CHAT *c)
 		}
 	}
 	resort_due = 1;
+}
+
+/* ---- notices of new messages (DESIGN 5.6) ---- */
+
+/* Settings > Notices (BELL=, NOTIFY=, NOTIFY_MUTED= in ECHAT.INF) */
+static short opt_bell = 1, opt_notify = 1, opt_muted;
+/* the chats a BGEM.NG notice was sent for, by its id - 1: Open finds them */
+#define NOTICES 8
+static struct {
+	short svc;
+	char id[ECN_ID];
+} notice_of[NOTICES];
+static short notice_next;
+static char title_now[24] = " EChat ";
+
+/* the window shows chat i: it is open, the window on top and not an icon */
+static short chat_shown(short i)
+{
+	short top, d;
+	if (win_icon || items[i].svc != cur_svc || strcmp(items[i].id, cur_id))
+		return 0;
+	wind_get(0, WF_TOP, &top, &d, &d, &d);
+	return top == win;
+}
+
+/* the window's title with the unread count (5.6): "EChat (3)", the
+   messages of the chats that aren't muted (or of all, with Also for muted
+   chats ticked); set only when it changes */
+static void title_count(void)
+{
+	char t[24], *p;
+	long n = 0;
+	short i;
+	for (i = 0; i < nitems; i++)
+		if (!items[i].muted || opt_muted)
+			n += items[i].unread;
+	strcpy(t, " EChat");
+	p = t + strlen(t);
+	if (n > 0) {
+		*p++ = ' ';
+		*p++ = '(';
+		p = put_num(p, (u16)(n > 9999 ? 9999 : n));
+		*p++ = ')';
+	}
+	*p++ = ' ';
+	*p = 0;
+	if (!strcmp(t, title_now))
+		return;
+	strcpy(title_now, t);
+	if (win > 0)
+		wind_set_str(win, WF_NAME, title_now);
+	NF_LINE("ECHAT title%s\n", title_now);
+}
+
+/* a new message in chat i: the bell, and BGEM.NG's notice where it runs,
+   once for each chat until it is read; never for the chat on show, nor
+   for a muted one unless Also for muted chats is ticked */
+static void new_msg_notice(short i)
+{
+	ITEM *it = &items[i];
+	char text[ECN_NAME * 2 + 8], *p;
+	short k;
+	if ((it->muted && !opt_muted) || it->noticed || chat_shown(i))
+		return;
+	it->noticed = 1;
+	NF_LINE("ECHAT notice %s\n", it->id);
+	bell_ring(opt_bell);
+	if (!opt_notify)
+		return;
+	if (it->unread > 1) {
+		p = put_num(text, (u16)(it->unread > 9999 ? 9999 : it->unread));
+		strcpy(p, " new messages in ");
+		strlcpy_(p + strlen(p), it->label, sizeof(text) - (p - text) - 20);
+	} else {
+		strlcpy_(text, it->label, ECN_NAME);
+		strcat(text, ": ");
+		strlcpy_(text + strlen(text), it->preview, sizeof(text) - strlen(text));
+	}
+	k = notice_next;
+	notice_next = (notice_next + 1) % NOTICES;
+	notice_of[k].svc = it->svc;
+	strlcpy_(notice_of[k].id, it->id, sizeof(notice_of[k].id));
+	notify_send("New message", text, "Open|Later", (short)(k + 1));
+}
+
+static void open_item(short i);
+
+/* BGEM.NG's Open: the window forward, with that chat */
+static void notified(short id, short button)
+{
+	short i;
+	if (button != 1 || id < 1 || id > NOTICES)
+		return;
+	i = find_item(notice_of[id - 1].svc, notice_of[id - 1].id);
+	if (win_icon) {
+		short m[8];
+		memset(m, 0, sizeof(m));
+		m[0] = WM_UNICONIFY;
+		m[3] = win;
+		wind_get(win, WF_UNICONIFY, &m[4], &m[5], &m[6], &m[7]);
+		appl_write(apid, 16, m);
+	}
+	wind_set(win, WF_TOP, 0, 0, 0, 0);
+	if (i >= 0)
+		open_item(i);
 }
 
 /* ---- the open chat's messages ---- */
@@ -2281,6 +2544,8 @@ typedef struct {
 	short told;			/* its rig line printed */
 } PHOTO;
 static PHOTO photos[PH_N];
+/* the photo viewer's picture (DESIGN 5.3), its id "v:" and the message's */
+static PHOTO v_ph;
 static long ph_turn;
 static short ph_due;			/* photos wanted: asked for at the turn's end */
 static PIC_PAL ph_pal;
@@ -2349,12 +2614,15 @@ static short ph_busy;			/* a photo is being decoded (ph_work) */
 static short ph_stop;			/* ...and is to stop: the chat left, Esc, the quit */
 static short ph_gen;			/* raised as the photos are let go (ph_free_all) */
 
+static void viewer_close(void);
+
 static void ph_free_all(void)
 {
 	short i;
 	if (ph_busy)
 		ph_stop = 1;	/* (the photo in work ends at the next turns: ph_work) */
 	ph_gen++;
+	viewer_close();		/* its photo is the chat's */
 	for (i = 0; i < PH_N; i++)
 		ph_drop(&photos[i]);
 	ph_due = 0;
@@ -2403,6 +2671,15 @@ static PHOTO *ph_find(const char *id, short w, short h, short want)
 	return p;
 }
 
+/* the entry of a photo in work: the viewer's ("v:id"), or the chat's
+   (a thumbnail's id is "t:id") */
+static PHOTO *ph_entry(const char *id)
+{
+	if (id[0] == 'v' && id[1] == ':')
+		return v_ph.st != PH_FREE && !strcmp(v_ph.id, id) ? &v_ph : 0;
+	return ph_find(id, 0, 0, 0);
+}
+
 /* the decoded picture into the photo's form, the screen's own: in true
    colour each pixel in its format (scrfmt.c, as libgem.c's lp_make); with
    a palette dithered to the screen's registers (scrpens.c) and written
@@ -2410,24 +2687,43 @@ static PHOTO *ph_find(const char *id, short w, short h, short want)
    VDI (vr_trnfm, once): no pass a pen */
 static short ph_make(const char *id, short w, short h, const PIC *p, const unsigned char *pens)
 {
-	short wpl = (short)((w + 15) / 16), x, y, b, ok = 1;
+	short wpl = (short)((w + 15) / 16), x, y, b, y0;
+	short step = w > 320 ? 4 : 16;		/* the band's rows: a wide picture's in shorter turns */
 	long bits = planes <= 8 ? planes : ph_fmt() ? ph_fmt()->bytes * 8 : 16;
-	long n = (long)wpl * 2 * h * bits, plane = (long)wpl * h;	/* words a plane */
+	long n = (long)wpl * 2 * h * bits;
 	unsigned short *std = 0;
 	PHOTO *e;
 	if (planes > 8 && !ph_fmt())
 		return 0;
-	if (planes <= 8) {
-		/* the planes, 16 pixels a word, a turn every 16 rows (pic_poll's:
-		   the entry may go meanwhile, so its form is had after) */
-		if (!pens || !(std = malloc((size_t)n)))
-			return 0;
-		for (y = 0; y < h && ok; y++) {
-			const unsigned char *r = pens + (long)y * w;
-			unsigned short *row = std + (long)y * wpl;
+	if (planes <= 8 && !pens)
+		return 0;
+	e = ph_entry(id);		/* still wanted? */
+	if (!e || e->w != w || e->h != h || !(e->form = calloc(1, (size_t)n)))
+		return 0;
+	e->wpl = wpl;
+	if (planes > 8) {
+		const SCRFMT *f = ph_fmt();
+		for (y = 0; y < h; y++) {
 			if ((y & 15) == 15 && pic_poll && !pic_poll())
-				ok = 0;
-			for (x = 0; ok && x < w; x += 16) {
+				return 0;	/* (its form freed with the entry) */
+			scrfmt_row(f, p->px + (long)y * w, w, (unsigned char *)e->form + (long)y * wpl * 16 * f->bytes);
+		}
+		return 1;
+	}
+	/* with a palette: a band of rows (16, 4 for a wide one) at a time into the planes, 16
+	   pixels a word, then into the screen's form by the VDI, the band's
+	   rows of it (interleaved planes: a row's words together), a turn's
+	   chance between bands (pic_poll's: the entry may go meanwhile) */
+	if (!(std = malloc((size_t)wpl * 2 * 16 * planes)))
+		return 0;
+	for (y0 = 0; y0 < h; y0 += step) {
+		short band = h - y0 < step ? h - y0 : step;
+		long plane = (long)wpl * band;		/* words a plane, in the band */
+		MFDB src, dst;
+		for (y = 0; y < band; y++) {
+			const unsigned char *r = pens + (long)(y0 + y) * w;
+			unsigned short *row = std + (long)y * wpl;
+			for (x = 0; x < w; x += 16) {
 				unsigned short word[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, bit = 0x8000;
 				short k, end = w - x < 16 ? w - x : 16;
 				for (k = 0; k < end; k++, bit >>= 1) {
@@ -2440,31 +2736,25 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 					row[(long)b * plane + (x >> 4)] = word[b];
 			}
 		}
-	}
-	e = ok ? ph_find(id, 0, 0, 0) : 0;	/* still wanted? */
-	if (!e || e->w != w || e->h != h || !(e->form = calloc(1, (size_t)n))) {
-		free(std);
-		return 0;
-	}
-	e->wpl = wpl;
-	if (planes > 8) {
-		const SCRFMT *f = ph_fmt();
-		for (y = 0; y < h; y++)
-			scrfmt_row(f, p->px + (long)y * w, w, (unsigned char *)e->form + (long)y * wpl * 16 * f->bytes);
-		return 1;
-	}
-	{
-		MFDB src, dst;
+		if (pic_poll && !pic_poll()) {
+			free(std);
+			return 0;
+		}
+		e = ph_entry(id);
+		if (!e || !e->form) {
+			free(std);
+			return 0;
+		}
 		memset(&src, 0, sizeof(src));
 		memset(&dst, 0, sizeof(dst));
 		src.fd_addr = std;
-		dst.fd_addr = e->form;
+		dst.fd_addr = (unsigned short *)e->form + (long)y0 * wpl * planes;
 		src.fd_w = dst.fd_w = (short)(wpl * 16);
-		src.fd_h = dst.fd_h = h;
+		src.fd_h = dst.fd_h = band;
 		src.fd_wdwidth = dst.fd_wdwidth = wpl;
 		src.fd_nplanes = dst.fd_nplanes = planes;
 		src.fd_stand = 1;
-		vr_trnfm(vh, &src, &dst);	/* into the screen's own form, once */
+		vr_trnfm(vh, &src, &dst);	/* the band into the screen's own form */
 	}
 	free(std);
 	return 1;
@@ -2472,13 +2762,19 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 
 static void ph_rows_dirty(const char *id);
 static void say_notice(const char *s);
+static void viewer_take(const ECN_EVENT *ev);
 
 /* a photo's bytes came (ECN_EV_PHOTO): kept (valid only until the next
    poll) until the event loop's turn decodes them (ph_work) */
 static void ph_take(const ECN_EVENT *ev)
 {
-	PHOTO *e = ph_find(ev->msg.id, 0, 0, 0);
-	if (!e || ev->code)		/* not wanted, or the big one (the viewer's: later) */
+	PHOTO *e;
+	if (ev->code) {			/* the big one: the viewer's (5.3) */
+		viewer_take(ev);
+		return;
+	}
+	e = ph_find(ev->msg.id, 0, 0, 0);
+	if (!e)
 		return;
 	free(e->jpg);
 	e->jpg = 0;
@@ -2563,7 +2859,10 @@ static int ph_poll(void)
 		ph_gap_now();
 		coro_yield();		/* (ph_resume sets ph_last) */
 	}
-	return !ph_stop && !quit;
+	/* (a decode on the DSP runs to its end even when told to stop: common's
+	   pic.c takes a DSP decode that stops halfway for a DSP that stopped
+	   answering, and the 68030 would decode every photo after it) */
+	return ph_dsp_job && !quit ? 1 : !ph_stop && !quit;
 }
 
 /* PIC.OVL (common's atari/pic_ovl.c): loaded, its table of nearest pens
@@ -2585,6 +2884,70 @@ static void ph_pal_ready(void)
 	inf_path(ph_near, sizeof(ph_near), "NEAR.DAT");
 }
 
+static void viewer_ready(short ok);
+
+/* two 5-6-5 pixels weighed a/32 of c1: red and blue together, green
+   apart, each a 16 by 16 multiply (mulu.w: no long multiply's call) */
+static inline unsigned short blend565(unsigned short c0, unsigned short c1, unsigned short a)
+{
+	unsigned short b = 32 - a;
+	unsigned long rb = (unsigned long)(unsigned short)(c0 & 0xF81F) * b +
+			   (unsigned long)(unsigned short)(c1 & 0xF81F) * a;
+	unsigned long g = (unsigned long)(unsigned short)(c0 & 0x07E0) * b +
+			  (unsigned long)(unsigned short)(c1 & 0x07E0) * a;
+	return (unsigned short)(((rb >> 5) & 0xF81F) | ((g >> 5) & 0x07E0));
+}
+
+/* a thumbnail's few pixels enlarged to w x h, smoothly: each of its rows
+   across first (a few rows), then each row down from the two around it;
+   a turn's chance every 8 rows (the decode's poll) */
+static PIC *pic_enlarge(const PIC *q, short w, short h)
+{
+	PIC *p = calloc(1, sizeof(PIC));
+	unsigned short *across = malloc((size_t)q->h * w * 2);
+	short x, y;
+	long f, sx = q->w > 1 ? ((long)(q->w - 1) << 5) / (w > 1 ? w - 1 : 1) : 0;
+	long sy = q->h > 1 ? ((long)(q->h - 1) << 5) / (h > 1 ? h - 1 : 1) : 0;
+	if (!p || !across || !(p->px = malloc((size_t)w * h * 2))) {
+		free(across);
+		free(p);
+		return 0;
+	}
+	p->w = w;
+	p->h = h;
+	p->how = q->how;
+	for (y = 0; y < q->h; y++) {
+		const unsigned short *r = q->px + (long)y * q->w;
+		unsigned short *o = across + (long)y * w;
+		if (pic_poll && !pic_poll()) {
+			free(across);
+			pic_free(p);
+			return 0;
+		}
+		for (x = 0, f = 0; x < w; x++, f += sx) {
+			short x0 = (short)(f >> 5), a = (short)(f & 31);
+			o[x] = a && x0 + 1 < q->w ? blend565(r[x0], r[x0 + 1], (unsigned short)a) : r[x0];
+		}
+	}
+	for (y = 0, f = 0; y < h; y++, f += sy) {
+		short y0 = (short)(f >> 5), a = (short)(f & 31);
+		const unsigned short *r0 = across + (long)y0 * w, *r1 = y0 + 1 < q->h ? r0 + w : r0;
+		unsigned short *o = p->px + (long)y * w;
+		if ((y & 3) == 3 && pic_poll && !pic_poll()) {
+			free(across);
+			pic_free(p);
+			return 0;
+		}
+		if (!a || r1 == r0)
+			memcpy(o, r0, (size_t)w * 2);
+		else
+			for (x = 0; x < w; x++)
+				o[x] = blend565(r0[x], r1[x], (unsigned short)a);
+	}
+	free(across);
+	return p;
+}
+
 /* the photo decoded, dithered and made into the screen's form, on its
    own stack (ph_work started it). The DSP's dither is PIC.OVL's of the
    whole picture (pic_ovl_dither), its poll every 4 rows a turn's chance;
@@ -2594,7 +2957,7 @@ static void ph_job(void *arg)
 	PHOTO *e;
 	PIC *p;
 	unsigned char *pens = 0;
-	short ok = 0, dsp = 0, w = ph_in.w, h = ph_in.h;
+	short ok = 0, dsp = 0, w = ph_in.w, h = ph_in.h, decoded = 0;
 	int why = 0;
 	unsigned long t0, t1, t2;
 	(void)arg;
@@ -2638,9 +3001,24 @@ static void ph_job(void *arg)
 	/* (not when the DSP failed its check or stopped answering before:
 	   the 68030's decode then, and the services go on) */
 	ph_dsp_job = pic_dsp != 0 && strcmp(pic_dsp_state(), "68030");
-	p = pic_decode(ph_in.jpg, ph_in.jlen, w, h, 4000000L, &why);
+	if (ph_in.id[0] == 't' && ph_in.id[1] == ':') {
+		/* a thumbnail (DESIGN 3.5): at its own few pixels, then enlarged
+		   smoothly to the box, blurred as it should look */
+		long sw = 0, sh = 0;
+		PIC *q = 0;
+		const PIC_DSP *keep = pic_dsp;
+		ph_dsp_job = 0;
+		pic_dsp = 0;		/* (a few pixels: the 68030's, without the DSP's start) */
+		if (pic_size(ph_in.jpg, ph_in.jlen, &sw, &sh) && sw > 0 && sh > 0 && sw <= 160 && sh <= 160)
+			q = pic_decode(ph_in.jpg, ph_in.jlen, (int)sw, (int)sh, 40000L, &why);
+		pic_dsp = keep;
+		p = q ? pic_enlarge(q, w, h) : 0;
+		pic_free(q);
+	} else
+		p = pic_decode(ph_in.jpg, ph_in.jlen, w, h, 4000000L, &why);
 	ph_dsp_job = 0;
-	free(ph_in.jpg);
+	if (ph_in.id[0] != 'v')
+		free(ph_in.jpg);	/* (the viewer's are kept for Save: v_jpg) */
 	ph_in.jpg = 0;
 	t1 = pf_ms();
 	if (p && planes <= 8 && !ph_stop && (pens = malloc((size_t)w * h)) != 0) {
@@ -2651,12 +3029,17 @@ static void ph_job(void *arg)
 		}
 	}
 	t2 = pf_ms();
-	if (!ph_stop && !quit && p && (planes > 8 || pens))
+	if (p && pens) {
+		pic_free(p);		/* (the pens are all ph_make needs: its memory back first) */
+		p = 0;
+		decoded = 1;
+	}
+	if (!ph_stop && !quit && (p || pens) && (planes > 8 || pens))
 		ok = ph_make(ph_in.id, w, h, p, pens);
 	pic_poll = 0;
 	ph_gap_now();
 	/* (a turn may have let its entry go: the chat left, another made in its place) */
-	e = ph_gen == ph_in.gen ? ph_find(ph_in.id, 0, 0, 0) : 0;
+	e = ph_gen == ph_in.gen || ph_in.id[0] == 'v' ? ph_entry(ph_in.id) : 0;
 	if (e) {
 		e->st = ok ? PH_READY : PH_FAILED;
 		if (!ok) {
@@ -2671,12 +3054,14 @@ static void ph_job(void *arg)
 	NF_LINE("ECHAT photo stack %ld of %d bytes used\n", coro_used(ph_stack, PH_STACK), PH_STACK);
 	if (!ok)
 		NF_LINE("ECHAT photo %s %s failed %s\n", cur_id, ph_in.id, ph_stop || quit ? "stopped" :
-			!p ? pic_why_text(why) : "no memory");
+			!p && !decoded ? pic_why_text(why) : "no memory");
 	if (p)
 		pic_free(p);
 	free(pens);
-	if (ok && e)
-		ph_rows_dirty(ph_in.id);
+	if (e && ph_in.id[0] == 'v')
+		viewer_ready(ok);
+	else if (ok && e)
+		ph_rows_dirty(ph_in.id[0] == 't' && ph_in.id[1] == ':' ? ph_in.id + 2 : ph_in.id);
 }
 
 /* the job's next slice, from the event loop's idle turn (ph_work); its
@@ -2713,9 +3098,12 @@ static void ph_work(void)
 		ph_resume();
 		return;
 	}
-	for (i = 0; i < PH_N; i++)
-		if (photos[i].st == PH_GOT && (!e || photos[i].used > e->used))
-			e = &photos[i];
+	if (v_ph.st == PH_GOT)
+		e = &v_ph;		/* the viewer's first */
+	else
+		for (i = 0; i < PH_N; i++)
+			if (photos[i].st == PH_GOT && (!e || photos[i].used > e->used))
+				e = &photos[i];
 	if (!e)
 		return;
 	if (!dsp_asked) {
@@ -2766,9 +3154,418 @@ static void ph_ask(void)
 	if (cur_svc < 0 || !svc[cur_svc].acct || !cur_id[0])
 		return;
 	for (i = 0; i < PH_N; i++)
-		if (photos[i].st == PH_WANT)
+		if (photos[i].st == PH_WANT && !(photos[i].id[0] == 't' && photos[i].id[1] == ':'))
 			photos[i].st = svc[cur_svc].net->get_photo(svc[cur_svc].acct, cur_id, photos[i].id, 0) == ECN_OK ?
 				       PH_ASKED : PH_FAILED;
+}
+
+
+/* ---- the photo viewer (DESIGN 5.3): a second window, its photo the
+   big size (get_photo's big), decoded to fit the screen in the same
+   job as the chat's (ph_work, "v:" its id), the chat's own size shown in
+   it until then. Left and Right: the chat's photo before or after; Esc,
+   ^U or its closer close it; ^S (File > Save photo as...) saves the
+   bytes as they came ---- */
+#define VKIND (NAME | CLOSER | MOVER)
+static void set_reply(short m);
+static short v_win = -1;
+static char v_msg[ECN_ID], v_title[ECN_NAME + 24], v_name[16];
+static unsigned char *v_jpg;		/* the photo as it came: what Save writes */
+static long v_jlen;
+static short v_wx, v_wy, v_ww, v_wh;	/* its work area */
+static short v_save_due;		/* Save asked before the bytes came */
+static void file_menu_update(void);
+static void viewer_save(void);
+
+static void viewer_close(void)
+{
+	if (ph_busy && ph_in.id[0] == 'v')
+		ph_stop = 1;
+	if (v_win >= 0) {
+		wind_close(v_win);
+		wind_delete(v_win);
+		v_win = -1;
+		NF_LINE("ECHAT viewer closed\n");
+	}
+	if (v_ph.jpg == v_jpg)
+		v_ph.jpg = 0;		/* (one copy: v_jpg's) */
+	ph_drop(&v_ph);
+	free(v_jpg);
+	v_jpg = 0;
+	v_jlen = 0;
+	v_save_due = 0;
+	v_msg[0] = 0;
+	file_menu_update();
+}
+
+/* the viewer's picture: the photo's shape at its big size (2.5 times the
+   chat's, Telegram's 800 against 320), at most what the screen's work
+   area leaves; half as high where pixels are twice as tall */
+static void viewer_size(const MSG *m, short *w, short *h)
+{
+	short bx, by, bw, bh;
+	long pw = m->pw > 0 ? m->pw : 320, ph = m->ph > 0 ? m->ph : 240, mw, mh;
+	wind_calc(WC_WORK, VKIND, desk_x, desk_y, desk_w, desk_h, &bx, &by, &bw, &bh);
+	mw = bw - 8;
+	mh = bh - 8;
+	pw = pw * 5 / 2;
+	ph = ph * 5 / 2;
+	if (sys_ch < 16)
+		ph /= 2;
+	if (pw > mw) {
+		ph = ph * mw / pw;
+		pw = mw;
+	}
+	if (ph > mh) {
+		pw = pw * mh / ph;
+		ph = mh;
+	}
+	*w = (short)(pw < 16 ? 16 : pw);
+	*h = (short)(ph < 16 ? 16 : ph);
+}
+
+/* message m's photo in the viewer: asked for at its big size, the window
+   opened at once (or brought forward with it) */
+static void viewer_open(short m)
+{
+	short w, h, x, y, bx, by, bw, bh;
+	char t[8];
+	MSG *g = &msgs[m];
+	if (g->kind != ECN_KIND_PHOTO || cur_svc < 0 || !svc[cur_svc].acct)
+		return;
+	if (v_win >= 0 && !strcmp(v_msg, g->id)) {
+		wind_set(v_win, WF_TOP, 0, 0, 0, 0);
+		return;
+	}
+	viewer_close();
+	viewer_size(g, &w, &h);
+	if (svc[cur_svc].net->get_photo(svc[cur_svc].acct, cur_id, g->id, 1) != ECN_OK) {
+		say_notice("The photo can't be asked for now");
+		return;
+	}
+	strlcpy_(v_msg, g->id, sizeof(v_msg));
+	v_ph.id[0] = 'v';
+	v_ph.id[1] = ':';
+	strlcpy_(v_ph.id + 2, g->id, sizeof(v_ph.id) - 2);
+	v_ph.w = w;
+	v_ph.h = h;
+	v_ph.st = PH_ASKED;
+	/* its name and the file's proposal: the sender and the time
+	   ("Photo: Dana Cohen, 09:53", DANA0953.JPG) */
+	when_text(g->time, t, sizeof(t), 1);
+	snprintf(v_title, sizeof(v_title), " Photo: %s, %s ", g->from[0] ? g->from : "You", t);
+	{
+		const char *f = g->from[0] ? g->from : "MINE";
+		short k, n = 0;
+		for (k = 0; f[k] && n < 4; k++)
+			if ((f[k] >= 'A' && f[k] <= 'Z') || (f[k] >= 'a' && f[k] <= 'z') || (f[k] >= '0' && f[k] <= '9'))
+				v_name[n++] = f[k] >= 'a' && f[k] <= 'z' ? f[k] - 32 : f[k];
+		for (k = 0; t[k] && n < 8; k++)
+			if (t[k] >= '0' && t[k] <= '9')
+				v_name[n++] = t[k];
+		strcpy(v_name + n, ".JPG");
+	}
+	x = desk_x + (desk_w - w) / 2;
+	y = desk_y + (desk_h - h) / 2;
+	wind_calc(WC_BORDER, VKIND, x, y, w, h, &bx, &by, &bw, &bh);
+	if (bx < desk_x)
+		bx = desk_x;
+	if (by < desk_y)
+		by = desk_y;
+	v_win = wind_create(VKIND, bx, by, bw, bh);
+	if (v_win < 0) {
+		alert(1, "[1][No window is free for the photo:|close another window first.][ OK ]");
+		ph_drop(&v_ph);
+		v_msg[0] = 0;
+		return;
+	}
+	wind_set_str(v_win, WF_NAME, v_title);
+	wind_open(v_win, bx, by, bw, bh);
+	wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
+	NF_LINE("ECHAT viewer open %s %dx%d\n", g->id, w, h);
+	file_menu_update();
+}
+
+/* the big photo's bytes (ECN_EV_PHOTO with code 1) */
+static void viewer_take(const ECN_EVENT *ev)
+{
+	if (!v_msg[0] || strcmp(ev->msg.id, v_msg) || v_ph.st != PH_ASKED)
+		return;
+	if (!ev->data || ev->len <= 0 || !(v_jpg = malloc((size_t)ev->len))) {
+		char why[sizeof(ev->text)];
+		free(v_jpg);
+		v_jpg = 0;
+		v_ph.st = PH_FAILED;
+		to_atari(ev->data ? "Not enough memory for the photo" : ev->text[0] ? ev->text : "The photo didn't come",
+			 why, sizeof(why), 0);
+		say_notice(why);
+		NF_LINE("ECHAT viewer failed\n");
+		if (v_win >= 0)
+			form_dial(FMD_FINISH, v_wx, v_wy, v_ww, v_wh);
+		return;
+	}
+	memcpy(v_jpg, ev->data, (size_t)ev->len);
+	v_ph.jpg = v_jpg;		/* the job's to read, the viewer's to keep (Save) */
+	v_jlen = v_ph.jlen = ev->len;
+	v_ph.st = PH_GOT;
+	file_menu_update();
+	if (v_save_due) {
+		v_save_due = 0;
+		viewer_save();
+	}
+}
+
+/* its picture made (ph_job): drawn */
+static void viewer_ready(short ok)
+{
+	NF_LINE("ECHAT viewer %s %s %dx%d\n", ok ? "shown" : "failed", v_msg, v_ph.w, v_ph.h);
+	if (v_win >= 0)
+		form_dial(FMD_FINISH, v_wx, v_wy, v_ww, v_wh);	/* the AES's redraw */
+}
+
+/* the viewer's area (x, y, w, h) drawn: the picture centred on white,
+   until it comes the chat's size of it, or "Loading..." */
+static void viewer_redraw(short ax, short ay, short aw, short ah)
+{
+	short r[4], a[4], b[4];
+	PHOTO *p = v_ph.st == PH_READY && v_ph.form ? &v_ph : 0;
+	const char *say = v_ph.st == PH_FAILED ? "The photo didn't come" : "Loading...";
+	if (!p) {
+		short k;
+		for (k = 0; k < PH_N; k++)
+			if (photos[k].st == PH_READY && photos[k].form && !strcmp(photos[k].id, v_msg))
+				p = &photos[k];
+	}
+	b[0] = ax;
+	b[1] = ay;
+	b[2] = aw;
+	b[3] = ah;
+	wind_update(BEG_UPDATE);
+	graf_mouse(M_OFF, 0);
+	set_font(1, 0);
+	vswr_mode(vh, 2);
+	wind_get(v_win, WF_FIRSTXYWH, &r[0], &r[1], &r[2], &r[3]);
+	while (r[2] && r[3]) {
+		a[0] = r[0];
+		a[1] = r[1];
+		a[2] = r[2];
+		a[3] = r[3];
+		if (rc_intersect(b, a)) {
+			clip[0] = a[0];
+			clip[1] = a[1];
+			clip[2] = a[0] + a[2] - 1;
+			clip[3] = a[1] + a[3] - 1;
+			text_clip(vh, clip);
+			fill(clip[0], clip[1], clip[2], clip[3], 0);
+			if (p) {
+				MFDB src, dst;
+				short pxy[8], x = v_wx + (v_ww - p->w) / 2, y = v_wy + (v_wh - p->h) / 2;
+				short cx1 = x > clip[0] ? x : clip[0], cy1 = y > clip[1] ? y : clip[1];
+				short cx2 = x + p->w - 1 < clip[2] ? x + p->w - 1 : clip[2];
+				short cy2 = y + p->h - 1 < clip[3] ? y + p->h - 1 : clip[3];
+				if (cx1 <= cx2 && cy1 <= cy2) {
+					memset(&src, 0, sizeof(src));
+					memset(&dst, 0, sizeof(dst));
+					src.fd_addr = p->form;
+					src.fd_w = (short)(p->wpl * 16);
+					src.fd_h = p->h;
+					src.fd_wdwidth = p->wpl;
+					src.fd_nplanes = planes;
+					pxy[0] = cx1 - x;
+					pxy[1] = cy1 - y;
+					pxy[2] = cx2 - x;
+					pxy[3] = cy2 - y;
+					pxy[4] = cx1;
+					pxy[5] = cy1;
+					pxy[6] = cx2;
+					pxy[7] = cy2;
+					vro_cpyfm(vh, 3, pxy, &src, &dst);
+				}
+			}
+			if (p != &v_ph) {
+				short n = strlen(say);
+				grey_text(on_byte(v_wx + (v_ww - n * cw) / 2, v_wx), v_wy + v_wh - ch - 4, say, n);
+			}
+		}
+		wind_get(v_win, WF_NEXTXYWH, &r[0], &r[1], &r[2], &r[3]);
+	}
+	graf_mouse(M_ON, 0);
+	wind_update(END_UPDATE);
+	set_font(font_id, font_pt);
+}
+
+/* the viewer's window messages: 1 when msg was its */
+static short viewer_msg(const short *msg)
+{
+	if (v_win < 0 || msg[3] != v_win)
+		return 0;
+	switch (msg[0]) {
+	case WM_REDRAW:
+		viewer_redraw(msg[4], msg[5], msg[6], msg[7]);
+		break;
+	case WM_TOPPED:
+		wind_set(v_win, WF_TOP, 0, 0, 0, 0);
+		break;
+	case WM_CLOSED:
+		viewer_close();
+		break;
+	case WM_MOVED:
+		wind_set(v_win, WF_CURRXYWH, msg[4], msg[5], msg[6], msg[7]);
+		wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
+		break;
+	default:
+		return 0;
+	}
+	return 1;
+}
+
+/* the viewer on top: 1 when it took the key (Esc, ^U and Undo close it,
+   ^W goes to the chat's window, Left and Right the photo before or after,
+   ^S saves) */
+static short viewer_key(short kstate, short kr)
+{
+	short top, d, scan = (kr >> 8) & 0xff, a = kr & 0xff, m, step = 0;
+	if (v_win < 0)
+		return 0;
+	wind_get(0, WF_TOP, &top, &d, &d, &d);
+	if (top != v_win)
+		return 0;
+	(void)kstate;
+	if (a == 0x1b || a == 0x15 || scan == 0x61) {
+		viewer_close();
+		return 1;
+	}
+	if (a == 0x17) {
+		wind_set(win, WF_TOP, 0, 0, 0, 0);
+		return 1;
+	}
+	if (a == 0x13 && !key_shift(kstate, kr)) {
+		viewer_save();
+		return 1;
+	}
+	if (scan == 0x4b)
+		step = -1;
+	else if (scan == 0x4d)
+		step = 1;
+	if (!step)
+		return 0;
+	m = find_msg(v_msg);
+	for (m += step; m >= 0 && m < nmsg && msgs[m].kind != ECN_KIND_PHOTO; m += step)
+		;
+	if (m >= 0 && m < nmsg)
+		viewer_open(m);
+	return 1;
+}
+
+/* File > Save photo as... (^S): the viewer's photo as it came, through
+   the family's file dialog (G 5.12), its name proposed (DANA0953.JPG) */
+static char save_dir[FP_PATH], save_recent[FP_RECENT][FP_PATH];
+
+static void fp_start_dir(char *dir)
+{
+	if (dir[0])
+		return;
+	strlcpy_(dir, home_dir, FP_PATH);
+}
+
+static void viewer_save(void)
+{
+	static const DL_TYPE types[] = { { "JPEG files", "JPG JPEG" }, { "All files", "" } };
+	static const FP_SPEC spec = { "Save photo as", "Save", "No photo saved yet", 0, types, 2 };
+	char name[FP_NAMEW], path[FP_PATH + 16];
+	if (v_win < 0 || !v_msg[0])
+		return;
+	if (!v_jpg) {
+		v_save_due = 1;		/* once it has come */
+		say_notice("Saved when the photo has come");
+		return;
+	}
+	fp_start_dir(save_dir);
+	strlcpy_(name, v_name, sizeof(name));
+	flush_dirty();
+	if (!filepick_save(&spec, save_dir, save_recent, name, sizeof(name), path, sizeof(path), 0)) {
+		dirty |= D_ALL | D_WHOLE;
+		return;
+	}
+	dirty |= D_ALL | D_WHOLE;
+	if (pf_save(path, v_jpg, v_jlen) != 0) {
+		alert(1, "[3][Couldn't write that file.|Is the disk write-protected|or full?][ OK ]");
+		return;
+	}
+	NF_LINE("ECHAT photo saved %ld bytes\n", v_jlen);
+	say_notice("Photo saved");
+}
+
+/* File > Send photo... (^T, DESIGN 3.5): a JPEG or PNG through the
+   family's file dialog, at most 10 MB; the reply line's words its caption.
+   The folder it came from is kept (PHOTO_DIR=) */
+static char send_dir[FP_PATH], send_recent[FP_RECENT][FP_PATH], send_path[FP_PATH + 16];
+
+static short can_send_photo(void)
+{
+	return cur_id[0] && cur_svc >= 0 && svc[cur_svc].acct && (svc[cur_svc].net->caps & ECN_CAP_SEND_PHOTOS) &&
+	       svc[cur_svc].net->send_photo;
+}
+
+static void send_take(const char *path)
+{
+	if (!send_path[0])
+		strlcpy_(send_path, path, sizeof(send_path));	/* the first file chosen */
+}
+
+static void send_photo_open(void)
+{
+	static const DL_TYPE types[] = { { "Photos", "JPG JPEG PNG" } };
+	static const FP_SPEC spec = { "Send photo", "Send", "No photo sent yet", "ECHAT", types, 1 };
+	long size;
+	char *u = 0;
+	long n = 0;
+	int r;
+	if (!can_send_photo())
+		return;
+	fp_start_dir(send_dir);
+	send_path[0] = 0;
+	flush_dirty();
+	filepick_run(&spec, send_dir, send_recent, send_take, 0);
+	dirty |= D_ALL | D_WHOLE;
+	if (!send_path[0] || send_path[strlen(send_path) - 1] == '\\')
+		return;
+	size = pf_size(send_path);
+	if (size <= 0) {
+		alert(1, "[1][That file can't be read.][ OK ]");
+		return;
+	}
+	if (size > 10L * 1024 * 1024) {
+		alert(1, "[1][That photo is over 10 MB:|EChat sends photos of up to|10 MB. Pick a smaller one.][ OK ]");
+		return;
+	}
+	save_config();		/* (its folder kept) */
+	input[inlen] = 0;
+	if (inlen)
+		u = atari_to_utf8(input, inlen, &n);
+	r = svc[cur_svc].net->send_photo(svc[cur_svc].acct, cur_id, send_path, u ? u : "");
+	free(u);
+	if (r != ECN_OK) {
+		say_notice(r == ECN_E_NOTYET ? "Sending comes later" : "Not sent");
+		return;
+	}
+	NF_LINE("ECHAT send photo %ld bytes%s\n", size, inlen ? ", with a caption" : "");
+	say_notice("Sending the photo...");
+	inlen = in_cur = in_start = 0;
+	input[0] = 0;
+	set_reply(-1);
+	dirty |= D_INPUT;
+}
+
+/* File's items greyed as they can't be done now */
+static void file_menu_update(void)
+{
+	short o = mbar_object(&mb, C_SENDPH);
+	if (o >= 0)
+		menu_ienable(mb.tree, o, can_send_photo());
+	o = mbar_object(&mb, C_SAVEPH);
+	if (o >= 0)
+		menu_ienable(mb.tree, o, v_win >= 0);
 }
 
 /* a row of a photo's box (line li at y): its frame's part, and the
@@ -2802,6 +3599,36 @@ static void draw_photo_row(short li, short y)
 		return;
 	p = ph_find(msgs[m].id, w, h, 1);
 	if (p->st == PH_READY && p->form) {
+		PHOTO *t;
+		char tid[ECN_ID + 2];
+		tid[0] = 't';
+		tid[1] = ':';
+		strlcpy_(tid + 2, msgs[m].id, sizeof(tid) - 2);
+		if ((t = ph_find(tid, 0, 0, 0)) != 0 && (!ph_busy || strcmp(ph_in.id, tid)))
+			ph_drop(t);	/* the photo came: its thumbnail not needed */
+	} else if (p->st != PH_FAILED && msgs[m].thumb) {
+		/* grey until it comes: the thumbnail, enlarged and blurred (3.5) */
+		char tid[ECN_ID + 2];
+		PHOTO *t;
+		tid[0] = 't';
+		tid[1] = ':';
+		strlcpy_(tid + 2, msgs[m].id, sizeof(tid) - 2);
+		t = ph_find(tid, w, h, 1);
+		p = ph_find(msgs[m].id, w, h, 1);	/* (kept: the thumbnail's place wasn't its) */
+		if (t->st == PH_WANT && (t->jpg = malloc((size_t)msgs[m].thumb_len)) != 0) {
+			memcpy(t->jpg, msgs[m].thumb, (size_t)msgs[m].thumb_len);
+			t->jlen = msgs[m].thumb_len;
+			t->st = PH_GOT;
+		}
+		if (t->st == PH_READY && t->form) {
+			if (!t->told) {
+				t->told = 1;
+				NF_LINE("ECHAT thumb %s %s %dx%d\n", cur_id, msgs[m].id, w, h);
+			}
+			p = t;
+		}
+	}
+	if (p->st == PH_READY && p->form) {
 		MFDB src, dst;
 		short pxy[8], cx1 = x + 1, cx2 = x + w, cy1 = iy1, cy2 = iy2;
 		if (cx1 < clip[0])
@@ -2830,9 +3657,10 @@ static void draw_photo_row(short li, short y)
 		pxy[6] = cx2;
 		pxy[7] = cy2;
 		vro_cpyfm(vh, 3, pxy, &src, &dst);	/* S_ONLY */
-		if (!p->told) {
+		if (!p->told && p->id[0] != 't') {
 			p->told = 1;
-			NF_LINE("ECHAT photo %s %s %dx%d\n", cur_id, p->id, w, h);
+			NF_LINE("ECHAT photo %s %s %dx%d at %d %d\n", cur_id, p->id, w, h, x + 1 + w / 2,
+				top + 1 + h / 2);
 		}
 	} else if (ncolors >= 16)
 		fill(x + 1, iy1, x + w, iy2, tos_pen[8]);	/* light grey */
@@ -2848,7 +3676,7 @@ static void draw_photo_row(short li, short y)
 		vr_recfl(vh, pxy);
 		vsf_interior(vh, 1);
 	}
-	if (p->st == PH_FAILED) {
+	if (p->st == PH_FAILED && p->id[0] != 't') {
 		/* a failed one crossed: each diagonal's part in this row */
 		short yy;
 		for (yy = iy1; yy <= iy2; yy++) {
@@ -2863,8 +3691,10 @@ static void free_msgs(void)
 {
 	short i;
 	ph_free_all();
-	for (i = 0; i < nmsg; i++)
+	for (i = 0; i < nmsg; i++) {
 		free(msgs[i].text);
+		free(msgs[i].thumb);
+	}
 	nmsg = 0;
 	read_upto[0] = marked[0] = 0;
 	pane_due = 0;
@@ -2888,15 +3718,17 @@ static void store_msg(const ECN_MSG *m)
 		strcpy(copy, t);
 	for (i = 0; i < nmsg && id_cmp(msgs[i].id, m->id) < 0; i++)
 		;
-	if (i < nmsg && !strcmp(msgs[i].id, m->id))
+	if (i < nmsg && !strcmp(msgs[i].id, m->id)) {
 		free(msgs[i].text);
-	else {
+		free(msgs[i].thumb);
+	} else {
 		if (nmsg == MAXMSG) {		/* full: the oldest goes, or this one */
 			if (i == 0) {
 				free(copy);
 				return;
 			}
 			free(msgs[0].text);
+			free(msgs[0].thumb);
 			memmove(msgs, msgs + 1, (nmsg - 1) * sizeof(MSG));
 			nmsg--;
 			i--;
@@ -2918,6 +3750,13 @@ static void store_msg(const ECN_MSG *m)
 		to_atari(m->what, g->what, sizeof(g->what), 0);
 	g->pw = (short)m->photo_w;
 	g->ph = (short)m->photo_h;
+	g->thumb = 0;
+	g->thumb_len = 0;
+	if (m->kind == ECN_KIND_PHOTO && m->thumb && m->thumb_len > 0 && m->thumb_len < 8192 &&
+	    (g->thumb = malloc((size_t)m->thumb_len)) != 0) {
+		memcpy(g->thumb, m->thumb, (size_t)m->thumb_len);	/* (valid only until the next poll) */
+		g->thumb_len = (short)m->thumb_len;
+	}
 	g->text = copy;
 	g->beg = g->end = -1;
 	pane_due = new_in = 1;
@@ -2931,6 +3770,7 @@ static void delete_msg(const char *id)
 	if (i < 0)
 		return;
 	free(msgs[i].text);
+	free(msgs[i].thumb);
 	memmove(msgs + i, msgs + i + 1, (nmsg - i - 1) * sizeof(MSG));
 	nmsg--;
 	pane_due = 1;
@@ -3085,6 +3925,8 @@ static void render_pane(void)
 /* ---- what the services say ---- */
 
 static void svc_stop(short i);
+static short pw_dismissed[NSVC];	/* its check's dialog stopped: not shown again until asked */
+static void chat_menu_update(void);
 static short settings_due;		/* Settings to open at this page + 1, after the turn */
 static void settings_open(void);
 static short sd_first;
@@ -3100,9 +3942,19 @@ static void net_event(short i, const ECN_EVENT *ev)
 	switch (ev->type) {
 	case ECN_EV_STATUS:		/* its words, the dot green when online */
 		to_atari(ev->text, svc[i].status, sizeof(svc[i].status), 0);
-		/* the green dot: connected ("Online"), or signed in on top of it */
-		svc[i].online = !strncmp(svc[i].status, "Online", 6) || !strncmp(svc[i].status, "Signed in", 9);
-		if (svc[i].online && svc[i].signed_in)
+		if (strncmp(svc[i].status, "Checking your password", 22))
+			pw_dismissed[i] = 0;
+		/* the green dot: connected ("Online"), or signed in on top of it;
+		   off while it is offline or connecting; the words of work on the
+		   way ("Sending the photo: 12 KB of 30 KB", "Photo sent",
+		   "Checking your password...") leave it as it was */
+		if (!strncmp(svc[i].status, "Online", 6) || !strncmp(svc[i].status, "Signed in", 9))
+			svc[i].online = 1;
+		else if (!strncmp(svc[i].status, "Offline", 7) || !strncmp(svc[i].status, "Connecting", 10) ||
+			 !strncmp(svc[i].status, "Starting", 8) || !strncmp(svc[i].status, "Loading", 7) ||
+			 !strncmp(svc[i].status, "Making", 6) || !strncmp(svc[i].status, "Moving", 6))
+			svc[i].online = 0;
+		if (svc[i].online && svc[i].signed_in && !strncmp(svc[i].status, "Online", 6))
 			strcpy(svc[i].status, "Signed in");
 		last_svc = i;
 		status_update();
@@ -3112,7 +3964,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 		break;
 	case ECN_EV_ERROR:		/* the family's alert */
 		to_atari(ev->text, t, sizeof(t), 0);
-		if (qr_open < 0)	/* over a dialog: the window under it is drawn after */
+		if (qr_open < 0 && pw_open < 0)	/* over a dialog: the window under it is drawn after */
 			flush_dirty();
 		NF_LINE("ECHAT alert %s\n", t);
 		if (svc_keys_file(i) && !echat_host.setting("api_id")[0]) {
@@ -3159,6 +4011,10 @@ static void net_event(short i, const ECN_EVENT *ev)
 		break;
 	case ECN_EV_CHAT:
 		take_chat(i, &ev->chat);
+		NF_LINE("ECHAT chat %s%s%s\n", ev->chat.id, ev->chat.flags & ECN_CHAT_MUTED ? " muted" : "",
+			ev->chat.flags & ECN_CHAT_PINNED ? " pinned" : "");
+		if (i == cur_svc && !strcmp(ev->chat.id, cur_id))
+			chat_menu_update();
 		break;
 	case ECN_EV_MESSAGE:
 		if (open)
@@ -3461,6 +4317,165 @@ static void qr_dialog(short i, const char *title)
 	status_update();
 }
 
+
+/* ---- the two-step password's check (DESIGN 3.4, 5.4): while the
+   service says "Checking your password... N%" a dialog shows it with the
+   family's progress bar (G 5.9), the time left worked out from how fast
+   it goes, and [ Stop ], which stops the service's work (its stop()): it
+   then asks for the password again. It closes as the words change ---- */
+static OBJECT *pw_tree;
+static short pw_bar, pw_line_obj, pw_wake, pw_poked, pw_end;
+static unsigned long pw_drawn;
+static short pw_pct, pw_pct0 = -1;
+static unsigned long pw_t0;
+static char pw_line[56];
+
+/* the percent in the service's words, -1 where there is none (the last
+   steps: "Checking your password...") */
+static short pw_percent(const char *st)
+{
+	const char *p = strstr(st, "... ");
+	short n = 0;
+	if (!p || p[4] < '0' || p[4] > '9')
+		return -1;
+	for (p += 4; *p >= '0' && *p <= '9'; p++)
+		n = n * 10 + (*p - '0');
+	return n > 100 ? 100 : n;
+}
+
+static void pw_line_make(void)
+{
+	unsigned long left = 0;
+	if (pw_pct >= 0 && pw_pct0 >= 0 && pw_pct > pw_pct0 + 1)
+		left = (tos_ms() - pw_t0) / 1000UL * (unsigned long)(100 - pw_pct) / (unsigned long)(pw_pct - pw_pct0);
+	if (pw_pct < 0)
+		strcpy(pw_line, "Checking your password...");
+	else if (!left)
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %d%%", pw_pct);
+	else if (left >= 60)
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu min %lu s left", left / 60, left % 60);
+	else
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu s left", left);
+	{
+		/* 46 characters always: a shorter line leaves no tail of the last */
+		size_t n = strlen(pw_line);
+		while (n < 46)
+			pw_line[n++] = ' ';
+		pw_line[46] = 0;
+	}
+}
+
+static void pw_paint(short cx, short cy, short cw_, short ch_)
+{
+	short x, y, w, h;
+	GRECT c;
+	if (!pw_tree)
+		return;
+	objc_offset(pw_tree, pw_bar, &x, &y);
+	w = pw_tree[pw_bar].ob_width;
+	h = pw_tree[pw_bar].ob_height;
+	c.x = cx > x ? cx : x;
+	c.y = cy > y ? cy : y;
+	c.w = (cx + cw_ < x + w ? cx + cw_ : x + w) - c.x;
+	c.h = (cy + ch_ < y + h ? cy + ch_ : y + h) - c.y;
+	if (c.w <= 0 || c.h <= 0)
+		return;
+	ec_ui_clip_on(&c);
+	graf_mouse(M_OFF, 0);
+	progbar_fill(vh, x + 1, y + 1, w - 2, h - 2, 0, (short)((pw_pct < 0 ? 100 : pw_pct) * (long)PB_FULL / 100));
+	graf_mouse(M_ON, 0);
+	ec_ui_clip_off();
+}
+
+/* the dialog's wait: the services' turn; the words and the bar as the
+   service's change; closed (a press on its hidden corner) once they say
+   something else */
+static void pw_idle(void)
+{
+	short p, x, y, w, h;
+	net_turn();
+	if (pw_open < 0 || !pw_tree)
+		return;
+	if (strncmp(svc[pw_open].status, "Checking your password", 22) || ask_pending)
+		pw_end = 1;
+	p = pw_percent(svc[pw_open].status);
+	if (!pw_end && (p != pw_pct || tos_ms() - pw_drawn > 1000)) {
+		if (p >= 0 && pw_pct0 < 0) {
+			pw_pct0 = p;
+			pw_t0 = tos_ms();
+		}
+		if (p != pw_pct) {
+			pw_pct = p;
+			objc_offset(pw_tree, pw_bar, &x, &y);
+			w = pw_tree[pw_bar].ob_width;
+			h = pw_tree[pw_bar].ob_height;
+			if (dlg_cut(&x, &y, &w, &h))
+				pw_paint(x, y, w, h);
+			NF_LINE("ECHAT pw progress %d\n", p);
+		}
+		pw_line_make();
+		dlg_draw(pw_tree, pw_line_obj);
+		pw_drawn = tos_ms();
+	}
+	if (pw_end && !pw_poked) {
+		objc_offset(pw_tree, pw_wake, &x, &y);
+		dlg_press_later(x + 1, y + 1, 0);
+		pw_poked = 1;
+	}
+}
+
+static void pw_dialog(short i)
+{
+	static char title[48];
+	short x, y, w, h, r, stop, cols_ = 50;
+	DLGB b;
+	if (!db_alloc(&b, 12, 6, 0, 0, 0))
+		return;
+	snprintf(title, sizeof(title), "Sign in to %s", svc[i].net->title);
+	pw_pct = pw_percent(svc[i].status);
+	pw_pct0 = -1;
+	pw_line_make();
+	db_begin(&b, cols_, 10);
+	signin_band(&b, cols_, title);
+	pw_line_obj = db_text(&b, 2, 2, pw_line);
+	pw_bar = db_add(&b, G_BOX, 0, 0, 0x00011100L, 2, 5, cols_ - 4, 1);
+	stop = db_button(&b, cols_ - 12, 7, 10, "Stop", EXIT | DEFAULT);
+	pw_wake = db_add(&b, G_IBOX, TOUCHEXIT, 0, 0, cols_ - 1, 9, 1, 1);
+	db_end(&b);
+	pw_tree = b.tree;
+	pw_open = i;
+	pw_end = pw_poked = 0;
+	progbar_pens(vh, 0);
+	dlg_name(title);
+	dlg_band(b.band);
+	flush_dirty();
+	dlg_more(pw_paint);
+	dlg_open(b.tree, &x, &y, &w, &h);
+	objc_offset(b.tree, pw_bar, &x, &y);
+	pw_paint(x, y, b.tree[pw_bar].ob_width, b.tree[pw_bar].ob_height);
+	NF_LINE("ECHAT pw dialog\n");
+	dlg_idle = pw_idle;
+	for (;;) {
+		r = (short)(dlg_do(b.tree, 0, stop) & 0x7fff);
+		if (r == pw_wake && !pw_end)
+			continue;
+		break;
+	}
+	dlg_idle = 0;
+	dlg_more(0);
+	dlg_close();
+	pw_tree = 0;
+	pw_open = -1;
+	db_free(&b);
+	dirty |= D_ALL | D_WHOLE;
+	if (r == stop && svc[i].acct) {
+		NF_LINE("ECHAT pw stopped\n");
+		pw_dismissed[i] = 1;	/* (until its words change: not opened again meanwhile) */
+		svc[i].net->stop(svc[i].acct);	/* the service asks for the password again */
+	} else
+		NF_LINE("ECHAT pw closed\n");
+}
+
 /* a step of signing in to service i: its dialog, the answer to the
    service. Cancel leaves the service signed out (until the next start) */
 static void ask_sign_in(void)
@@ -3719,24 +4734,14 @@ static void secret_ready(void)
 	}
 }
 
-/* what a service needs the user to bring (DESIGN 4.6, decision 11):
-   Telegram's api_id and api_hash, typed into its Settings page and kept
-   encrypted in their own file (echat_host.c's echat_api_*). net.h has no
-   way yet for a network to say this itself, so the window keeps the table */
-static const struct {
-	const char *net, *file;
-} svc_keys_tab[] = {
-	{ "telegram", "TGAPI" },
-};
+/* what a service needs the user to bring (DESIGN 4.6, decision 11): its
+   net->key_file names where the host keeps it (the api_id and api_hash,
+   typed into the service's Settings page, encrypted: echat_api_*) */
 static short svc_keys_read;		/* the file read once */
 
 static const char *svc_keys_file(short i)
 {
-	unsigned k;
-	for (k = 0; k < sizeof(svc_keys_tab) / sizeof(svc_keys_tab[0]); k++)
-		if (!strcmp(svc[i].net->name, svc_keys_tab[k].net))
-			return svc_keys_tab[k].file;
-	return 0;
+	return svc[i].net->key_file;
 }
 
 /* the kept pair into the host's settings, once; the rig hears only
@@ -3786,15 +4791,23 @@ static void svc_start(short i)
 }
 
 /* service i stopped: its account let go, its chats out of the list */
+static void svc_drop_chats(short i);
+
 static void svc_stop(short i)
 {
-	short k, j;
 	if (svc[i].acct) {
 		svc[i].net->stop(svc[i].acct);
 		svc[i].net->destroy(svc[i].acct);
 		svc[i].acct = 0;
 	}
 	svc[i].online = svc[i].signed_in = 0;
+	svc_drop_chats(i);
+}
+
+/* service i's chats out of the list, its open chat closed */
+static void svc_drop_chats(short i)
+{
+	short k, j;
 	for (k = j = 0; k < nitems; k++)
 		if (items[k].svc != i)
 			items[j++] = items[k];
@@ -3815,6 +4828,7 @@ static void svc_stop(short i)
 		last_svc = -1;
 	dirty |= D_LIST;
 	status_update();
+	title_count();
 }
 
 /* the services this build has, switched on as the INF has them (before
@@ -3913,6 +4927,12 @@ static short inf_setting(const char *l)
 		}
 	} else if (inf_key(l, "LOG", &v)) {
 		log_on = inf_num(&v) != 0;
+	} else if (inf_key(l, "BELL", &v)) {
+		opt_bell = inf_num(&v) != 0;
+	} else if (inf_key(l, "NOTIFY_MUTED", &v)) {
+		opt_muted = inf_num(&v) != 0;
+	} else if (inf_key(l, "NOTIFY", &v)) {
+		opt_notify = inf_num(&v) != 0;
 	} else if (inf_key(l, "NATFEATS", &v)) {
 		/* the emulator's console, for the test rigs only (common's
 		   nf.S): written back only when read */
@@ -3927,6 +4947,8 @@ static short inf_setting(const char *l)
 		place_h = inf_num(&v);
 	} else if (inf_key(l, "TZ", &v)) {
 		strlcpy_(tz_name, v, sizeof(tz_name));
+	} else if (inf_key(l, "PHOTO_DIR", &v)) {
+		strlcpy_(send_dir, v, sizeof(send_dir));
 	} else
 		return 0;
 	return 1;
@@ -4126,7 +5148,12 @@ static short config_text(void)
 	p = inf_put(p, "text font: its name (System font, or a GDOS font's), size in points (system font: 0, 8 small, 16 large)",
 		    "FONT", v);
 	p = inf_put_num(p, "write ECHAT.LOG at the quit: 1 on, 0 off (Options > Write a log)", "LOG", log_on);
+	p = inf_put_num(p, "ring a bell for a new message (Settings > Notices)", "BELL", opt_bell);
+	p = inf_put_num(p, "show a notification through BGEM.NG, where it runs (Settings > Notices)", "NOTIFY", opt_notify);
+	p = inf_put_num(p, "notices for muted chats too (Settings > Notices)", "NOTIFY_MUTED", opt_muted);
 	p = inf_put_num(p, "the chat list's width in pixels, 0 = EChat's choice (drag its edge)", "PANES", sb_user);
+	if (send_dir[0])
+		p = inf_put(p, "the folder File > Send photo... opens at (the last one sent from)", "PHOTO_DIR", send_dir);
 	if (place_w) {
 		char *q = v;
 		q = put_num(q, place_x);
@@ -4238,8 +5265,7 @@ static void save_config(void)
 
 static void set_window_name(void)
 {
-	static char name[] = " EChat ";
-	wind_set_str(win, WF_NAME, name);
+	wind_set_str(win, WF_NAME, title_now);
 }
 
 /* replying to message m of the open chat (5.1): "Reply to <name>" over
@@ -4315,6 +5341,9 @@ static void open_item(short i)
 	}
 	loading_shown = 1;	/* gone when messages come */
 	dirty |= D_LIST | D_TITLE | D_INPUT;
+	chat_menu_update();
+	file_menu_update();
+	NF_LINE("ECHAT send photos %s\n", can_send_photo() ? "on" : "off");
 }
 
 static void update_slider(void);
@@ -4721,15 +5750,17 @@ static void own_frame(short framed)
  * closes it. */
 static const char *const keys_k[][2] = {
 	{ "Return", "send what you typed" },
-	{ "Tab, Return", "pick and open a chat" },
+	{ "Shift+Return", "a new line in the message" },
+	{ "Tab", "the keys to the chat list" },
 	{ "Insert", "the chat's menu (or right-click)" },
 	{ "Shift+^S", "hide or show the chat list" },
+	{ "^T  ^S", "send a photo, save one" },
 	{ "F10", "Hebrew keyboard on or off" },
 	{ "\x01 \x02", "scroll the chat; Shift: a page" },
 	{ "Clr/Home", "the top; Shift: the end" },
 	{ "Shift+Del", "clear the reply line" },
 	{ "^R", "reply to their last message" },
-	{ "Esc", "drop the reply (empty line)" },
+	{ "Esc", "empty the reply line; stop" },
 	{ "^C ^X ^V", "copy, cut, paste" },
 	{ "^,", "settings" },
 	{ "Help", "the user guide" },
@@ -5222,21 +6253,38 @@ static void mark_read_item(short i)
 	}
 	if (svc[it->svc].net->mark_read(svc[it->svc].acct, it->id, upto) == ECN_OK) {
 		NF_LINE("ECHAT read %s %s\n", it->id, upto[0] ? upto : "all");
+		it->noticed = 0;
 		if (it->unread) {
 			it->unread = 0;
 			redraw_item_row(i);
+			title_count();
 		}
 	} else
 		say_notice("Not marked as read");
 }
 
+/* a chat muted or pinned, or not (DESIGN 5.2), through its service's
+   set_chat; the row comes back changed (ECN_EV_CHAT) */
+static void chat_set(short i, short what)
+{
+	ITEM *it = &items[i];
+	short on = what == ECN_SET_MUTE ? !it->muted : !it->pinned;
+	const ECN_NET *net = svc[it->svc].net;
+	if (!svc[it->svc].acct || !net->set_chat)
+		return;
+	if (net->set_chat(svc[it->svc].acct, it->id, what, on) == ECN_OK)
+		NF_LINE("ECHAT set %s %s %s\n", it->id, what == ECN_SET_MUTE ? "mute" : "pin", on ? "on" : "off");
+	else
+		say_notice(what == ECN_SET_MUTE ? "Not muted" : "Not pinned");
+}
+
 /* the right-click menu on a chat (DESIGN 5.2): Open, the double-click's
-   action, first; Mark as read; Mute and Pin to top greyed (no service
-   does them yet) */
+   action, first; Mark as read; Mute (Unmute) and Pin to top (Unpin),
+   greyed while the service has no set_chat */
 static void context_menu(short i, short x, short y)
 {
-	static const char *chat_menu[4] = { "Open", "Mark as read", "~Mute", "~Pin to top" };
-	short r, y0, y1;
+	static const char *chat_menu[4];
+	short r, y0, y1, can = svc[items[i].svc].acct && svc[items[i].svc].net->set_chat;
 
 	(void)y;
 	if (items[i].heading)
@@ -5247,6 +6295,11 @@ static void context_menu(short i, short x, short y)
 		list_top = i - list_rows + 1;
 	y0 = item_row_y(i);
 	y1 = y0 + lrow_h;
+	chat_menu[0] = "Open";
+	chat_menu[1] = "Mark as read";
+	chat_menu[2] = items[i].muted ? (can ? "Unmute" : "~Unmute") : (can ? "Mute" : "~Mute");
+	chat_menu[3] = items[i].pinned ? (can ? "Unpin" : "~Unpin") : (can ? "Pin to top" : "~Pin to top");
+	NF_LINE("ECHAT chat menu %s %s\n", items[i].id, can ? "can mute" : "can't mute");
 	list_hold++;			/* its rows stay where they are */
 	set_menu_target(i);		/* highlight the item before the menu opens */
 	r = menu_popup(x, y1, y0, chat_menu, 4);
@@ -5256,6 +6309,35 @@ static void context_menu(short i, short x, short y)
 		open_item(i);
 	else if (r == 1)
 		mark_read_item(i);
+	else if (r == 2)
+		chat_set(i, ECN_SET_MUTE);
+	else if (r == 3)
+		chat_set(i, ECN_SET_PIN);
+}
+
+/* the Chat menu's Mute and Pin to top: ticked as the open chat is,
+   greyed without one or while its service has no set_chat */
+static void chat_menu_update(void)
+{
+	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
+	short can = i >= 0 && svc[cur_svc].acct && svc[cur_svc].net->set_chat;
+	short om = mbar_object(&mb, C_MUTE), op = mbar_object(&mb, C_PIN);
+	if (om >= 0) {
+		menu_ienable(mb.tree, om, can);
+		menu_icheck(mb.tree, om, i >= 0 && items[i].muted);
+	}
+	if (op >= 0) {
+		menu_ienable(mb.tree, op, can);
+		menu_icheck(mb.tree, op, i >= 0 && items[i].pinned);
+	}
+}
+
+/* Chat > Mute, Chat > Pin to top: the open chat */
+static void chat_set_open(short what)
+{
+	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
+	if (i >= 0)
+		chat_set(i, what);
 }
 
 static short list_hit(short mx, short my)
@@ -5465,11 +6547,25 @@ static short msg_hit(short mx, short my)
 	return li < nlines ? msg_at(lines[li].off) : -1;
 }
 
-/* the right-click menu on a message (DESIGN 5.2): Reply, Copy text */
+/* the right-click menu on a message (DESIGN 5.2): Reply, Copy text; for
+   a photo Open photo first (the click's action) and Save photo as... */
 static void msg_menu(short m, short x, short y)
 {
 	static const char *menu[2] = { "Reply", "Copy text" };
-	short r = menu_popup(x, y, y, menu, 2);
+	static const char *pmenu[4] = { "Open photo", "Reply", "Copy text", "Save photo as..." };
+	short photo = msgs[m].kind == ECN_KIND_PHOTO, r;
+	if (photo) {
+		pmenu[2] = msgs[m].text ? "Copy text" : "~Copy text";
+		r = menu_popup(x, y, y, pmenu, 4);
+		if (r == 0 || r == 3) {
+			viewer_open(m);
+			if (r == 3)
+				viewer_save();	/* (once its bytes have come) */
+			return;
+		}
+		r--;
+	} else
+		r = menu_popup(x, y, y, menu, 2);
 	if (r == 0)
 		set_reply(m);
 	else if (r == 1 && msgs[m].text)
@@ -5619,11 +6715,15 @@ static short released_in(short mx, short my, short x1, short y1, short x2, short
 	return in;
 }
 
+static short msg_hit(short mx, short my);
+
 static void handle_click(short mx, short my)
 {
 	short i;
 	if (mx < wx || my < wy || mx >= wx + ww || my >= wy + wh)
 		return;
+	if (v_win >= 0 && wind_find(mx, my) == v_win)
+		return;		/* the viewer's, over the window */
 	if (pb_part(list_bar(), mx, my) != PB_NONE) {
 		pb_click(&lbar, mx, my, list_bar_scroll, list_bar_goto);
 		return;
@@ -5658,6 +6758,18 @@ static void handle_click(short mx, short my)
 	    my < wy + wh - input_h + ch + 4) {
 		set_reply(-1);		/* the reply bar's x */
 		return;
+	}
+	if (send_x0 >= 0 && mx >= send_x0 && mx <= send_x1 && my >= send_y0 && my <= send_y1) {
+		submit();		/* the Send button */
+		return;
+	}
+	if (my >= ty && my < ty + rows * ch && top_line + (my - ty) / ch < nlines &&
+	    (lines[top_line + (my - ty) / ch].kind & L_TYPE) == L_PHOTO) {
+		short m = msg_hit(mx, my);
+		if (m >= 0) {
+			viewer_open(m);	/* a click on a photo (5.1) */
+			return;
+		}
 	}
 	if (my >= ty && my < ty + th) {
 		/* click in upper/lower half of the text pages it */
@@ -5704,7 +6816,7 @@ static void move_cursor(short d)
 	if (lcur < 0 && cur_id[0] && find_item(cur_svc, cur_id) >= 0)
 		lcur = find_item(cur_svc, cur_id) + d;
 	else
-		lcur = lcur < 0 ? (d > 0 ? list_top : list_top + list_rows - 1) : lcur + d;
+		lcur = lcur < 0 ? (d >= 0 ? list_top : list_top + list_rows - 1) : lcur + d;
 	if (lcur >= nitems)
 		lcur = nitems - 1;
 	if (lcur < 0)
@@ -5833,6 +6945,18 @@ static void sd_drawn(OBJECT *tree, short band)
 		hx + 8, hy + 4, ox + 8, oy + 4);
 }
 
+/* Settings > Notices (DESIGN 5.5, 5.6) */
+static short sd_bell, sd_notify, sd_muted;
+
+static void sd_notices(SETTINGS *s, short x, short y, void *user)
+{
+	(void)y; (void)user;
+	set_tick(s, x, set_y(s, 0), "Ring a bell for a new message", &sd_bell);
+	set_tick(s, x, set_y(s, 1), "Show a notification (BGEM.NG,", &sd_notify);
+	set_text(s, x + 3, set_y(s, 2), "where it runs)");
+	set_tick(s, x, set_y(s, 3), "Also for muted chats", &sd_muted);
+}
+
 static void settings_uncovered(short x, short y, short w, short h)
 {
 	redraw(D_ALL, x, y, w, h);
@@ -5840,7 +6964,7 @@ static void settings_uncovered(short x, short y, short w, short h)
 
 static void settings_open(void)
 {
-	static SET_PAGE pages[NSVC + 1];
+	static SET_PAGE pages[NSVC + 2];
 	SET_DEF d;
 	short ok, i, w = SET_PW;
 
@@ -5856,6 +6980,11 @@ static void settings_open(void)
 		if (n > w)
 			w = n;		/* the services' own lines on their page */
 	}
+	pages[nsvc + 1].name = "Notices";
+	pages[nsvc + 1].build = sd_notices;
+	sd_bell = opt_bell;
+	sd_notify = opt_notify;
+	sd_muted = opt_muted;
 	sd_page = 0;
 	sd_keys_svc = -1;
 	sd_s = 0;
@@ -5869,7 +6998,7 @@ static void settings_open(void)
 	memset(&d, 0, sizeof(d));
 	d.title = "Settings";
 	d.pages = pages;
-	d.npages = nsvc + 1;
+	d.npages = nsvc + 2;
 	d.page_w = w;
 	d.height = nsvc * 3 + 7 > 11 ? nsvc * 3 + 7 : 11;
 	if (i < nsvc && d.height < 19)
@@ -5912,6 +7041,12 @@ static void settings_open(void)
 		memset(sd_id, 0, sizeof(sd_id));
 		memset(sd_hash, 0, sizeof(sd_hash));
 	}
+	opt_bell = sd_bell;
+	opt_notify = sd_notify;
+	if (opt_muted != sd_muted) {
+		opt_muted = sd_muted;
+		title_count();
+	}
 	for (i = 0; i < nsvc; i++) {
 		svc[i].dsp = sd_dsp[i];
 		svc[i].gateway = sd_way[i];
@@ -5949,9 +7084,33 @@ static void mark_read_open(void)
 		mark_read_item(i);
 }
 
+/* signing out of service i (DESIGN 5.5's Sign out...): asked first with
+   the family's alert; the service wipes this Atari's keys for it and asks
+   for the phone number again (its ECN_EV_SIGNIN) */
+static void svc_sign_out(short i)
+{
+	const ECN_NET *net = svc[i].net;
+	if (!svc[i].acct || !net->sign_out)
+		return;
+	NF_LINE("ECHAT ask sign out %s\n", net->name);
+	if (alert(2, "[2][Sign out of %s?|This Atari's keys and cache|for it are wiped: signing in|again needs a new code.][Sign out|Cancel]",
+		  net->title) != 1) {
+		NF_LINE("ECHAT sign out cancelled\n");
+		return;
+	}
+	if (net->sign_out(svc[i].acct) != ECN_OK) {
+		alert(1, "[1][%s can't sign out now:|try again in a moment.][ OK ]", net->title);
+		return;
+	}
+	NF_LINE("ECHAT signed out %s\n", net->name);
+	svc[i].signed_in = 0;
+	svc_drop_chats(i);
+	title_count();
+}
+
 /* Options > Account... (DESIGN 5.2, 5.4): signed out, the first service on
    that is connected asks again (the phone number's dialog); signed in,
-   Settings at its page */
+   Sign out (asked first); else Settings at the service's page */
 static void account_open(void)
 {
 	short i;
@@ -5965,6 +7124,10 @@ static void account_open(void)
 		}
 	for (i = 0; i < nsvc && !(svc[i].on && svc[i].signed_in); i++)
 		;
+	if (i < nsvc && svc[i].acct && svc[i].net->sign_out) {
+		svc_sign_out(i);
+		return;
+	}
 	sd_first = i < nsvc ? i + 1 : 0;
 	settings_open();
 }
@@ -6007,6 +7170,26 @@ static void esc_key(void)
 	}
 }
 
+/* Tab (DESIGN 5.2): the keys to the chat list, its frame on the open
+   chat's row (else the first), or back to the reply line, the frame off */
+static void set_focus_list(short on)
+{
+	if (on && (sb_hidden || !nitems))
+		on = 0;
+	if (on == focus_list)
+		return;
+	focus_list = on;
+	if (on) {
+		lcur = -1;
+		move_cursor(0);
+	} else if (lcur >= 0) {
+		lcur = -1;
+		dirty |= D_LIST;
+	}
+	dirty |= D_INPUT;
+	NF_LINE("ECHAT focus %s\n", on ? "list" : "reply");
+}
+
 static void handle_key(short kstate, short kr)
 {
 	u8 ascii = kr & 0xff;
@@ -6015,6 +7198,12 @@ static void handle_key(short kstate, short kr)
 
 	if (crash_test(scan))		/* test builds only: F1-F4 crash on purpose */
 		return;
+	if (viewer_key(kstate, kr))
+		return;		/* the photo viewer on top */
+	if (focus_list && !sb_hidden && (scan == 0x48 || scan == 0x50) && !shift) {
+		move_cursor(scan == 0x48 ? -1 : 1);	/* Up, Down in the list (5.2) */
+		return;
+	}
 	switch (scan) {
 	case 0x48: scroll_text(shift ? -(rows - 1) : -1); return;	/* up */
 	case 0x50: scroll_text(shift ? rows - 1 : 1); return;		/* down */
@@ -6037,7 +7226,7 @@ static void handle_key(short kstate, short kr)
 				context_menu(i, wx + 4, 0);	/* opens under the row */
 		}
 		return;
-	case 0x0f: move_cursor(shift ? -1 : 1); return;			/* Tab */
+	case 0x0f: set_focus_list(!focus_list); return;			/* Tab, Shift+Tab */
 	case 0x44: toggle_hebrew(); return;				/* F10 */
 	}
 	if (key_ctrl(kstate, kr) && scan == 0x32) {	/* ^M: Mark as read (its ASCII is Return's) */
@@ -6058,7 +7247,15 @@ static void handle_key(short kstate, short kr)
 		return;
 	}
 	switch (ascii) {
-	case 0x13: set_sidebar(!sb_hidden); return;	/* Shift+^S (^S alone: the Shift lost while busy) */
+	case 0x13:				/* Shift+^S: the list; ^S: Save photo as... (5.2) */
+		if (v_win >= 0 && !shift)
+			viewer_save();
+		else
+			set_sidebar(!sb_hidden);	/* (^S alone with no photo: the Shift lost while busy) */
+		return;
+	case 0x14:				/* ^T: Send photo... */
+		send_photo_open();
+		return;
 	case 0x12:				/* ^R: reply to their newest message (5.2) */
 		reply_last();
 		return;
@@ -6066,19 +7263,33 @@ static void handle_key(short kstate, short kr)
 	case 0x15: quit = 1; return;		/* ^U: closes the one window (3.2) */
 	case 0x17: return;			/* ^W: the next window; there is one */
 	case 0x0d:				/* Return / Enter */
-		if (inlen == 0 && lcur >= 0 && lcur < nitems) {
+		if ((focus_list || inlen == 0) && lcur >= 0 && lcur < nitems) {
 			short i = lcur;
-			lcur = -1;
-			dirty |= D_LIST;
+			set_focus_list(0);
 			open_item(i);
+		} else if (focus_list) {
+			set_focus_list(0);
+		} else if (shift) {		/* Shift+Return: a new line (5.1) */
+			if (inlen < INMAX) {
+				memmove(input + in_cur + 1, input + in_cur, inlen - in_cur);
+				input[in_cur++] = '\n';
+				inlen++;
+				dirty |= D_INPUT;
+			}
 		} else {
 			submit();
 		}
 		return;
 	case 0x1b:				/* Esc */
+		if (focus_list) {
+			set_focus_list(0);
+			return;
+		}
 		esc_key();
 		return;
 	}
+	if (focus_list)
+		set_focus_list(0);	/* typing: back to the reply line */
 	/* editing keys and typing (key_char handles the Hebrew layout) */
 	if (edit_key(input, &inlen, &in_cur, INMAX, kstate, kr))
 		dirty |= D_INPUT;
@@ -6235,6 +7446,10 @@ static void icon_window(GRECT *area)
 
 static void handle_msg(short *msg)
 {
+	if (notify_message(msg))
+		return;		/* BGEM.NG's: its answer, a notice shown, Open */
+	if (viewer_msg(msg))
+		return;		/* the photo viewer's window */
 	switch (msg[0]) {
 	case MN_SELECTED:
 		switch (mbar_command(&mb, msg[4])) {
@@ -6250,6 +7465,10 @@ static void handle_msg(short *msg)
 		case C_QUIT: quit = 1; break;
 		case C_REPLY: reply_last(); break;
 		case C_READ: mark_read_open(); break;
+		case C_SENDPH: send_photo_open(); break;
+		case C_SAVEPH: viewer_save(); break;
+		case C_MUTE: chat_set_open(ECN_SET_MUTE); break;
+		case C_PIN: chat_set_open(ECN_SET_PIN); break;
 		case C_ACCOUNT: account_open(); break;
 		}
 		menu_tnormal(mb.tree, msg[3], 1);
@@ -6508,6 +7727,7 @@ static void ui_turn(unsigned long timer)
 		about_ready = 1;
 	}
 	heap_trim();	/* what a dialog or a copy let go, back to GEMDOS */
+	bell_poll();	/* the bell ended: the sound settings back */
 	tip_poll(ev.which);
 	if (ev.which & MU_MESAG)
 		handle_msg(msg);
@@ -6546,6 +7766,12 @@ static void ui_turn(unsigned long timer)
 		resort();
 	if (ask_pending && !waiting())	/* (not during a wait: the service asks again after it) */
 		ask_sign_in();
+	{
+		short k;
+		for (k = 0; k < nsvc && pw_open < 0 && !ask_pending; k++)
+			if (svc[k].acct && !strncmp(svc[k].status, "Checking your password", 22) && !pw_dismissed[k])
+				pw_dialog(k);
+	}
 	if (settings_due) {
 		sd_first = settings_due;
 		settings_due = 0;
@@ -6584,6 +7810,10 @@ int app_main(void)
 		return 1;
 	key_state_init();	/* Shift typed during the long start keeps its state (gem.h) */
 	tip_init(0);		/* BubbleGEM's text buffer (tip_bubble); the box is ClaudeST's */
+	notify_init("ECHAT   ");	/* BGEM.NG's notices (5.6): before the first event */
+	notify_clicked = notified;
+	notify_ask();
+	bell_init();		/* the new-message bell: its ST RAM before the first event */
 	phys = graf_handle(&cw, &ch, &wbox, &hbox);
 	dlg_title = "EChat";		/* dialogs in a window (3.5) */
 	dlg_redraw_hook = dialog_redraw;
@@ -6637,10 +7867,10 @@ int app_main(void)
 		return 1;
 	}
 	log_menu();
+	nf_menu_at(C_ACCOUNT, "account");
 	{
-		short o = mbar_object(&mb, C_MUTE);	/* (no service mutes yet: greyed) */
-		if (o >= 0)
-			menu_ienable(mb.tree, o, 0);
+		chat_menu_update();	/* no chat open: Mute and Pin to top greyed */
+		file_menu_update();
 	}
 	menu_bar(mb.tree, 1);
 	graf_mouse(ARROW, 0);
@@ -6737,6 +7967,7 @@ int app_main(void)
 	}
 	free_msgs();
 	quit_step("the services' connections closed");
+	bell_free();		/* a bell still ringing stopped, the settings back */
 	{
 		/* moved or sized: the place kept (WINDOW=, written only then: 6.1) */
 		short x, y, w, h;
