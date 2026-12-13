@@ -77,7 +77,7 @@ typedef struct {
 #define WANTS 8			/* photos asked for and waiting their turn */
 #define PART (64 * 1024L)		/* upload.getFile's part (DESIGN 3.5) */
 #define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_OTHER };
 enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
 /* a connection to one DC: the account's home, or the one photos kept at
@@ -143,6 +143,7 @@ struct ECN {
 	PHOTO dl;
 	int dl_on, dl_big, dl_conn;
 	int exporting;			/* auth.exportAuthorization asked for, for the file connection */
+	int list_count;			/* the chat list's first page, asked again after a chat's setting changed */
 	unsigned long wait_until;	/* FLOOD_WAIT: no sign-in call before this (ms; 0 none) */
 	int wait_ask;			/* the sign-in step asked again when the wait is over */
 	/* a lost connection, tried again with backoff (1, 2, 4 ... 60 s; DESIGN 3.6) */
@@ -1585,6 +1586,7 @@ static void emit_chat(void *u, const ECN_CHAT *c)
 
 /* ---------------- what comes ---------------- */
 
+static int tg_list(ECN *n, int off, int cnt);
 static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int depth);
 
 static void handle_body(ECN *n, CONN *c, const unsigned char *d, size_t len, uint64_t msg_id, uint32_t seq, int depth)
@@ -1636,6 +1638,7 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				q->kind = R_NONE;
 				c->inited = 1;
 				if (kind == R_DIALOGS) {
+					n->peers.now = n->h->now() + n->home.m.time_offset;
 					if (tg_read_dialogs(&n->peers, &u, emit_chat, n) < 0)
 						event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
 				} else if (kind == R_DIFF) {
@@ -1667,13 +1670,17 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 			if (kind >= R_SENDCODE)
 				c->inited = 1;		/* answered: initConnection went through */
 			if (inner == (uint32_t)TL_rpc_error) {
-				char t[120], msg[80];
+				char t[160], msg[80];
 				uint32_t code = tlr_int(r);
 				tlr_string(r, msg, sizeof msg);
 				snprintf(t, sizeof t, "rpc_error %lu %s", (unsigned long)code, msg);
 				say(n, t);
 				if (kind == R_FILE)
 					photo_error(n, (int)code, msg);
+				else if (kind == R_SETCHAT) {
+					snprintf(t, sizeof t, "Telegram: that chat's setting couldn't be changed (%s).", msg);
+					event_text(n, ECN_EV_ERROR, t);
+				}
 				else if (kind == R_EXPORT || kind == R_IMPORT) {
 					n->exporting = 0;
 					photo_failed(n, msg);
@@ -1686,6 +1693,7 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				sign_in_answer(n, kind, inner, r);
 			} else if (kind == R_DIALOGS) {
 				r->p -= 4;
+				n->peers.now = n->h->now() + n->home.m.time_offset;
 				if (tg_read_dialogs(&n->peers, r, emit_chat, n) < 0)
 					event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
 			} else if (kind == R_STATE) {
@@ -1710,6 +1718,8 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				file_import(n, r);
 			} else if (kind == R_IMPORT) {
 				file_imported(n);
+			} else if (kind == R_SETCHAT) {
+				tg_list(n, 0, n->list_count ? n->list_count : 50);	/* the rows again, changed */
 			}
 		}
 		break;
@@ -2255,6 +2265,8 @@ static int tg_list(ECN *n, int off, int cnt)
 		return ECN_E_STATE;
 	if (cnt <= 0 || cnt > 100)
 		cnt = 100;
+	if (off <= 0)
+		n->list_count = cnt;
 	tlw_init(&w, b, sizeof b);
 	tlw_int(&w, (uint32_t)TL_messages_getDialogs);
 	tlw_int(&w, 0);				/* flags */
@@ -2453,6 +2465,36 @@ static void tg_stop(ECN *n)
 	}
 }
 
+/* a chat muted (for good) or not, pinned or not; the list comes again changed */
+static int tg_set_chat(ECN *n, const char *chat, int what, int on)
+{
+	unsigned char b[96];
+	char kind;
+	uint64_t id;
+	TLW w;
+	if (n->home.state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	tlw_init(&w, b, sizeof b);
+	if (what == ECN_SET_MUTE) {
+		tlw_int(&w, (uint32_t)TL_account_updateNotifySettings);
+		tlw_int(&w, (uint32_t)TL_inputNotifyPeer);
+		if (input_peer(n, &w, chat, &kind, &id))
+			return ECN_E_STATE;
+		tlw_int(&w, (uint32_t)TL_inputPeerNotifySettings);
+		tlw_int(&w, 1 << 2);			/* mute_until there */
+		tlw_int(&w, on ? 0x7fffffffUL : 0);
+	} else if (what == ECN_SET_PIN) {
+		tlw_int(&w, (uint32_t)TL_messages_toggleDialogPin);
+		tlw_int(&w, on ? 1 : 0);		/* pinned */
+		tlw_int(&w, (uint32_t)TL_inputDialogPeer);
+		if (input_peer(n, &w, chat, &kind, &id))
+			return ECN_E_STATE;
+	} else {
+		return ECN_E_NOTSUP;
+	}
+	return api_call(n, R_SETCHAT, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+}
+
 const ECN_NET ecn_telegram = {
 	"telegram", "Telegram",
 	"An unofficial client that uses Telegram's API.",
@@ -2460,6 +2502,6 @@ const ECN_NET ecn_telegram = {
 		ECN_CAP_REPLY | ECN_CAP_READ_RECEIPTS | ECN_CAP_ONLINE,
 	tg_create, tg_destroy, tg_start, tg_step, tg_poll, tg_sign_in, tg_sign_out,
 	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop,
-	0,				/* set_chat: soon */
+	tg_set_chat,
 	"TGAPI"				/* the user's own api_id and api_hash (decision 11) */
 };

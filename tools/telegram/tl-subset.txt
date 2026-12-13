@@ -67,3 +67,7 @@ upload.saveFilePart
 upload.getCdnFile
 upload.getCdnFileHashes
 upload.reuploadCdnFile
+
+# a chat's settings: mute, pin
+account.updateNotifySettings
+messages.toggleDialogPin

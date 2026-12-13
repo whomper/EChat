@@ -323,6 +323,7 @@ def photo_obj(pid, home):
             tlbytes(PHOTO_REF[pid]) + i32(int(time.time()) - 700 * 60) + vec(sizes) + i32(dc))
 UNREAD = {2001: 2, 3001: 1}
 PINNED = {3001}
+MUTED = {}              # peer -> mute_until
 
 
 def user_obj(uid, first, last, phone="", self_=False):
@@ -368,7 +369,8 @@ def dialogs(me):
         ms.append(msg_obj(kind, pid, msgs[-1]))
         ds.append(i32(C["dialog"]) + i32(1 << 2 if pid in PINNED else 0) + peer_obj(kind, pid) + i32(mid) +
                   i32(mid) + i32(mid) + i32(UNREAD.get(pid, 0)) + i32(0) + i32(0) + i32(0) +
-                  i32(C["peerNotifySettings"]) + i32(0))
+                  (i32(C["peerNotifySettings"]) + i32(1 << 2) + i32(MUTED[pid]) if pid in MUTED else
+                   i32(C["peerNotifySettings"]) + i32(0)))
     return i32(C["messages_dialogs"]) + i32(0) + vec(ds) + vec(ms) + chats_users(me)
 
 
@@ -726,6 +728,28 @@ class Session:
             home = self.dc.dc_of.get(self.kid, 2)
             self.result(mid, i32(C["messages_messages"]) + vec([msg_obj(kind, pid, m, home) for m in msgs]) +
                         vec([]) + chats_users(self.dc.accounts[phone]))
+        elif cid == 0x84be5b93:         # account.updateNotifySettings: a chat muted or not
+            if r.int() != 0xb8bc5b0c:
+                raise ValueError("an InputNotifyPeer the stand-in doesn't know")
+            kind, pid = read_input_peer(r)
+            if r.int() != 0xcacb6ae2:
+                raise ValueError("an InputPeerNotifySettings the stand-in doesn't know")
+            fl = r.int()
+            until = r.int() if fl & 4 else 0
+            if until > time.time():
+                MUTED[pid] = until
+            else:
+                MUTED.pop(pid, None)
+            self.dc.calls.append(("mute", kind, pid, until > time.time()))
+            self.result(mid, i32(C["boolTrue"]))
+        elif cid == 0xa731e257:         # messages.toggleDialogPin
+            fl = r.int()
+            if r.int() != 0xfcaafeb7:
+                raise ValueError("an InputDialogPeer the stand-in doesn't know")
+            kind, pid = read_input_peer(r)
+            (PINNED.add if fl & 1 else PINNED.discard)(pid)
+            self.dc.calls.append(("pin", kind, pid, bool(fl & 1)))
+            self.result(mid, i32(C["boolTrue"]))
         elif cid == 0xe5bfffcd:         # auth.exportAuthorization: for another DC of this account
             phone = self.dc.signed.get(self.kid)
             to = r.int()

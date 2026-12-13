@@ -27,6 +27,7 @@ typedef struct {
 	int n, max;
 	/* the last dialog of the last page read: where the next page starts
 	   (messages.getDialogs' offset_date, offset_id, offset_peer) */
+	int64_t now;			/* Unix time, for a mute's end (the adapter sets it) */
 	int64_t off_date;
 	uint32_t off_id;
 	char off_kind;

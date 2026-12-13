@@ -342,6 +342,21 @@ int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *
 		tl_field(&g, TLF_dialog_unread_count);
 		row.unread = (int)tlr_int(&d);
 		tl_took(&g);
+		tl_field(&g, TLF_dialog_notify_settings);	/* muted: until a time still to come */
+		{
+			TLOBJ ns;
+			if (tl_open(&ns, &d, TLT_PeerNotifySettings))
+				break;
+			if (ns.ctor == TLC_peerNotifySettings && tl_field(&ns, TLF_peerNotifySettings_mute_until)) {
+				int64_t until = (int32_t)tlr_int(&d);
+				tl_took(&ns);
+				if (until > ps->now)
+					row.flags |= ECN_CHAT_MUTED;
+			}
+			if (tl_close(&ns))
+				break;
+		}
+		tl_took(&g);
 		if (tl_close(&g))
 			break;
 		for (k = 0; k < nlast; k++)

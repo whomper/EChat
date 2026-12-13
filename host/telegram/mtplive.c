@@ -165,7 +165,7 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, 0, 0 };
 
@@ -211,6 +211,11 @@ static int run(const char *what, unsigned long limit_ms)
 					rows_right++;
 				if (!strcmp(ev.chat.title, "Falcon News"))
 					rows_right -= 10;
+				/* MTPLIVE_SETCHAT=1: Dana's chat muted and Ann's pinned, the rows come again so */
+				if (set_asked && !strcmp(ev.chat.id, "u2003") && ev.chat.flags & ECN_CHAT_MUTED)
+					muted_seen++;
+				if (set_asked && !strcmp(ev.chat.id, "u2001") && ev.chat.flags & ECN_CHAT_PINNED)
+					pinned_seen++;
 			} else if (ev.type == ECN_EV_MESSAGE) {
 				printf("  msg %s #%-4s %s%-6s %s%s%s\n", ev.msg.chat, ev.msg.id,
 				       ev.msg.flags & ECN_MSG_OUT ? "out " : "", ev.msg.sender,
@@ -340,6 +345,14 @@ static int run(const char *what, unsigned long limit_ms)
 		if (listed && ms_now() - listed > quiet) {
 			if (by_qr || by_pw) {
 				done = 1;
+			} else if (getenv("MTPLIVE_SETCHAT") && !set_asked) {
+				printf("  Dana's chat muted, Ann's pinned\n");
+				set_asked = t->set_chat(n, "u2003", ECN_SET_MUTE, 1) == ECN_OK &&
+					    t->set_chat(n, "u2001", ECN_SET_PIN, 1) == ECN_OK;
+				if (!set_asked)
+					done = 1;
+			} else if (getenv("MTPLIVE_SETCHAT")) {
+				done = 1;
 			} else if (getenv("MTPLIVE_STANDIN") && phase == 0) {
 				printf("  Ann's chat opened, and marked read\n");
 				t->open(n, "u2001", "", 20);
@@ -413,6 +426,10 @@ int main(int argc, char **argv)
 			printf("media named: %d (a file and a voice message, each start)\n", named);
 			bad |= named < 4;
 		}
+	}
+	if (getenv("MTPLIVE_SETCHAT")) {	/* this run only sets and checks the chats' settings */
+		printf("chat settings: muted %s, pinned %s\n", muted_seen ? "seen" : "NOT seen", pinned_seen ? "seen" : "NOT seen");
+		bad = signed_in != 2 || !muted_seen || !pinned_seen;
 	}
 	printf("mtplive: %s\n", bad ? "FAIL" : "PASS");
 	return bad;
