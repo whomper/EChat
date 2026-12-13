@@ -61,6 +61,8 @@ typedef struct {
 	char type[2];			/* [0] the chat's size, [1] the viewer's */
 	int w[2], h[2];
 	uint32_t bytes[2];
+	const uint8_t *strip;		/* the stripped size (a blurred thumbnail), in the packet; 0 none */
+	uint32_t striplen;
 } TG_PHOTO;
 
 /* one message as the network core needs it: the text points into the

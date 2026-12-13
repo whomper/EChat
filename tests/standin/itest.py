@@ -38,7 +38,17 @@ for kind, port in (("tcp", tcp), ("http", http)):
     standin.DCS.calls[:] = [c for c in standin.DCS.calls if c[0] not in ("file", "export", "import")]
     print("itest %s photos: %s" % (kind, "PASS" if ok else "FAIL"))
     bad += not ok
-    for t in ("m", "x"):
+    # the blurred thumbnail made from the stripped size: a JPEG of 40x30 that decodes
+    try:
+        from PIL import Image
+        im = Image.open(os.path.join("build", "mtplive_thumb.jpg"))
+        im.load()
+        thumb = im.size == (40, 30)
+    except Exception:  # noqa: BLE001
+        thumb = False
+    print("itest %s thumbnail: %s" % (kind, "PASS" if thumb else "FAIL"))
+    bad += not thumb
+    for t in ("m", "x", "thumb"):
         os.remove(os.path.join("build", "mtplive_%s.jpg" % t))
 # signing in by a QR code instead (TCP): the token shown, "the phone" scans it, signed in
 env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_QR="1")

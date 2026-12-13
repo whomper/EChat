@@ -34,7 +34,7 @@ LDFLAGS := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(COMMON)/
            -Wl,--build-id=none -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments -Wl,--gc-sections
 
 # the network core: the networks, Telegram's adapter and MTProto
-NET     := nets tg_net tg_chats tg_srp tg_link mtp mtp_keys mtp_pq tl tl_gen
+NET     := nets tg_net tg_chats tg_srp tg_thumb tg_link mtp mtp_keys mtp_pq tl tl_gen
 # the Atari's: the host for the networks, files, TCP, TLS.OVL
 ATARI   := echat_host plat_tos libc tos net_tos sting tls_ovl ovl conn util secret ctime futil bigbuf inflate
 OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI)))
@@ -43,9 +43,9 @@ OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI
 UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox iconify clip dd fontsel panebar \
            text notify aboutline offdraw click hebkey arrowed theme tooltip dlgbuild field eye settings filepick \
            dirlist fsel dirread gem_emu charset tz country qr qrdraw \
-           pic jpegdc tjpgd scrfmt scrpens pic_ovl dspjpeg
+           pic jpegdc tjpgd scrfmt scrpens pic_ovl dspjpeg bell
 PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version.o \
-           $(addsuffix .o,$(NET) $(ATARI) $(UI)) coro_s.o)
+           $(addsuffix .o,$(NET) $(ATARI) $(UI)) coro_s.o bell_snd.o)
 HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
            $(COMMON)/src/*.h $(COMMON)/ui/*.h ../ui/*.h)
 
@@ -133,6 +133,10 @@ $(O)/sting_s.o: $(COMMON)/atari/sting.S | $(O)
 # the photos' decode on a stack of its own (common's coro.h)
 $(O)/coro_s.o: $(COMMON)/atari/coro.S | $(O)
 	$(CC) -m68000 -c -o $@ $<
+# the new-message bell's sample, made at build time (common/tools/mkbell.py, EMail's way)
+$(O)/bell_snd.o: $(COMMON)/tools/mkbell.py | $(O)
+	python3 $(COMMON)/tools/mkbell.py $(O)/bell_snd.c
+	$(CC) $(CFLAGS) -c -o $@ $(O)/bell_snd.c
 
 $(O):
 	mkdir -p $@

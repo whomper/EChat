@@ -28,6 +28,7 @@
 #include "tg_link.h"
 #include "tg_chats.h"
 #include "tg_srp.h"
+#include "tg_thumb.h"
 #include "inflate.h"
 
 #define TL_MSG_CONTAINER 0x73f1f8dcUL
@@ -131,6 +132,7 @@ struct ECN {
 	TG_PEERS peers;
 	ECN_EVENT q[QLEN];
 	char *qtext[QLEN];		/* a message event's text, kept until its slot is used again */
+	unsigned char *qthumb[QLEN];	/* and its photo's blurred thumbnail */
 	int qhead, qn;
 	SENT sent[SENTS];
 	/* photos: those seen (a ring), those asked for, the one coming */
@@ -162,6 +164,8 @@ static void push(ECN *n, const ECN_EVENT *ev)
 		int k = (n->qhead + n->qn) % QLEN;
 		free(n->qtext[k]);
 		n->qtext[k] = 0;
+		free(n->qthumb[k]);
+		n->qthumb[k] = 0;
 		n->q[k] = *ev;
 		n->qn++;
 	}
@@ -1205,6 +1209,7 @@ static void emit_msg(void *u, const TG_MSG *m)
 	ECN_EVENT ev;
 	int k;
 	char *t;
+	unsigned char *thumb = 0;
 	if (n->qn >= QLEN)
 		return;
 	memset(&ev, 0, sizeof ev);
@@ -1228,6 +1233,12 @@ static void emit_msg(void *u, const TG_MSG *m)
 		ev.msg.photo_w = m->ph.w[0];
 		ev.msg.photo_h = m->ph.h[0];
 		photo_seen(n, m);
+		if (m->ph.strip) {
+			size_t tl = 0;
+			thumb = tg_thumb_jpeg(m->ph.strip, m->ph.striplen, &tl);
+			ev.msg.thumb = thumb;
+			ev.msg.thumb_len = thumb ? (long)tl : 0;
+		}
 	}
 	t = malloc((size_t)m->tlen + 1);
 	if (t) {
@@ -1238,6 +1249,7 @@ static void emit_msg(void *u, const TG_MSG *m)
 	k = (n->qhead + n->qn) % QLEN;
 	push(n, &ev);
 	n->qtext[k] = t;
+	n->qthumb[k] = thumb;
 }
 
 static SENT *sent_find(ECN *n, uint64_t random_id)
@@ -1808,8 +1820,10 @@ static void tg_destroy(ECN *n)
 	}
 	{
 		int i;
-		for (i = 0; i < QLEN; i++)
+		for (i = 0; i < QLEN; i++) {
 			free(n->qtext[i]);
+			free(n->qthumb[i]);
+		}
 		for (i = 0; i < SENTS; i++)
 			free(n->sent[i].text);
 		free(n->dl_buf);

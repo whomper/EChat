@@ -272,10 +272,47 @@ def photo_files():
     return _photos
 
 
+def stripped():
+    """the photo's stripped size as Telegram sends it (0x01, height, width, the scan alone): a 40x30
+    JPEG made with the tables of the header every stripped size shares, taken from tg_thumb.c"""
+    if "strip" not in _photos:
+        import io, re
+        from PIL import Image
+        c = open(os.path.join(HERE, "..", "..", "src", "net", "telegram", "tg_thumb.c")).read()
+        h = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})", c[c.index("header["):c.index("};")]))
+        zz = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+              13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52,
+              45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+        tables, k = [], 2
+        while h[k + 1] != 0xda:
+            n = h[k + 2] << 8 | h[k + 3]
+            if h[k + 1] == 0xdb:
+                d = h[k + 4:k + 2 + n]
+                while d:
+                    t = [0] * 64
+                    for z, v in enumerate(d[1:65]):
+                        t[zz[z]] = v
+                    tables.append(t)
+                    d = d[65:]
+            k += 2 + n
+        im = Image.new("RGB", (40, 30))
+        px = im.load()
+        for y in range(30):
+            for x in range(40):
+                px[x, y] = (x * 6, y * 8, 128)
+        b = io.BytesIO()
+        im.save(b, "JPEG", qtables=tables, subsampling=2, optimize=False)
+        j, k = b.getvalue(), 2
+        while j[k + 1] != 0xda:
+            k += 2 + (j[k + 2] << 8 | j[k + 3])
+        _photos["strip"] = bytes([1, 30, 40]) + j[k + 2 + (j[k + 2] << 8 | j[k + 3]):-2]
+    return _photos["strip"]
+
+
 def photo_obj(pid, home):
     dc = PHOTO_DC[pid] or home
     f = photo_files()
-    sizes = [i32(0xe0b0bc2e) + tlbytes(b"i") + tlbytes(b"\x01\x28\x1e" + bytes(40))]
+    sizes = [i32(0xe0b0bc2e) + tlbytes(b"i") + tlbytes(stripped())]
     for t in ("s", "m"):
         w, h, b = f[t]
         sizes.append(i32(0x75c78e60) + tlbytes(t.encode()) + i32(w) + i32(h) + i32(len(b)))

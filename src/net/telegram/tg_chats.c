@@ -404,14 +404,18 @@ static int size_rank(char t, char want)
 
 /* one PhotoSize: its letter, size and bytes; 0 for one with no file (a
    stripped or cached thumbnail), -1 when it doesn't fit */
-static int read_size(TLR *r, char *type, int *w, int *h, uint32_t *bytes)
+static int read_size(TLR *r, char *type, int *w, int *h, uint32_t *bytes, TG_PHOTO *ph)
 {
 	TLOBJ o;
 	char t[4];
 	*type = 0;
 	if (tl_open(&o, r, TLT_PhotoSize))
 		return -1;
-	if (o.ctor == TLC_photoSize) {
+	if (o.ctor == TLC_photoStrippedSize) {
+		tl_field(&o, TLF_photoStrippedSize_bytes);
+		ph->strip = tlr_bytes(r, &ph->striplen);
+		tl_took(&o);
+	} else if (o.ctor == TLC_photoSize) {
 		tl_field(&o, TLF_photoSize_type);
 		tlr_string(r, t, sizeof t);
 		tl_took(&o);
@@ -486,7 +490,7 @@ static int read_media_photo(TLR *r, TG_PHOTO *ph)
 				char t;
 				int w = 0, h = 0, k, rank;
 				uint32_t b = 0;
-				if ((k = read_size(r, &t, &w, &h, &b)) < 0)
+				if ((k = read_size(r, &t, &w, &h, &b, ph)) < 0)
 					return -1;
 				if (!k)
 					continue;

@@ -236,7 +236,15 @@ static int run(const char *what, unsigned long limit_ms)
 					named += !strcmp(ev.msg.what, "File") || !strcmp(ev.msg.what, "Voice message");
 				}
 				if (ev.msg.kind == ECN_KIND_PHOTO) {	/* its chat size, then the viewer's */
-					printf("        a photo, %d x %d: both sizes asked for\n", ev.msg.photo_w, ev.msg.photo_h);
+					printf("        a photo, %d x %d, a thumbnail of %ld bytes: both sizes asked for\n",
+					       ev.msg.photo_w, ev.msg.photo_h, ev.msg.thumb_len);
+					if (ev.msg.thumb && ev.msg.thumb_len > 4) {	/* kept for itest to decode */
+						FILE *f = fopen("build/mtplive_thumb.jpg", "wb");
+						if (f) {
+							fwrite(ev.msg.thumb, 1, (size_t)ev.msg.thumb_len, f);
+							fclose(f);
+						}
+					}
 					if (t->get_photo(n, ev.msg.chat, ev.msg.id, 0) == ECN_OK &&
 					    t->get_photo(n, ev.msg.chat, ev.msg.id, 1) == ECN_OK)
 						photos_asked += 2;
