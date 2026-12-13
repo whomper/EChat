@@ -19,8 +19,9 @@ WebP's chroma too, from Pillow's libwebp's). WebP only in EWeb's builds
 (libjpeg-turbo's and the DSP's: -DPIC_LIBWEBP); the others refuse it. Then
 shrunk to a third and enlarged by half, compared with Pillow's box filter
 and nearest neighbour, and dithered to 16 colours (the mean colour kept).
-Last, every file cut short and with bytes changed, under AddressSanitizer
-and UBSan. Needs Pillow and numpy."""
+A JPEG cut short and stopped by a turn part way, the picture kept: the
+rows it didn't reach clear. Last, every file cut short and with bytes
+changed, under AddressSanitizer and UBSan. Needs Pillow and numpy."""
 import glob
 import os
 import shlex
@@ -369,6 +370,17 @@ def main():
     if r.returncode != 0:
         fails += 1
         print("FAIL in slices")
+    # a JPEG stopped part way, the picture kept: the rows not reached
+    # clear, with malloc's memory filled so that a row left unwritten shows
+    asan = os.environ.get("ASAN_OPTIONS", "")
+    env = dict(os.environ, ASAN_OPTIONS=(asan + ":" if asan else "") + "malloc_fill_byte=170:max_malloc_fill_size=268435456")
+    r = subprocess.run(shlex.split(cmd) + ["-C"] + [p for p in pictures() if p.endswith(".jpg")],
+                       capture_output=True, text=True, env=env)
+    checks += 1
+    print(r.stdout.strip()[-3000:], r.stderr.strip()[-2000:])
+    if r.returncode != 0:
+        fails += 1
+        print("FAIL stopped part way")
     # a JPEG a row at a time (pic_jpeg_rows), read in pieces: the same rows
     r = subprocess.run(shlex.split(cmd) + ["-R"] + pictures(), capture_output=True, text=True)
     checks += 1

@@ -2,9 +2,10 @@
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
  * PICSLICE.PRG (68030: pic.c with libjpeg-turbo, EWeb's build, and the
- * Falcon's DSP through atari/dspjpeg.c) and PICSLI0.PRG (68000: TJpgDec
- * and jpegdc, the 68000 programs' build, no DSP), for run.py. C:\P.JPG is
- * a progressive photo, C:\B.JPG a baseline one.
+ * Falcon's DSP through atari/dspjpeg.c), PICSLI0.PRG (68000: TJpgDec
+ * and jpegdc, the 68000 programs' build, no DSP; with PSL_DSP, the DSP's
+ * baseline JPEGs through atari/dspjpeg.c: a 68000 program on a Falcon),
+ * for run.py. C:\P.JPG is a progressive photo, C:\B.JPG a baseline one.
  *
  * With the DSP (PICSLICE on a Falcon), first the stops: B's first decode
  * (the DSP's check among it) stopped by pic_poll at its second turn, B
@@ -12,11 +13,12 @@
  * DSP's state (pic_dsp_state) and pic_dsp_failed. A stop must leave the
  * DSP in use.
  *
- * Then the slices: P decoded at its size and at half of it, on the DSP
- * where there is one and on the CPU, with a pic_poll that answers 1 and
- * notes the time since the one before on the 200 Hz clock (5 ms steps):
- * the decode's time, its turns and the longest stretch between two of
- * them (from the start and to the end too), and which turn ended it.
+ * Then the slices: P, then B (with the DSP and on the 68030), decoded at
+ * its size and at half of it, on the DSP where there is one and on the
+ * CPU, with a pic_poll that answers 1 and notes the time since the one
+ * before on the 200 Hz clock (5 ms steps): the decode's time, its turns
+ * and the longest stretch between two of them (from the start and to the
+ * end too), which turn ended it, and the stretch to the first turn.
  * Lines go to the emulator's console as "PSL ...", the last "PSL done".
  */
 #include <stdio.h>
@@ -59,13 +61,16 @@ static unsigned char *load(const char *path, long *n)
 	return d;
 }
 
-/* pic_poll: the stretches, and a stop at turn stop_at (0: never) */
-static unsigned long last, worst, worst_at, turns, stop_at;
+/* pic_poll: the stretches (first: to the first turn), and a stop at turn
+   stop_at (0: never) */
+static unsigned long last, worst, worst_at, turns, stop_at, first;
 
 static int gap_poll(void)
 {
 	unsigned long t = tos_ms();
 	turns++;
+	if (turns == 1)
+		first = t - last;
 	if (t - last > worst) {
 		worst = t - last;
 		worst_at = turns;
@@ -79,11 +84,13 @@ static PIC *decode(const unsigned char *d, long n, int w, int h, int *why, unsig
 {
 	unsigned long t0;
 	PIC *p;
-	turns = worst = worst_at = 0;
+	turns = worst = worst_at = first = 0;
 	pic_poll = gap_poll;
 	t0 = last = tos_ms();
 	p = pic_decode(d, n, w, h, 3L << 20, why);
 	*ms = tos_ms() - t0;
+	if (turns == 0)
+		first = *ms;
 	if (*ms - (last - t0) > worst) {
 		worst = *ms - (last - t0);	/* (the last turn to the end) */
 		worst_at = turns + 1;
@@ -125,8 +132,8 @@ static void slices(const char *name, const unsigned char *d, long n, const char 
 		unsigned long ms;
 		PIC *p = decode(d, n, w, h, &why, &ms);
 		snprintf(line, sizeof(line), "PSL slice %s %dx%d by the %s: %s in %lu ms, %lu turns, longest %lu ms "
-			 "(to turn %lu)", name, w, h, by, p != NULL ? "decoded" : pic_why_text(why), ms, turns, worst,
-			 worst_at);
+			 "(to turn %lu), to the first %lu ms", name, w, h, by, p != NULL ? "decoded" : pic_why_text(why), ms,
+			 turns, worst, worst_at, first);
 		say(line);
 		pic_free(p);
 	}
@@ -144,15 +151,23 @@ int main(void)
 		return 1;
 	}
 #ifdef PSL_DSP
+#ifdef PIC_LIBJPEG
+#define PSL_CPU "68030"
+#else
+#define PSL_CPU "68000"
+#endif
 	if (dspjpeg_present()) {
 		pic_dsp = &dspjpeg_port;
 		stops(db, nb);
 		slices("P", dp, np, "DSP");
+		slices("B", db, nb, "DSP");
 		pic_dsp = NULL;
 	}
-	slices("P", dp, np, "68030");
+	slices("P", dp, np, PSL_CPU);
+	slices("B", db, nb, PSL_CPU);
 #else
 	slices("P", dp, np, "68000");
+	slices("B", db, nb, "68000");
 #endif
 	free(dp);
 	free(db);

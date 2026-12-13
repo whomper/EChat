@@ -203,6 +203,8 @@ typedef struct {
 	void (*row)(void *u, long y, const unsigned short *px, const unsigned char *alpha);
 	void *ru;
 	long next;			/* rows mode: the next row to hand on */
+	long made;			/* the picture's rows made, from the top (what a JPEG
+					   stopped part way leaves to clear: pic_decode) */
 } SCALER;
 
 /* where row y is in the picture: in rows mode the picture is one row */
@@ -333,6 +335,8 @@ static void flush_in(SCALER *s, long dy)
 {
 	long x, i = AT(s, dy);
 	unsigned long *q = s->sum;
+	if (dy >= s->made)
+		s->made = dy + 1;
 	if (recip[2] == 0)
 		for (x = 2; x < 258; x++)
 			recip[x] = (unsigned short) ((65536L + x / 2) / x);
@@ -488,6 +492,7 @@ static int sc_row_rgb(SCALER *s, const unsigned char *rgb)
 		/* solid, for when clear rows follow (a JPEG cut short) */
 		if (s->pic->alpha != NULL)
 			memset(s->pic->alpha + at, 255, (size_t) w);
+		s->made = s->y + 1;
 		handed(s, s->y);
 		s->y++;
 		return 1;
@@ -576,6 +581,7 @@ rgba:
 			}
 		if (all != 255)
 			s->any_alpha = 1;
+		s->made = s->y + 1;
 		handed(s, s->y);
 		s->y++;
 		return 1;
@@ -651,6 +657,7 @@ static void sc_rows(SCALER *s)
 					if (s->pic->alpha != NULL)
 						memcpy(s->pic->alpha + dy * w, s->pic->alpha + dy0 * w, (size_t) w);
 				}
+			s->made = dy1;
 		} else if (s->s16) {
 			memset(s->sum16, 0, (size_t) w * 3 * sizeof *s->sum16);
 			s->ny = 0;
@@ -1566,6 +1573,8 @@ static int decode_dsp(DSPJ *dj, PIC *p, SCALER *sc, int *why)
 		}
 	}
 	ok = 1;
+	if (band == NULL && !rows_mode)
+		sc->made = p->h;	/* (each row of the picture from the DSP itself) */
 out:
 	pic_dsp->end(ok && !pic_dsp_failed);
 	if (dj->on != NULL)
@@ -3138,13 +3147,14 @@ PIC *pic_decode(const unsigned char *d, long n, int w, int h, long max_px, int *
 	if (p->px == NULL || p->alpha == NULL) {
 		*why = PIC_MEMORY;
 	} else {
-#ifdef PIC_LIBJPEG
-		/* libjpeg gives every row (grey past the end of a JPEG cut
-		   short), and its pixels are solid: nothing to clear (a 480 x
-		   320 photo's 460 KB were 4% of its time on a Falcon) */
-		if (kind != PIC_JPEG)
-#endif
-		{
+		/* a JPEG's decode writes every row (libjpeg's grey past the
+		   end of one cut short, TJpgDec's clear rows; the DSP's), its
+		   pixels solid: nothing to clear first (a 480 x 320 photo's 460
+		   KB were 4% of its time on a Falcon with libjpeg; with TJpgDec
+		   and the DSP, a 572 x 429 one's first turn 105 ms of Hatari's
+		   Falcon, 10 without it: tests/pic/hatari --tjdsp). What one
+		   stopped part way didn't reach is cleared after it */
+		if (kind != PIC_JPEG) {
 			memset(p->alpha, 0, (size_t) w * h);
 			memset(p->px, 0, (size_t) w * h * 2);
 		}
@@ -3167,6 +3177,17 @@ PIC *pic_decode(const unsigned char *d, long n, int w, int h, long max_px, int *
 		/* fewer rows came than the header said: the last one made */
 		flush(&sc, sc.dy);
 	}
+#ifndef PIC_LIBJPEG
+	if (ok && kind == PIC_JPEG && sc.made < h) {
+		/* the rows a JPEG's decode didn't reach (TJpgDec's clear rows
+		   after one cut short, stopped by a turn), clear as they were
+		   before it skipped the memset (libjpeg's builds give every
+		   row: its own writes aren't counted in sc.made) */
+		memset(p->px + sc.made * w, 0, (size_t) (h - sc.made) * w * 2);
+		if (p->alpha != NULL)
+			memset(p->alpha + sc.made * w, 0, (size_t) (h - sc.made) * w);
+	}
+#endif
 	if (ok && !sc.any_alpha) {
 		free(p->alpha);
 		p->alpha = NULL;
