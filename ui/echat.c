@@ -248,6 +248,7 @@ typedef struct {
 	char pinned, muted, group;
 	char noticed;			/* told (bell, BGEM.NG) since it was last read (5.6) */
 	char heading;			/* 0: EChat's list has no date headings (ClaudeST's code keeps the test) */
+	char changed;			/* taken since the list was last put in order (resort) */
 } ITEM;
 
 #define MAXITEMS 200
@@ -1337,6 +1338,10 @@ static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 
 	if (wn > lmaxc / 2)
 		wn = 0;
+	/* each line only where the clip holds some of it: a scroll's frame
+	   line or the bar's slider beside a row draws none of its words */
+	if (!row_visible(y1, y1 + ch - 1))
+		goto second;
 	n = strlen(it->label);
 	k = lmaxc - (wn ? wn + 1 : 0) - (it->pinned ? 2 : 0);
 	if (n > k)
@@ -1381,6 +1386,9 @@ static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 			blit_mask(m, 9, n, cx - 4, cy - 4 / step, 2, pen);
 		}
 	}
+second:
+	if (!row_visible(y2, y2 + ch - 1))
+		return;
 	if (it->unread > 0) {
 		u[0] = '(';
 		strcpy(put_num(u + 1, (u16)(it->unread > 9999 ? 9999 : it->unread)), ")");
@@ -1437,8 +1445,9 @@ static void draw_sidebar(void)
 		line(wx, wy + title_h, wx + sb_w - 1, wy + title_h, 1);
 	}
 
-	/* the chats, two lines a row */
-	for (i = 0; i < list_rows && list_top + i < nitems; i++) {
+	/* the chats, two lines a row; none where the clip is right of them
+	   (the bar's slider moved) */
+	for (i = 0; i < list_rows && list_top + i < nitems && clip[0] <= lr + 1; i++) {
 		ITEM *it = &items[list_top + i];
 		y = list_y + i * lrow_h;
 		if (!row_visible(y - 2, y + lrow_h - 2))	/* the cursor's frame too */
@@ -2427,9 +2436,20 @@ static void when_text(int64_t t, char *out, short size, short time_only)
 		*out = 0;
 		return;
 	}
-	ct_split(local_ct(t), &d);
-	day = ct_days(local_ct(t));
-	today = ct_days(local_ct(echat_host.now()));
+	{
+		/* the local time once, and today's day once a second: a turn of
+		   the start's rows asked the zone three times a row */
+		static unsigned long at;
+		static long today_was;
+		CTIME l = local_ct(t);
+		ct_split(l, &d);
+		day = ct_days(l);
+		if (!at || pf_ms() - at >= 1000) {
+			today_was = ct_days(local_ct(echat_host.now()));
+			at = pf_ms() | 1;
+		}
+		today = today_was;
+	}
 	if (time_only || day == today)
 		snprintf(out, size, "%02d:%02d", d.hour, d.min);
 	else if (day < today && day > today - 7)
@@ -2472,12 +2492,36 @@ static short item_before(const ITEM *a, const ITEM *b)
 }
 
 /* the rows put in order, the keyboard's cursor kept on its chat; only
-   when nothing holds the list (a press, a menu: list_hold) */
+   when nothing holds the list (a press, a menu: list_hold). Then only
+   the rows shown that changed are drawn (a row taken, another chat in its
+   place, the cursor's frame gone or come), with the bar when the count
+   changed: a turn of rows below those shown draws nothing but the bar
+   (the start's turns of rows drew the whole list each, some 95 ms on a
+   stock Falcon) */
+static short item_row_y(short i);
+#define RS_MAX 48			/* the rows shown it follows; more: the whole list */
+static short rs_count = -1;		/* nitems when the list was last drawn in order */
+static short rs_bar;			/* the count the bar's slider was drawn for, while it is due (+1) */
+/* the whole list to be drawn in a turn without rows (the start's first
+   rows came in three turns, each drawing the list whole after 17 rows'
+   work: 190 ms), or the fourth turn of them: the turns waited, from 1 */
+static short list_due, rs_rows;
+
 static void resort(void)
 {
 	static ITEM t;
+	static struct {
+		short svc;
+		char id[ECN_ID];
+	} was[RS_MAX];
 	char lid[ECN_ID];
-	short lsv = -1, i, j;
+	short lsv = -1, i, j, n = 0, shown = list_rows < RS_MAX ? list_rows : 0, oldcur = lcur;
+	short a[RS_MAX + 1][4];
+	for (i = 0; i < shown; i++) {
+		j = list_top + i;
+		was[i].svc = j < nitems ? items[j].svc : -1;
+		strcpy(was[i].id, j < nitems ? items[j].id : "");
+	}
 	if (lcur >= 0 && lcur < nitems) {
 		strcpy(lid, items[lcur].id);
 		lsv = items[lcur].svc;
@@ -2491,7 +2535,73 @@ static void resort(void)
 	if (lsv >= 0)
 		lcur = find_item(lsv, lid);
 	resort_due = 0;
-	dirty |= D_LIST;
+	rs_rows = 1;
+	if (!shown || rs_count < 0 || list_due || (dirty & (D_LIST | D_SIDEBAR | D_WHOLE)) || sb_hidden) {
+		for (i = 0; i < nitems; i++)
+			items[i].changed = 0;
+		rs_count = nitems;
+		rs_bar = 0;
+		if (!(dirty & (D_LIST | D_SIDEBAR | D_WHOLE)) && !list_due)
+			list_due = 1;	/* the whole list once the rows stop coming (ui_turn) */
+		return;
+	}
+	for (i = 0; i < shown; i++) {
+		ITEM *it;
+		j = list_top + i;
+		it = j < nitems ? &items[j] : 0;
+		if (it ? it->changed || it->svc != was[i].svc || strcmp(it->id, was[i].id) ||
+			 (lcur != oldcur && (j == lcur || j == oldcur)) : was[i].svc >= 0) {
+			a[n][0] = wx;
+			a[n][1] = item_row_y(j) - 2;
+			a[n][2] = lbar.r.x - wx;
+			a[n][3] = lrow_h + 1;
+			n++;
+		}
+	}
+	for (i = 0; i < nitems; i++)
+		items[i].changed = 0;
+	if (n > shown / 2) {
+		rs_count = nitems;
+		rs_bar = 0;
+		list_due = 1;
+		return;
+	}
+	if (nitems != rs_count && !rs_bar)
+		rs_bar = rs_count + 1;	/* the bar's slider once the rows stop coming (resort_bar) */
+	rs_count = nitems;
+	if (n)
+		redraw_areas(D_LIST, a, n);
+}
+
+/* the list bar's slider, as long as the count now says, in a turn of
+   its own once the rows stop coming (each turn of the start's rows drew it
+   again, 30 to 45 ms of a stock Falcon's under NVDI): only what the
+   slider covered before and covers now, its edge with it (pb_moved's
+   margins) */
+static void resort_bar(void)
+{
+	PANEBAR o;
+	short a[1][4], ty, th, sy, sh, ny, nh, e = win_look_3d() ? 3 : 1, y1, y2;
+	o = *list_bar();
+	o.total = rs_bar - 1;
+	rs_bar = 0;
+	if (list_due || (dirty & (D_LIST | D_SIDEBAR | D_WHOLE)))
+		return;			/* (drawn whole with the list) */
+	pb_slider(&o, &ty, &th, &sy, &sh);
+	pb_slider(&lbar, &ty, &th, &ny, &nh);
+	if (sy == ny && sh == nh)
+		return;
+	y1 = (sy < ny ? sy : ny) - e;
+	y2 = (sy + sh > ny + nh ? sy + sh : ny + nh) + e;
+	if (y1 < lbar.r.y)
+		y1 = lbar.r.y;
+	if (y2 > lbar.r.y + lbar.r.h)
+		y2 = lbar.r.y + lbar.r.h;
+	a[0][0] = lbar.r.x;
+	a[0][1] = y1;
+	a[0][2] = lbar.r.w;
+	a[0][3] = y2 - y1;
+	redraw_areas(D_LIST, a, 1);
 }
 
 /* a chat row, new or changed (ECN_EV_CHAT): it takes its place in the
@@ -2522,6 +2632,7 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	it->muted = (c->flags & ECN_CHAT_MUTED) != 0;
 	it->group = (c->flags & ECN_CHAT_GROUP) != 0;
 	it->heading = 0;
+	it->changed = 1;
 	NF_LINE("ECHAT row %s %s %d %s\n", svc[sv].net->name, it->id, it->unread, it->label);
 	if (!it->unread)
 		it->noticed = 0;
@@ -3003,10 +3114,7 @@ static int ph_poll(void)
 		ph_gap_now();
 		coro_yield();		/* (ph_resume sets ph_last) */
 	}
-	/* (a decode on the DSP runs to its end even when told to stop: common's
-	   pic.c takes a DSP decode that stops halfway for a DSP that stopped
-	   answering, and the 68030 would decode every photo after it) */
-	return ph_dsp_job && !quit ? 1 : !ph_stop && !quit;
+	return !ph_stop && !quit;
 }
 
 /* PIC.OVL (common's atari/pic_ovl.c): loaded, its table of nearest pens
@@ -3092,6 +3200,38 @@ static PIC *pic_enlarge(const PIC *q, short w, short h)
 	return p;
 }
 
+/* the viewer's photo decoded (ph_job), smaller where its size finds no
+   room: a 4 MB Falcon under NVDI had some 600 KB free in one piece, and
+   572 x 429 asks for 735 KB of pixels and alpha, then the pens beside
+   them. What comes after the picture (the pens with a palette, else the
+   room of the screen's form) is taken first, so a picture that fits is
+   never decoded to fail after it; each try three quarters of the last,
+   not under 64 x 32. The size made in *w, *h; *pens, or *after (given
+   back just before ph_make takes the form) */
+static PIC *ph_viewer_decode(short *w, short *h, unsigned char **pens, void **after, int *why)
+{
+	for (;;) {
+		long n = (long)*w * *h;
+		void *r = malloc((size_t)(planes <= 8 ? n : n * 2));
+		PIC *p = r ? pic_decode(ph_in.jpg, ph_in.jlen, *w, *h, 4000000L, why) : 0;
+		if (!r)
+			*why = PIC_MEMORY;
+		if (p) {
+			if (planes <= 8)
+				*pens = r;
+			else
+				*after = r;
+			return p;
+		}
+		free(r);
+		if (*why != PIC_MEMORY || ph_stop || quit || *w * 3 / 4 < 64 || *h * 3 / 4 < 32)
+			return 0;
+		*w = (short)((long)*w * 3 / 4);
+		*h = (short)((long)*h * 3 / 4);
+		NF_LINE("ECHAT photo %s %s at %dx%d: memory\n", cur_id, ph_in.id, *w, *h);
+	}
+}
+
 /* the photo decoded, dithered and made into the screen's form, on its
    own stack (ph_work started it). The DSP's dither is PIC.OVL's of the
    whole picture (pic_ovl_dither), its poll every 4 rows a turn's chance;
@@ -3101,6 +3241,7 @@ static void ph_job(void *arg)
 	PHOTO *e;
 	PIC *p;
 	unsigned char *pens = 0;
+	void *after = 0;
 	short ok = 0, dsp = 0, w = ph_in.w, h = ph_in.h, decoded = 0;
 	int why = 0;
 	unsigned long t0, t1, t2;
@@ -3158,6 +3299,12 @@ static void ph_job(void *arg)
 		pic_dsp = keep;
 		p = q ? pic_enlarge(q, w, h) : 0;
 		pic_free(q);
+	} else if (ph_in.id[0] == 'v') {
+		p = ph_viewer_decode(&w, &h, &pens, &after, &why);
+		if (p && (w != v_ph.w || h != v_ph.h)) {
+			v_ph.w = w;	/* (ph_make's check, the viewer's centring) */
+			v_ph.h = h;
+		}
 	} else
 		p = pic_decode(ph_in.jpg, ph_in.jlen, w, h, 4000000L, &why);
 	ph_dsp_job = 0;
@@ -3165,7 +3312,7 @@ static void ph_job(void *arg)
 		free(ph_in.jpg);	/* (the viewer's are kept for Save: v_jpg) */
 	ph_in.jpg = 0;
 	t1 = pf_ms();
-	if (p && planes <= 8 && !ph_stop && (pens = malloc((size_t)w * h)) != 0) {
+	if (p && planes <= 8 && !ph_stop && (pens || (pens = malloc((size_t)w * h)) != 0)) {
 		dsp = ph_ovl == 1 && pic_ovl_dither(p, &ph_pal, pens);
 		if (!dsp && !pic_dither(p, &ph_pal, pens)) {
 			free(pens);
@@ -3178,6 +3325,7 @@ static void ph_job(void *arg)
 		p = 0;
 		decoded = 1;
 	}
+	free(after);
 	if (!ph_stop && !quit && (p || pens) && (planes > 8 || pens))
 		ok = ph_make(ph_in.id, w, h, p, pens);
 	pic_poll = 0;
@@ -6331,6 +6479,10 @@ static void list_scrolled(short old)
 	if (n == 0)
 		return;
 	lbar.top = list_top;
+	if (rs_bar || list_due) {
+		rs_bar = list_due = 0;	/* (the slider or the rows not yet drawn as they are: the whole list) */
+		dirty |= D_LIST;
+	}
 	if ((dirty & (D_LIST | D_SIDEBAR)) || !list_blit(n)) {
 		dirty |= D_LIST;
 		return;
@@ -7918,10 +8070,13 @@ static void ui_turn(unsigned long timer)
 	if (ph_due && !dirty)
 		ph_ask();	/* the photos the last drawing wanted */
 	if (!net_started && !dirty)
-		net_begin();	/* once the window is drawn */
-	net_turn();
+		net_begin();	/* once the window is drawn: TLS.OVL's load in a turn of its own */
+	else
+		net_turn();
 	if (resort_due && !list_hold)
 		resort();
+	else if (rs_bar && !list_hold)
+		resort_bar();
 	if (ask_pending && !waiting())	/* (not during a wait: the service asks again after it) */
 		ask_sign_in();
 	{
@@ -7939,6 +8094,11 @@ static void ui_turn(unsigned long timer)
 		notice[0] = 0;
 		dirty |= D_TITLE;
 	}
+	if (list_due && (!rs_rows || ++list_due > 4)) {
+		list_due = 0;
+		dirty |= D_LIST;
+	}
+	rs_rows = 0;
 	if (dirty && tip_on)
 		hide_tip();	/* keep the tip from being drawn over */
 	{
