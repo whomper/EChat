@@ -40,7 +40,7 @@ FORCE:
 HCP ?= hcp
 HCP_RUN := $(if $(findstring /,$(HCP)),$(abspath $(HCP)),$(HCP))
 help: binary/ECHAT.HYP
-.PHONY: help
+.PHONY: icons help
 binary/ECHAT.HYP: docs/GUIDE.md $(COMMON)/tools/mkhelp.py VERSION docs/front.json docs/help/WINDOW.IMG \
 		$(COMMON)/tools/helpfront.py $(wildcard $(COMMON)/help/ECHAT.IMG)
 	@mkdir -p binary $(B)
@@ -115,6 +115,12 @@ $(B)/mtplive: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $
 	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
 
 # the same against tests/standin's stand-in DC, which a -DTG_STANDIN build knows the key of
+# EChat's icon from its drawing in common/icons/ECHAT.txt (the family's appicon.py): the desktop
+# resources, the ICN files, the window's headers and the pictures in docs/
+icons:
+	python3 common/tools/appicon.py ECHAT --rsc icons/ECHAT.RSC --rscnv icons/ECHATNV.RSC \
+		--icn icons/ECHAT.ICN --mask icons/ECHATMK.ICN --headers ui --docs docs
+
 $(B)/tgsurvey: host/telegram/tgsurvey.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(TG)/mtp.h $(TG)/tg_link.h src/net/net.h $(B)/libbear.a | $(B)
 	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/tgsurvey.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
 
