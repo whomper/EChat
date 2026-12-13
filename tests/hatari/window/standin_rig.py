@@ -17,7 +17,9 @@ keyboard as a user would:
     (TGAPI.DAT, not ECHAT.INF);
   - a second start finds itself signed in, the pair loaded;
   - then a fresh account by its QR code: "Use a QR code instead", the code
-    drawn and read back (zbarimg), the stand-in's "phone" scanning it.
+    drawn and read back (zbarimg), the stand-in's "phone" scanning it;
+  - then a two-step verification's account: the password's check shown with
+    its progress bar, Stop, the password asked again.
 It reads the window's NatFeats lines (ECHAT status, ask, row, open, msg,
 sent) and leaves a screenshot of each step in WORK.
 
@@ -52,6 +54,7 @@ API_ID, API_HASH = "12345", "0123456789abcdef0123456789abcdef"
 INF = """[OPTIONS]\r
 NATFEATS=1\r
 TZ=Europe/London\r
+PHOTO_DIR=C:\\SEND\\\r
 [SERVICES]\r
 TELEGRAM=1\r
 [TELEGRAM]\r
@@ -86,6 +89,13 @@ class Rig:
         shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "TLS.OVL"))
         # PIC.OVL beside it: the photos' dither on the DSP, its table of pens kept
         shutil.copy(os.path.join(COMMON, "picovl", "pic.ovl"), os.path.join(self.hd, "PIC.OVL"))
+        # a photo to send, alone in its folder (File > Send photo... opens there: PHOTO_DIR):
+        # a pattern of our own, made here (Pillow writes no EXIF)
+        os.makedirs(os.path.join(self.hd, "SEND"), exist_ok=True)
+        from PIL import Image
+        im = Image.new("RGB", (64, 48))
+        im.putdata([((x * 4) & 255, (y * 5) & 255, 128) for y in range(48) for x in range(64)])
+        im.save(os.path.join(self.hd, "SEND", "PHOTO.JPG"), "JPEG", quality=80)
         with open(os.path.join(self.hd, "ECHAT.INF"), "w", newline="") as f:
             f.write(INF % (transport, port))
         self.m = machines.Machine(spec, self.hd)
@@ -95,7 +105,7 @@ class Rig:
         if os.path.exists(self.fifo):
             os.remove(self.fifo)
         disp = ":%d" % (70 + os.getpid() % 20)
-        self.x = machines.xvfb(disp)
+        self.x = machines.xvfb(disp, size="1600x1200x24")     # (a TT's mono screen: 1280 x 960)
         env = self.m.env(dict(os.environ, DISPLAY=disp, SDL_VIDEODRIVER="x11"))
         self.env = env
         args = ["hatari"] + self.m.args() + net + [
@@ -197,7 +207,7 @@ def run(work, spec, transport):
     r.start()
     try:
         # 1. signing in
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone")), "asked for the phone number")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")  # a TT makes the key without a DSP
         btn = r.wait(lambda l: l.startswith("ECHAT country button "), 20)
         r.expect(btn and btn.endswith(" United Kingdom"), "the country from the time zone: United Kingdom")
         r.shot("1-phone")
@@ -250,11 +260,18 @@ def run(work, spec, transport):
         r.expect(any("Atari Club" in l and " 1 " in l for l in rows), "Atari Club's row, one unread")
         r.expect(any("Ann Levi" in l for l in rows), "Ann's row")
         r.expect(not any("Falcon News" in l for l in rows), "the broadcast channel left out")
-        # 3. Ann's chat: Tab moves the list's cursor a row; Return, with the reply line empty, opens it
+        # 3. Ann's chat: Tab gives the list the keys (DESIGN 5.2), Down moves its frame a row,
+        # Return opens the chat and the keys go back to the reply line
         opened = None
-        for _ in range(len(rows) + 2):
+        for k in range(len(rows) + 2):
             r.key(TAB)
+            if k == 0:
+                r.expect(r.wait(lambda l: l == "ECHAT focus list", 20), "Tab: the keys to the chat list")
+            else:
+                r.key(DOWN)
             r.key(RETURN)
+            if k == 0:
+                r.expect(r.wait(lambda l: l == "ECHAT focus reply", 20), "Return: a chat opened, the keys back")
             opened = r.wait(lambda l: l.startswith("ECHAT open"), 20)
             if opened and "u2001" in opened:
                 break
@@ -281,8 +298,42 @@ def run(work, spec, transport):
         r.expect(r.wait(lambda l: l.startswith("ECHAT older u2001 9"), 20), "older messages asked for, before 9")
         # Esc empties the reply line (DESIGN 5.2)
         r.type("never sent")
+        r.key(RETURN, shift=True)       # Shift+Return: a new line, the field two rows high (5.1)
+        r.type("two lines")
+        r.expect(r.wait(lambda l: l == "ECHAT reply rows 2", 20), "Shift+Return: the reply line two rows high")
+        r.shot("4b-two-rows")
         r.key(ESC)
         r.expect(r.wait(lambda l: l == "ECHAT esc line", 20), "Esc emptied the reply line")
+        r.expect(r.wait(lambda l: l == "ECHAT reply rows 1", 20), "and it is one row again")
+        # Mute from the chat's menu (Tab, Insert; DESIGN 5.2), when the service can
+        r.key(TAB)
+        r.key(0x52)
+        cm = r.wait(lambda l: l.startswith("ECHAT chat menu u2001 "), 20)
+        if cm and cm.endswith("can mute"):
+            for _ in range(3):
+                r.key(DOWN)
+            r.key(RETURN)
+            r.expect(r.wait(lambda l: l == "ECHAT set u2001 mute on", 20), "Mute asked of the service")
+            r.expect(r.wait(lambda l: l.startswith("ECHAT chat u2001") and "muted" in l, 30), "Ann's chat muted")
+        else:
+            r.expect(cm, "the chat's menu, Mute greyed: %s" % cm)
+            r.notes.append("SKIP: Mute (the service has no set_chat yet)")
+            r.key(ESC)
+        r.key(ESC)                          # the keys back to the reply line
+        # File > Send photo... (^T): the made-up photo, when the service can send photos
+        sp = [l for l in r.lines() if l.startswith("ECHAT send photos ")]
+        if sp and sp[-1].endswith(" on"):
+            r.cmd("hatari-event keydown 29")
+            r.key(0x14)
+            r.cmd("hatari-event keyup 29")
+            r.expect(r.wait(lambda l: l.startswith("ECHAT geom "), 20), "the family's file dialog")
+            r.key(DOWN)
+            r.key(RETURN)
+            r.expect(r.wait(lambda l: l.startswith("ECHAT send photo "), 20), "the photo sent")
+            r.shot("4c-photo-sent")
+        else:
+            r.expect(sp, "Send photo's state at the chat's opening: %s" % (sp[-1] if sp else None))
+            r.notes.append("SKIP: Send photo (the service can't send photos yet)")
         # 4. a message sent: typed into the reply line, Return
         r.type("Hello from the Atari")
         r.key(RETURN)
@@ -296,6 +347,7 @@ def run(work, spec, transport):
         opened = None
         for _ in range(len(rows) + 2):
             r.key(TAB)
+            r.key(DOWN)
             r.key(RETURN)
             opened = r.wait(lambda l: l.startswith("ECHAT open"), 20)
             if opened and "u2003" in opened:
@@ -305,6 +357,17 @@ def run(work, spec, transport):
         r.expect(ph and "failed" not in ph, "her photo shown: %s" % ph)
         time.sleep(1)
         r.shot("5b-photo")
+        # the photo viewer (DESIGN 5.3): a click on the photo, its big size shown, Esc closes it
+        if ph and " at " in ph:
+            vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
+            r.click(vx, vy, os.path.join(r.shots, "5b-photo.png"))
+            r.expect(r.wait(lambda l: l.startswith("ECHAT viewer open 8 "), 20), "the viewer opened")
+            vs = r.wait(lambda l: l.startswith("ECHAT viewer shown 8 ") or l.startswith("ECHAT viewer failed"), 120)
+            r.expect(vs and "shown" in vs, "the big photo shown: %s" % vs)
+            time.sleep(1)
+            r.shot("5c-viewer")
+            r.key(ESC)
+            r.expect(r.wait(lambda l: l == "ECHAT viewer closed", 20), "Esc closed the viewer")
         # 6. the user's own API ID and API hash (DESIGN 4.6) typed into Settings > Telegram:
         # the stand-in's made-up pair; the window says only "set" or "not set"
         r.expect(any(l == "ECHAT api not set" for l in r.lines()), "no pair kept at the first start")
@@ -326,6 +389,25 @@ def run(work, spec, transport):
             r.click(v[6], v[7], png)
             r.expect(r.wait(lambda l: l == "ECHAT api set", 20), "the pair set")
             r.expect(r.wait(lambda l: l == "ECHAT status Signed in", 120), "signed in again, with the pair")
+        # 7. Options > Account... signed in: Sign out, asked first (Return: Cancel, the default)
+        am = [l for l in r.lines() if l.startswith("ECHAT menu account title ")]
+        if am:
+            v = [int(x) for x in am[-1].split()[4:] if x.isdigit()]
+            png = os.path.join(r.shots, "7b-settings-keys.png")
+            got = None
+            r.shot("7c-before-menu")
+            for _ in range(2):                  # (the title's drop-down opens as the pointer comes)
+                r.click(v[0], v[1], png)
+                time.sleep(1)
+                r.click(v[2], v[3], png)
+                got = r.wait(lambda l: l == "ECHAT ask sign out telegram", 15)
+                if got:
+                    break
+            r.expect(got, "Account...: Sign out asked first")
+            r.shot("8-sign-out")
+            r.key(RETURN)
+            r.expect(r.wait(lambda l: l == "ECHAT sign out cancelled", 20), "Return: Cancel, still signed in")
+        r.expect(am, "the Account item's place")
     finally:
         r.stop()
     kept = open(os.path.join(r.hd, "TGAPI.DAT"), "rb").read() if os.path.exists(os.path.join(r.hd, "TGAPI.DAT")) else b""
@@ -360,7 +442,7 @@ def run_qr(work, spec, transport):
     print("ECHATT on %s, %s to the stand-in: QR sign-in" % (r.m.describe(), transport))
     r.start()
     try:
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone")), "asked for the phone number")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")  # a TT makes the key without a DSP
         btn = r.wait(lambda l: l.startswith("ECHAT qr button "), 20)
         r.expect(btn, "the phone dialog's QR button")
         r.shot("q1-phone")
@@ -389,6 +471,45 @@ def run_qr(work, spec, transport):
     return r.ok
 
 
+def run_pw(work, spec, transport):
+    """a two-step verification's account (the stand-in's 99966 X 9yyy numbers): its password typed, the check's
+    dialog with the family's progress bar and [ Stop ] (DESIGN 3.4, 5.4); Stop ends the check and the
+    password is asked again"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-pw")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    print("ECHATT on %s, %s to the stand-in: the password's check" % (r.m.describe(), transport))
+    r.start()
+    try:
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")  # a TT makes the key without a DSP
+        r.wait(lambda l: l.startswith("ECHAT qr button "), 20)
+        for _ in range(5):                          # the field emptied: its "+44 " taken back
+            r.key(0x0e)
+        r.type("9996629" + time.strftime("%M%S")[1:])  # 99966 X 9yyy: a password's account
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
+        r.type("22222")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask password"), 60), "asked for the password")
+        r.type("hunter")
+        r.key(SCAN["2"])
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT pw dialog", 60), "the check's dialog")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT pw progress "), 180), "its progress")
+        time.sleep(1)
+        r.shot("p1-checking")
+        r.key(RETURN)                               # Stop, the default
+        r.expect(r.wait(lambda l: l == "ECHAT pw stopped", 20), "Stop")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask password"), 60), "the password asked again")
+        r.shot("p2-asked-again")
+    finally:
+        r.stop()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def zbar(png, box):
     """the QR code in box (x, y, w, h) of the screenshot, read by zbarimg; None where it isn't there"""
     if not shutil.which("zbarimg"):
@@ -408,7 +529,8 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     specs = sys.argv[2:] or ["Falcon-4"]
-    bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport))]
+    bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport) &
+                                    run_pw(sys.argv[1], s, transport))]
     print("window with the stand-in: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
     sys.exit(1 if bad else 0)
 
