@@ -121,6 +121,7 @@ typedef struct {
 	int got_salts, got_pong;
 	int inited;			/* initConnection went with a call this session */
 	int authed;			/* the file connection: the account's authorization imported */
+	int seal_waited;		/* the sealing waited a turn (rx_spent): not two */
 	unsigned long used;		/* the file connection: its last answer, for closing it when idle */
 } CONN;
 
@@ -129,6 +130,7 @@ struct ECN {
 	CONN home, file;
 	int kind;			/* the transport, both connections' */
 	int rx_sliced;			/* this turn opened a slice of a big packet */
+	int rx_spent;			/* this turn's reading took its time: what is to be sealed waits */
 	int said_online;
 	int resend_code;
 	unsigned char qr_mig[256];	/* a QR token to import at the account's DC, once there */
@@ -157,6 +159,7 @@ struct ECN {
 	char *qtext[QLEN];		/* a message event's text, kept until its slot is used again */
 	unsigned char *qthumb[QLEN];	/* and its photo's blurred thumbnail */
 	int qhead, qn;
+	int qlast;			/* the slot of the event poll() gave last (take_data) */
 	SENT sent[SENTS];
 	/* photos: those seen (a ring), those asked for, the one coming */
 	PHOTO ph[PHOTOS];
@@ -174,7 +177,6 @@ struct ECN {
 	int up_on;
 	char up_path[256], up_chat[ECN_ID];
 	char *up_caption;
-	unsigned char *up_buf;
 	long up_size;
 	int up_part, up_parts;
 	uint64_t up_id;
@@ -416,9 +418,13 @@ static int send_msg(CONN *c, const unsigned char *b, size_t len, int content, ui
 
 static REQ *last_req;			/* the request send_req last used */
 
-static int send_req(CONN *c, int kind, const unsigned char *b, size_t len)
+/* a request sent and kept to send again. own: b is malloc'd and handed
+   over (a big body is kept as it is, a small one copied and b freed), so
+   that a file's part of 32 KB isn't copied again */
+static int send_req_own(CONN *c, int kind, const unsigned char *b, size_t len, unsigned char *own)
 {
 	REQ *r = 0;
+	const unsigned char *body;
 	int i;
 	/* a free slot; the service checks take their own kind's again (one of each at a time) */
 	for (i = 0; i < REQS && !r; i++)
@@ -432,11 +438,25 @@ static int send_req(CONN *c, int kind, const unsigned char *b, size_t len)
 	/* kept to send again: a big body (a file's part) in memory of its own;
 	   without the memory, not sent again */
 	r->n = len;
-	if (len > sizeof r->body && (r->big = malloc(len)) == 0)
-		r->n = 0;
-	memcpy(r->big ? r->big : r->body, b, r->n);
+	if (len > sizeof r->body) {
+		if (own)
+			r->big = own;
+		else if ((r->big = malloc(len)) == 0)
+			r->n = 0;
+		else
+			memcpy(r->big, b, len);
+	} else {
+		memcpy(r->body, b, len);
+		free(own);
+	}
+	body = !own ? b : len > sizeof r->body ? own : r->body;
 	last_req = r;
-	return send_msg(c, b, len, 1, &r->id, &r->cid);
+	return send_msg(c, body, len, 1, &r->id, &r->cid);
+}
+
+static int send_req(CONN *c, int kind, const unsigned char *b, size_t len)
+{
+	return send_req_own(c, kind, b, len, 0);
 }
 
 /* a request the server refused for its salt or time (bad named either the
@@ -522,36 +542,45 @@ static void ask(ECN *n, int what, const char *hint)
 	push(n, &ev);
 }
 
-/* an API call on a connection: the first of a session goes inside invokeWithLayer(initConnection) */
+/* what goes before an API call on a connection: the first of a session
+   goes inside invokeWithLayer(initConnection) (at most CONN_HEAD bytes) */
+#define CONN_HEAD 256
+static void conn_head(ECN *n, CONN *c, TLW *w)
+{
+	const char *v;
+	if (c->inited)
+		return;
+	tlw_int(w, (uint32_t)TL_invokeWithLayer);
+	tlw_int(w, TL_LAYER);
+	tlw_int(w, (uint32_t)TL_initConnection);
+	tlw_int(w, 0);				/* flags: no proxy, no params */
+	tlw_int(w, (uint32_t)atol(setting(n, "api_id")));
+	v = setting(n, "device");
+	tlw_string(w, v[0] ? v : "Atari");
+	v = setting(n, "system");
+	tlw_string(w, v[0] ? v : "TOS");
+	v = setting(n, "app_version");
+	tlw_string(w, v[0] ? v : "EChat");
+	tlw_string(w, "en");			/* system_lang_code */
+	tlw_string(w, "");			/* lang_pack */
+	tlw_string(w, "en");			/* lang_code */
+}
+
+/* an API call on a connection */
 static int conn_call(ECN *n, CONN *c, int kind, const unsigned char *q, size_t qn)
 {
-	unsigned char *b = malloc(qn + 256);
-	const char *v;
+	unsigned char *b = malloc(qn + CONN_HEAD);
 	TLW w;
-	int r;
 	if (!b)
 		return -1;
-	tlw_init(&w, b, qn + 256);
-	if (!c->inited) {
-		tlw_int(&w, (uint32_t)TL_invokeWithLayer);
-		tlw_int(&w, TL_LAYER);
-		tlw_int(&w, (uint32_t)TL_initConnection);
-		tlw_int(&w, 0);				/* flags: no proxy, no params */
-		tlw_int(&w, (uint32_t)atol(setting(n, "api_id")));
-		v = setting(n, "device");
-		tlw_string(&w, v[0] ? v : "Atari");
-		v = setting(n, "system");
-		tlw_string(&w, v[0] ? v : "TOS");
-		v = setting(n, "app_version");
-		tlw_string(&w, v[0] ? v : "EChat");
-		tlw_string(&w, "en");			/* system_lang_code */
-		tlw_string(&w, "");			/* lang_pack */
-		tlw_string(&w, "en");			/* lang_code */
-	}
+	tlw_init(&w, b, qn + CONN_HEAD);
+	conn_head(n, c, &w);
 	tlw_raw(&w, q, qn);
-	r = w.err ? -1 : send_req(c, kind, b, tlw_len(&w));
-	free(b);
-	return r;
+	if (w.err) {
+		free(b);
+		return -1;
+	}
+	return send_req_own(c, kind, b, tlw_len(&w), b);
 }
 
 /* an API call on the account's home DC */
@@ -2259,7 +2288,6 @@ static void tg_destroy(ECN *n)
 		for (i = 0; i < REQS; i++)
 			req_free(&n->home.req[i]);
 		free(n->dl_buf);
-		free(n->up_buf);
 		free(n->up_caption);
 	}
 	memset(&n->home.m, 0, sizeof n->home.m);
@@ -2463,7 +2491,13 @@ static int conn_read(ECN *n, CONN *c, unsigned ms)
 		handle_body(n, c, body, blen, c->m.in_msg_id, c->m.in_seq, 0);
 		tg_link_drop(l);
 	}
-	send_acks(c);
+	/* the acknowledgements sealed (TLS.OVL's hash and cipher, some 10 ms
+	   on a Falcon) in a turn that hasn't gone on a packet already, unless
+	   they pile up */
+	if (n->h->ms() - t0 >= ms / 2)
+		n->rx_spent = 1;
+	if (!n->rx_spent || c->nack >= ACKS / 2)
+		send_acks(c);
 	return 0;
 }
 
@@ -2606,8 +2640,17 @@ static int conn_step(ECN *n, CONN *c, unsigned ms)
 		session_slices(n, ms ? ms : 20);
 	else if (conn_read(n, c, ms ? ms : 20))
 		return -1;
-	if (c->state == S_ONLINE && c->m.ntx)
-		seal_slices(n, c, ms ? ms : 20);
+	/* a message's sealing (a file's part: 10 ms a slice) not in a turn
+	   whose reading took its time already (an answer handled, the next
+	   part made), unless it waited the turn before */
+	if (c->state == S_ONLINE && c->m.ntx) {
+		if (n->rx_spent && !c->seal_waited)
+			c->seal_waited = 1;
+		else {
+			c->seal_waited = 0;
+			seal_slices(n, c, ms ? ms : 20);
+		}
+	}
 	if ((c->state == S_KEY || c->state == S_ONLINE) && tg_link_step(&c->l)) {
 		conn_failed(n, c, c->l.why);
 		return -1;
@@ -2687,7 +2730,7 @@ static void tg_step(ECN *n, unsigned ms)
 		n->wait_until = 0;
 		ask(n, a, "");
 	}
-	n->rx_sliced = 0;
+	n->rx_sliced = n->rx_spent = 0;
 	if (conn_step(n, &n->home, ms))
 		return;
 	if (n->rx_sliced)
@@ -2700,9 +2743,27 @@ static int tg_poll(ECN *n, ECN_EVENT *ev)
 	if (!n->qn)
 		return 0;
 	*ev = n->q[n->qhead];
+	n->qlast = n->qhead;
 	n->qhead = (n->qhead + 1) % QLEN;
 	n->qn--;
 	return 1;
+}
+
+/* the photo event poll() just gave: its bytes (malloc'd, kept with the
+   queue's slot until it is used again) handed over to the core, which
+   frees them with tg_free_data */
+static void *tg_take_data(ECN *n, const ECN_EVENT *ev)
+{
+	char *d = n->qtext[n->qlast];
+	if (ev->type != ECN_EV_PHOTO || !ev->data || (const unsigned char *)d != ev->data)
+		return 0;
+	n->qtext[n->qlast] = 0;
+	return d;
+}
+
+static void tg_free_data(void *data)
+{
+	free(data);
 }
 
 /* phase 1a, step 6 */
@@ -3025,9 +3086,7 @@ static void up_end(ECN *n, const char *why)
 		snprintf(t, sizeof t, "Telegram: the photo wasn't sent: %s.", why);
 		event_text(n, ECN_EV_ERROR, t);
 	}
-	free(n->up_buf);
 	free(n->up_caption);
-	n->up_buf = 0;
 	n->up_caption = 0;
 	n->up_on = 0;
 	status(n, why ? "Signed in" : "Photo sent");
@@ -3041,27 +3100,32 @@ static void up_next(ECN *n)
 	TLW w;
 	char t[80];
 	if (n->up_part < n->up_parts) {
+		/* the call's body made in one buffer, the file's part read into
+		   its place (no copy of the 32 KB), and that buffer handed to the
+		   request kept to send again (send_req_own) */
 		long off = (long)n->up_part * UP_PART, want = n->up_size - off < UP_PART ? n->up_size - off : UP_PART;
-		k = n->h->file_read(n->up_path, off, n->up_buf, want);
-		if (k != want) {
-			up_end(n, "its file couldn't be read");
-			return;
-		}
-		b = malloc((size_t)want + 32);
+		unsigned char *d;
+		b = malloc((size_t)want + CONN_HEAD + 32);
 		if (!b) {
 			up_end(n, "there isn't the memory");
 			return;
 		}
-		tlw_init(&w, b, (size_t)want + 32);
+		tlw_init(&w, b, (size_t)want + CONN_HEAD + 32);
+		conn_head(n, &n->home, &w);
 		tlw_int(&w, (uint32_t)TL_upload_saveFilePart);
 		tlw_long(&w, n->up_id);
 		tlw_int(&w, (uint32_t)n->up_part);
-		tlw_bytes(&w, n->up_buf, (size_t)want);
+		d = tlw_bytes_room(&w, (size_t)want);
+		k = d && !w.err ? n->h->file_read(n->up_path, off, d, want) : -1;
+		if (k != want) {
+			free(b);
+			up_end(n, "its file couldn't be read");
+			return;
+		}
 		snprintf(t, sizeof t, "Sending the photo: %ld KB of %ld KB", off / 1024, (n->up_size + 1023) / 1024);
 		status(n, t);
-		if (w.err || api_call(n, R_UPLOAD, b, tlw_len(&w)))
+		if (send_req_own(&n->home, R_UPLOAD, b, tlw_len(&w), b))
 			up_end(n, "there isn't the memory");
-		free(b);
 		n->up_part++;
 		return;
 	}
@@ -3133,15 +3197,9 @@ static int tg_send_photo(ECN *n, const char *chat, const char *path, const char 
 	size = n->h->file_size(path);
 	if (size <= 0 || size > UP_MAX || strlen(path) >= sizeof n->up_path)
 		return ECN_E_STATE;
-	n->up_buf = malloc((size_t)UP_PART);
 	n->up_caption = malloc(strlen(caption ? caption : "") + 1);
-	if (!n->up_buf || !n->up_caption) {
-		free(n->up_buf);
-		free(n->up_caption);
-		n->up_buf = 0;
-		n->up_caption = 0;
+	if (!n->up_caption)
 		return ECN_E_MEMORY;
-	}
 	strcpy(n->up_caption, caption ? caption : "");
 	snprintf(n->up_path, sizeof n->up_path, "%s", path);
 	snprintf(n->up_chat, sizeof n->up_chat, "%s", chat);
@@ -3222,5 +3280,6 @@ const ECN_NET ecn_telegram = {
 	tg_create, tg_destroy, tg_start, tg_step, tg_poll, tg_sign_in, tg_sign_out,
 	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop,
 	tg_set_chat,
-	"TGAPI"				/* the user's own api_id and api_hash (decision 11) */
+	"TGAPI",			/* the user's own api_id and api_hash (decision 11) */
+	tg_take_data, tg_free_data
 };

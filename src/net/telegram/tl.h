@@ -70,6 +70,8 @@ void tlw_int(TLW *w, uint32_t v);
 void tlw_long(TLW *w, uint64_t v);
 void tlw_raw(TLW *w, const void *d, size_t n);
 void tlw_bytes(TLW *w, const void *d, size_t n);	/* TL's string/bytes, padded */
+uint8_t *tlw_bytes_room(TLW *w, size_t n);	/* the same, its n bytes left to the caller to fill
+						   (a file's part read into place); 0 if it doesn't fit */
 void tlw_string(TLW *w, const char *s);
 size_t tlw_len(const TLW *w);
 

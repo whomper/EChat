@@ -344,9 +344,13 @@ static struct {
 	u8 stale;		/* the buffer's text was replaced since: the same
 				   offset may hold other text, so sum decides */
 	u16 sum;		/* while stale: row_sum of the text it showed */
+	u16 meta;		/* row_meta: what it showed that isn't its text */
+	u8 pic;			/* a photo's row whose picture changed (it came): only the
+				   box's inside drawn again (ph_rows_dirty) */
 } shown[SHOWN_MAX];
 static short text_diff;			/* draw_text: rows as shown are left alone */
 static short pending_scroll;		/* lines auto-scrolled since last redraw */
+static short scroll_diff;		/* render_pane's scroll: blitted, then every row compared */
 
 /* the services (src/net/nets.c's ecn_nets[]): each one switched on in
    ECHAT.INF's [SERVICES] runs one account; its section ([NAME]) holds its
@@ -524,7 +528,7 @@ static void log_menu(void)
    where to switch one on */
 static void status_update(void);
 
-static void set_status(const char *s)
+static void status_words(const char *s)
 {
 	crash_note(s);			/* for CRASH.LOG, should EChat crash */
 	strlcpy_(status, s, sizeof(status));
@@ -532,6 +536,11 @@ static void set_status(const char *s)
 	nf_debug("ECHAT status ");
 	nf_debug(s);
 	nf_debug("\n");
+}
+
+static void set_status(const char *s)
+{
+	status_words(s);
 	dirty |= D_STATUS;
 }
 
@@ -1580,6 +1589,8 @@ static int id_cmp(const char *a, const char *b);
 /* a message's last line: its time at the right in grey (5.1), and yours
    ticked: \x08 (the Atari's check mark) sent, two read */
 static void draw_photo_row(short li, short y);
+static void ph_flush(void);
+static short ph_defer;
 
 static void draw_time(short li, short y)
 {
@@ -1596,6 +1607,27 @@ static void draw_time(short li, short y)
 	}
 	n = strlen(t);
 	grey_text(tx + (cols - TIMEW) * cw, y, t, n);
+}
+
+/* what a row shows beyond its text (draw_text's diff): whose message it
+   is (a photo's box is the same text for every photo), and on its last
+   line the time and the ticks draw_time draws; 0 for a row of no message */
+static u16 row_meta(short li)
+{
+	short m;
+	const char *c;
+	u16 h;
+	if (li >= nlines || (m = msg_at(lines[li].off)) < 0)
+		return 0;
+	h = 1;
+	for (c = msgs[m].id; *c; c++)
+		h = (u16)((h << 3 | h >> 13) ^ (u8)*c);
+	if (li + 1 >= nlines || lines[li + 1].off >= msgs[m].end) {
+		short read = (msgs[m].flags & ECN_MSG_READ) || (read_upto[0] && id_cmp(msgs[m].id, read_upto) <= 0);
+		h = (u16)((h << 5 | h >> 11) ^ (u16)(msgs[m].time / 60) ^ (u16)((msgs[m].time / 60) >> 16));
+		h = (u16)((h << 3 | h >> 13) ^ (msgs[m].flags & (ECN_MSG_OUT | ECN_MSG_SENDING)) ^ (read ? 0x80 : 0x40));
+	}
+	return h ? h : 1;
 }
 
 /* a group's sender's colour (5.1): one of six by the name, the same name
@@ -1735,8 +1767,35 @@ static void draw_row(short r, short li, short y, short col)
 }
 
 /* how draw_text draws a row: not at all (outside the clip, or as it is
-   on the screen), from a column on, whole, or whole off the screen */
-enum { RW_NONE, RW_COL, RW_WHOLE, RW_AGAIN };
+   on the screen), from a column on, whole, or whole off the screen; a
+   photo's box's inside only (its picture came); whole on a ground that is
+   white already (the row showed nothing) */
+enum { RW_NONE, RW_COL, RW_WHOLE, RW_AGAIN, RW_PIC, RW_WHITE };
+
+/* row r, whose clip takes all of it, against what it shows (shown[r]):
+   how it is drawn now (col: from where, RW_COL). white: a row that showed
+   nothing may be drawn without its ground (draw_text's plan: no row draws
+   into another) */
+static short row_how(short r, short li, short *col, short white)
+{
+	short stale = shown[r].stale;
+	u16 meta = row_meta(li);
+	*col = 0;
+	if (li >= nlines ? shown[r].off == -2 :
+	    shown[r].off == lines[li].off && shown[r].len == lines[li].len &&
+	    shown[r].kind == lines[li].kind && shown[r].role == lines[li].role && shown[r].meta == meta &&
+	    (!stale || shown[r].sum == row_sum(lines[li].off, lines[li].len)))
+		return li < nlines && shown[r].pic && (lines[li].kind & L_TYPE) == L_PHOTO ? RW_PIC : RW_NONE;
+	if (!stale && li < nlines && shown[r].off == lines[li].off && shown[r].kind == lines[li].kind &&
+	    shown[r].role == lines[li].role && shown[r].meta == meta && grows_plainly(li)) {
+		*col = shown[r].len < lines[li].len ? shown[r].len : lines[li].len;
+		if (*col)
+			return RW_COL;
+	}
+	if (!stale && li < nlines && shown[r].off == lines[li].off)
+		return RW_AGAIN;
+	return white && shown[r].off == -2 ? RW_WHITE : RW_WHOLE;
+}
 
 static void draw_text(short from_row)
 {
@@ -1762,24 +1821,8 @@ static void draw_text(short from_row)
 			continue;
 		whole = clip[0] <= px && clip[2] >= px + pw - 1 && clip[1] <= y && clip[3] >= y + ch - 1;
 		how[r] = RW_WHOLE;
-		if (text_diff && whole) {
-			short stale = shown[r].stale;
-			if (li >= nlines ? shown[r].off == -2 :
-			    shown[r].off == lines[li].off && shown[r].len == lines[li].len &&
-			    shown[r].kind == lines[li].kind && shown[r].role == lines[li].role &&
-			    (!stale || shown[r].sum == row_sum(lines[li].off, lines[li].len))) {
-				how[r] = RW_NONE;
-				continue;
-			}
-			if (!stale && li < nlines && shown[r].off == lines[li].off && shown[r].kind == lines[li].kind &&
-			    shown[r].role == lines[li].role && grows_plainly(li)) {
-				how_col[r] = shown[r].len < lines[li].len ? shown[r].len : lines[li].len;
-				if (how_col[r])
-					how[r] = RW_COL;
-			}
-			if (!stale && !how_col[r] && li < nlines && shown[r].off == lines[li].off)
-				how[r] = RW_AGAIN;
-		}
+		if (text_diff && whole)
+			how[r] = (unsigned char)row_how(r, li, &how_col[r], 1);
 	}
 	if (plan) {
 		short top = from_row == 0 ? wy + title_h + 1 : -1;
@@ -1807,38 +1850,36 @@ static void draw_text(short from_row)
 		fill(px, wy + title_h + 1, px + pw - 1, ty - 1, 0);
 	/* clear and draw row by row so streaming text doesn't flicker */
 	for (r = from_row; r < rows; r++) {
-		short li = top_line + r, whole, col = 0, again = 0;
+		short li = top_line + r, whole, col = 0, again = 0, h = RW_WHOLE;
 		y = ty + r * ch;
 		if (!row_visible(y, y + ch))
 			continue;
 		/* the clip takes the whole row: then it shows what is drawn now */
 		whole = clip[0] <= px && clip[2] >= px + pw - 1 && clip[1] <= y && clip[3] >= y + ch - 1;
 		if (plan) {
-			if (how[r] == RW_NONE) {
-				shown[r].stale = 0;
-				continue;		/* as it is on the screen */
-			}
+			h = how[r];
 			col = how_col[r];
-			again = how[r] == RW_AGAIN;
-		} else if (text_diff && whole && r < SHOWN_MAX) {
-			short stale = shown[r].stale;
-			if (li >= nlines ? shown[r].off == -2 :
-			    shown[r].off == lines[li].off && shown[r].len == lines[li].len &&
-			    shown[r].kind == lines[li].kind && shown[r].role == lines[li].role &&
-			    (!stale || shown[r].sum == row_sum(lines[li].off, lines[li].len))) {
-				shown[r].stale = 0;
-				continue;		/* as it is on the screen */
+		} else if (text_diff && whole && r < SHOWN_MAX)
+			h = row_how(r, li, &col, 0);
+		if (h == RW_NONE || h == RW_PIC) {
+			if (h == RW_PIC) {	/* its picture came: the box's inside, nothing else */
+				ph_defer = 1;
+				draw_photo_row(li, y);
+				ph_defer = 0;
+				shown[r].pic = 0;
 			}
-			if (!stale && li < nlines && shown[r].off == lines[li].off && shown[r].kind == lines[li].kind &&
-			    shown[r].role == lines[li].role && grows_plainly(li))
-				col = shown[r].len < lines[li].len ? shown[r].len : lines[li].len;
-			/* the same line drawn again whole where it was (its words
-			   wrapped anew): what would flicker */
-			again = !stale && !col && li < nlines && shown[r].off == lines[li].off;
+			if (r < SHOWN_MAX)
+				shown[r].stale = 0;
+			continue;		/* as it is on the screen */
 		}
+		/* the same line drawn again whole where it was (its words
+		   wrapped anew): what would flicker */
+		again = h == RW_AGAIN;
 		if (r < SHOWN_MAX) {
 			shown[r].off = !whole ? -1 : li < nlines ? lines[li].off : -2;
 			shown[r].stale = 0;
+			shown[r].pic = 0;
+			shown[r].meta = row_meta(li);
 			if (li < nlines) {
 				shown[r].len = lines[li].len;
 				shown[r].kind = lines[li].kind;
@@ -1851,7 +1892,10 @@ static void draw_text(short from_row)
 			   on TOS's own screen only, else on it as before). Not a
 			   row that only grew (drawn from its end, over white) or
 			   that shows another line now (a scroll, the end) */
-			short off = again && off_begin(vh, px, y, pw, ch);
+			short off;
+			if (again)
+				ph_flush();	/* (what is pending goes to the screen, not off it) */
+			off = again && off_begin(vh, px, y, pw, ch);
 			if (off) {
 				short piece[4];
 				piece[0] = px;
@@ -1860,8 +1904,10 @@ static void draw_text(short from_row)
 				piece[3] = y + ch - 1;
 				text_clip(vh, piece);
 			}
-			row_filled = plan && !col && !again;
+			row_filled = (plan && !col && !again) || h == RW_WHITE;
+			ph_defer = !off;
 			draw_row(r, li, y, col);
+			ph_defer = 0;
 			row_filled = 0;
 			if (off) {
 				off_end();
@@ -1869,6 +1915,7 @@ static void draw_text(short from_row)
 			}
 		}
 	}
+	ph_flush();
 	y = ty + rows * ch;
 	if (row_visible(y, wy + wh - input_h - 1))
 		fill(px, y, px + pw - 1, wy + wh - input_h - 1, 0);
@@ -2326,20 +2373,24 @@ static void flush_dirty(void)
 	if (win_icon) {
 		/* nothing of it shows: all of it is drawn when it comes back */
 		pending_scroll = 0;
+		scroll_diff = 0;
 		dirty = 0;
 		text_dirty_row = 0x7fff;
 		icon_window(0);
 		return;
 	}
 	if (pending_scroll) {
-		if (text_dirty_row > 0 && blit_scroll(pending_scroll)) {
+		if ((text_dirty_row > 0 || scroll_diff) && blit_scroll(pending_scroll)) {
 			short keep = rows - pending_scroll - 1;
-			if (keep < text_dirty_row)
+			if (scroll_diff)
+				text_dirty_row = 0;	/* each row compared (draw_text's diff) */
+			else if (keep < text_dirty_row)
 				text_dirty_row = keep < 0 ? 0 : keep;
 		} else {
 			text_dirty_row = 0;
 		}
 		pending_scroll = 0;
+		scroll_diff = 0;
 		dirty |= D_TEXT;
 	}
 	if (dirty & D_INPUT)
@@ -3050,15 +3101,15 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 
 static void ph_rows_dirty(const char *id);
 static void say_notice(const char *s);
-static void viewer_take(const ECN_EVENT *ev);
+static void viewer_take(short sv, const ECN_EVENT *ev);
 
 /* a photo's bytes came (ECN_EV_PHOTO): kept (valid only until the next
    poll) until the event loop's turn decodes them (ph_work) */
-static void ph_take(const ECN_EVENT *ev)
+static void ph_take(short sv, const ECN_EVENT *ev)
 {
 	PHOTO *e;
 	if (ev->code) {			/* the big one: the viewer's (5.3) */
-		viewer_take(ev);
+		viewer_take(sv, ev);
 		return;
 	}
 	e = ph_find(ev->msg.id, 0, 0, 0);
@@ -3092,7 +3143,7 @@ static void ph_rows_dirty(const char *id)
 		short k = msg_at(l->off);
 		if ((l->kind & L_TYPE) == L_PHOTO && k >= 0 && !strcmp(msgs[k].id, id)) {
 			if (r < SHOWN_MAX)
-				shown[r].off = -1;
+				shown[r].pic = 1;	/* its inside only (draw_text's RW_PIC) */
 			if (first < 0)
 				first = r;
 		}
@@ -3133,6 +3184,10 @@ static struct {
    finds the DSP taken and falls back to a long stretch on the 68030
    (net_turn) */
 static short ph_dsp_job;
+static short ph_net_long;	/* this turn's service step was long: the next one waits (net_turn) */
+static short ph_hold;		/* and this turn's photo slice (or a photo's start: its first
+				   slice is coro_start's) waits for the next turn */
+static short ph_held;		/* the last turn's did */
 
 static void ph_gap_now(void)
 {
@@ -3545,11 +3600,34 @@ static void set_reply(short m);
 static short v_win = -1;
 static char v_msg[ECN_ID], v_title[ECN_NAME + 24], v_name[16];
 static unsigned char *v_jpg;		/* the photo as it came: what Save writes */
+static void (*v_jpg_free)(void *);	/* v_jpg the service's, handed over (net.h's take_data): its
+					   free_data; else 0, our own malloc */
 static long v_jlen;
 static short v_wx, v_wy, v_ww, v_wh;	/* its work area */
 static short v_save_due;		/* Save asked before the bytes came */
 static void file_menu_update(void);
 static void viewer_save(void);
+
+/* the viewer's title: v_title, and while a Save waits for the photo to
+   come, that it will be saved then (decided 13 Dec 2026: in the title,
+   which the viewer doesn't cover as it covers the chat's header and its
+   notices on a 640 x 480 screen): " Photo: Dana Cohen, 09:53 (saved when
+   it has come) " */
+static void viewer_name(void)
+{
+	static char shown[sizeof(v_title) + 32];
+	short n;
+	if (v_win < 0)
+		return;
+	strlcpy_(shown, v_title, sizeof(shown));
+	if (v_save_due) {
+		n = strlen(shown);
+		if (n && shown[n - 1] == ' ')
+			shown[--n] = 0;
+		strlcpy_(shown + n, " (saved when it has come) ", sizeof(shown) - n);
+	}
+	wind_set_str(v_win, WF_NAME, shown);
+}
 
 static void viewer_close(void)
 {
@@ -3564,8 +3642,12 @@ static void viewer_close(void)
 	if (v_ph.jpg == v_jpg)
 		v_ph.jpg = 0;		/* (one copy: v_jpg's) */
 	ph_drop(&v_ph);
-	free(v_jpg);
+	if (v_jpg_free)
+		v_jpg_free(v_jpg);
+	else
+		free(v_jpg);
 	v_jpg = 0;
+	v_jpg_free = 0;
 	v_jlen = 0;
 	v_save_due = 0;
 	v_msg[0] = 0;
@@ -3653,7 +3735,7 @@ static void viewer_open(short m)
 		v_msg[0] = 0;
 		return;
 	}
-	wind_set_str(v_win, WF_NAME, v_title);
+	viewer_name();
 	wind_open(v_win, bx, by, bw, bh);
 	wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
 	NF_LINE("ECHAT viewer open %s %dx%d\n", g->id, w, h);
@@ -3661,11 +3743,17 @@ static void viewer_open(short m)
 }
 
 /* the big photo's bytes (ECN_EV_PHOTO with code 1) */
-static void viewer_take(const ECN_EVENT *ev)
+static void viewer_take(short sv, const ECN_EVENT *ev)
 {
+	const ECN_NET *net = svc[sv].net;
 	if (!v_msg[0] || strcmp(ev->msg.id, v_msg) || v_ph.st != PH_ASKED)
 		return;
-	if (!ev->data || ev->len <= 0 || !(v_jpg = malloc((size_t)ev->len))) {
+	/* the service's buffer itself where it hands it over (net.h's
+	   take_data: some 200 KB, 50 ms of copying on a Falcon), else a copy */
+	if (ev->data && ev->len > 0 && net->take_data && net->free_data && svc[sv].acct &&
+	    (v_jpg = net->take_data(svc[sv].acct, ev)) != 0)
+		v_jpg_free = net->free_data;
+	else if (!ev->data || ev->len <= 0 || !(v_jpg = malloc((size_t)ev->len))) {
 		char why[sizeof(ev->text)];
 		free(v_jpg);
 		v_jpg = 0;
@@ -3674,11 +3762,16 @@ static void viewer_take(const ECN_EVENT *ev)
 			 why, sizeof(why), 0);
 		say_notice(why);
 		NF_LINE("ECHAT viewer failed\n");
+		if (v_save_due) {	/* nothing to save: the title as it was */
+			v_save_due = 0;
+			viewer_name();
+		}
 		if (v_win >= 0)
 			form_dial(FMD_FINISH, v_wx, v_wy, v_ww, v_wh);
 		return;
 	}
-	memcpy(v_jpg, ev->data, (size_t)ev->len);
+	else
+		memcpy(v_jpg, ev->data, (size_t)ev->len);
 	v_ph.jpg = v_jpg;		/* the job's to read, the viewer's to keep (Save) */
 	v_jlen = v_ph.jlen = ev->len;
 	v_ph.st = PH_GOT;
@@ -3686,6 +3779,7 @@ static void viewer_take(const ECN_EVENT *ev)
 	if (v_save_due) {
 		v_save_due = 0;
 		viewer_save();
+		viewer_name();	/* saved (or the dialog left): the title as it was */
 	}
 }
 
@@ -3845,13 +3939,16 @@ static void fp_start_dir(char *dir)
 static void viewer_save(void)
 {
 	static const DL_TYPE types[] = { { "JPEG files", "JPG JPEG" }, { "All files", "" } };
-	static const FP_SPEC spec = { "Save photo as", "Save", "No photo saved yet", 0, types, 2 };
+	static const FP_SPEC spec = { "Save photo as", "Save", "No photo saved yet", "ECHAT", types, 2 };
 	char name[FP_NAMEW], path[FP_PATH + 16];
 	if (v_win < 0 || !v_msg[0])
 		return;
 	if (!v_jpg) {
-		v_save_due = 1;		/* once it has come */
-		say_notice("Saved when the photo has come");
+		if (!v_save_due) {	/* once it has come; the title says so */
+			v_save_due = 1;
+			viewer_name();
+			NF_LINE("ECHAT viewer save due\n");
+		}
 		return;
 	}
 	fp_start_dir(save_dir);
@@ -3942,6 +4039,95 @@ static void file_menu_update(void)
 		menu_ienable(mb.tree, o, v_win >= 0);
 }
 
+/* a photo's box drawn in one piece rather than a row at a time (each
+   row a fill or a copy of its own, each of which waits on a Falcon's
+   blitter): draw_photo_row, while draw_text lets it (ph_defer), keeps its
+   sides and its picture's or grey's part pending, the next row of the
+   same box adds to them, and ph_flush draws them, at draw_text's end or
+   before anything else needs them drawn. The same pixels either way */
+static struct {
+	short on;
+	short x, w, y1, y2;		/* the sides: x and x + w + 1, from y1 to y2 */
+	short iy1, iy2;			/* the inside's rows, -1: none yet */
+	PHOTO *p;			/* its picture (top: the picture's first row), else 0: grey */
+	short top, h, cx1, cx2;
+} ph_pend;
+
+static void ph_flush(void)
+{
+	if (!ph_pend.on)
+		return;
+	ph_pend.on = 0;
+	line(ph_pend.x, ph_pend.y1, ph_pend.x, ph_pend.y2, 1);
+	line(ph_pend.x + ph_pend.w + 1, ph_pend.y1, ph_pend.x + ph_pend.w + 1, ph_pend.y2, 1);
+	if (ph_pend.iy1 < 0)
+		return;
+	if (ph_pend.p) {
+		MFDB src, dst;
+		PHOTO *p = ph_pend.p;
+		short pxy[8], x = ph_pend.x;
+		memset(&src, 0, sizeof(src));
+		memset(&dst, 0, sizeof(dst));
+		src.fd_addr = p->form;
+		src.fd_w = (short)(p->wpl * 16);
+		src.fd_h = ph_pend.h;
+		src.fd_wdwidth = p->wpl;
+		src.fd_nplanes = planes;
+		pxy[0] = ph_pend.cx1 - (x + 1);
+		pxy[1] = ph_pend.iy1 - (ph_pend.top + 1);
+		pxy[2] = ph_pend.cx2 - (x + 1);
+		pxy[3] = ph_pend.iy2 - (ph_pend.top + 1);
+		pxy[4] = ph_pend.cx1;
+		pxy[5] = ph_pend.iy1;
+		pxy[6] = ph_pend.cx2;
+		pxy[7] = ph_pend.iy2;
+		vro_cpyfm(vh, 3, pxy, &src, &dst);	/* S_ONLY */
+	} else if (ncolors >= 16)
+		fill(ph_pend.x + 1, ph_pend.iy1, ph_pend.x + ph_pend.w, ph_pend.iy2, tos_pen[8]);	/* light grey */
+	else {
+		short pxy[4];
+		pxy[0] = ph_pend.x + 1;
+		pxy[1] = ph_pend.iy1;
+		pxy[2] = ph_pend.x + ph_pend.w;
+		pxy[3] = ph_pend.iy2;
+		vsf_interior(vh, 2);	/* a grey of dots */
+		vsf_style(vh, 4);
+		vsf_color(vh, 1);
+		vr_recfl(vh, pxy);
+		vsf_interior(vh, 1);
+	}
+}
+
+/* this row's part of the box (sides y1..y2, inside iy1..iy2, -1 none;
+   picture p or grey): added to what is pending where it goes on from it,
+   else what is pending drawn first */
+static void ph_add(short x, short w, short y1, short y2, short iy1, short iy2, PHOTO *p, short top, short h,
+		   short cx1, short cx2)
+{
+	if (ph_pend.on && (ph_pend.x != x || ph_pend.w != w || ph_pend.y2 + 1 != y1 || ph_pend.p != p ||
+			   ph_pend.top != top || (p && (ph_pend.cx1 != cx1 || ph_pend.cx2 != cx2)) ||
+			   (iy1 >= 0 && ph_pend.iy1 >= 0 && ph_pend.iy2 + 1 != iy1)))
+		ph_flush();
+	if (!ph_pend.on) {
+		ph_pend.on = 1;
+		ph_pend.x = x;
+		ph_pend.w = w;
+		ph_pend.y1 = y1;
+		ph_pend.iy1 = -1;
+		ph_pend.p = p;
+		ph_pend.top = top;
+		ph_pend.h = h;
+		ph_pend.cx1 = cx1;
+		ph_pend.cx2 = cx2;
+	}
+	ph_pend.y2 = y2;
+	if (iy1 >= 0) {
+		if (ph_pend.iy1 < 0)
+			ph_pend.iy1 = iy1;
+		ph_pend.iy2 = iy2;
+	}
+}
+
 /* a row of a photo's box (line li at y): its frame's part, and the
    picture's rows there, or the grey ground until it comes. The VDI's
    copy isn't clipped: cut to the clip here */
@@ -3961,16 +4147,23 @@ static void draw_photo_row(short li, short y)
 		y2 = top + h + 1;
 	if (y1 > y2)
 		return;
-	line(x, y1, x, y2, 1);
-	line(x + w + 1, y1, x + w + 1, y2, 1);
 	if (top >= y1)
 		line(x, top, x + w + 1, top, 1);
 	if (top + h + 1 <= y2)
 		line(x, top + h + 1, x + w + 1, top + h + 1, 1);
 	iy1 = y1 > top + 1 ? y1 : top + 1;
 	iy2 = y2 < top + h ? y2 : top + h;
-	if (iy1 > iy2)
+	if (ph_pend.on && ph_pend.p && ph_pend.top != top)
+		ph_flush();	/* another box's picture: drawn before ph_find may reuse its entry */
+	if (iy1 > iy2) {
+		if (ph_defer)
+			ph_add(x, w, y1, y2, -1, -1, 0, top, h, 0, 0);
+		else {
+			line(x, y1, x, y2, 1);
+			line(x + w + 1, y1, x + w + 1, y2, 1);
+		}
 		return;
+	}
 	p = ph_find(msgs[m].id, w, h, 1);
 	if (p->st == PH_READY && p->form) {
 		PHOTO *t;
@@ -4002,6 +4195,33 @@ static void draw_photo_row(short li, short y)
 			p = t;
 		}
 	}
+	if (ph_defer && p->st != PH_FAILED) {
+		/* pending, drawn with the box's next rows (ph_flush) */
+		if (p->st == PH_READY && p->form) {
+			short cx1 = x + 1, cx2 = x + w, cy1 = iy1, cy2 = iy2;
+			if (cx1 < clip[0])
+				cx1 = clip[0];
+			if (cx2 > clip[2])
+				cx2 = clip[2];
+			if (cy1 < clip[1])
+				cy1 = clip[1];
+			if (cy2 > clip[3])
+				cy2 = clip[3];
+			if (cx1 > cx2 || cy1 > cy2)
+				ph_add(x, w, y1, y2, -1, -1, p, top, h, cx1, cx2);
+			else
+				ph_add(x, w, y1, y2, cy1, cy2, p, top, h, cx1, cx2);
+			if (!p->told && p->id[0] != 't') {
+				p->told = 1;
+				NF_LINE("ECHAT photo %s %s %dx%d at %d %d\n", cur_id, p->id, w, h, x + 1 + w / 2,
+					top + 1 + h / 2);
+			}
+		} else
+			ph_add(x, w, y1, y2, iy1, iy2, 0, top, h, 0, 0);
+		return;
+	}
+	line(x, y1, x, y2, 1);
+	line(x + w + 1, y1, x + w + 1, y2, 1);
 	if (p->st == PH_READY && p->form) {
 		MFDB src, dst;
 		short pxy[8], cx1 = x + 1, cx2 = x + w, cy1 = iy1, cy2 = iy2;
@@ -4175,7 +4395,8 @@ static const char *msg_from(const MSG *m)
    message at the top stays at the top, or the end stays in view */
 static void render_pane(void)
 {
-	short i, k, follow = at_bottom(), top_m = -1, lastrun = -1, r;
+	short i, k, follow = at_bottom(), top_m = -1, lastrun = -1, screen_top = top_line - pending_scroll;
+	short was_loading = loading_shown;
 	char top_id[ECN_ID], mk[3];
 	long lastday = -0x7fffffffL, d;
 
@@ -4185,9 +4406,11 @@ static void render_pane(void)
 	if (top_line < nlines && (top_m = msg_at(lines[top_line].off)) >= 0)
 		strcpy(top_id, msgs[top_m].id);
 	loading_shown = 0;
+	/* the rows on the screen kept as they are where they show the same
+	   line (its text summed, whose message, its time and ticks: row_meta),
+	   so that a message coming draws only what it changed, not the pane
+	   (85 ms on a Falcon) */
 	forget_shown();
-	for (r = 0; r < SHOWN_MAX; r++)	/* the times and ticks aren't in the rows' sums */
-		shown[r].off = -1;
 	tlen = 0;
 	reply_off = -1;
 	/* what doesn't fit the buffer: the oldest messages go */
@@ -4290,7 +4513,16 @@ static void render_pane(void)
 		for (top_line = 0; top_line < nlines - 1 && lines[top_line].off < msgs[k].beg; top_line++)
 			;
 	clamp_top();
+	/* a message coming at the end moves the pane up: the rows on the
+	   screen moved with it (blit_scroll), then each compared, so that only
+	   the new message's rows are drawn (the whole pane was 145 ms on a
+	   Falcon with a photo in it) */
 	pending_scroll = 0;
+	scroll_diff = 0;
+	if (!was_loading && top_line > screen_top && top_line - screen_top < rows) {
+		pending_scroll = top_line - screen_top;
+		scroll_diff = 1;
+	}
 	text_dirty_row = 0;
 	dirty |= D_TEXT;
 	slider_due = 1;
@@ -4332,7 +4564,11 @@ static void net_event(short i, const ECN_EVENT *ev)
 			strcpy(svc[i].status, "Signed in");
 		last_svc = i;
 		status_update();
-		dirty |= D_LIST;	/* "Not connected" or "No chats yet" */
+		/* "Not connected" or "No chats yet", which an empty list shows:
+		   only then the list again (a photo's "Sending the photo: 12 KB
+		   of 30 KB" drew all its rows each part, 100 ms on a Falcon) */
+		if (!nitems)
+			dirty |= D_LIST;
 		if (win_icon)
 			icon_window(0);
 		break;
@@ -4400,17 +4636,14 @@ static void net_event(short i, const ECN_EVENT *ev)
 		break;
 	case ECN_EV_READ:		/* yours read up to here: two ticks */
 		if (open) {
-			short r;
 			strlcpy_(read_upto, ev->msg.id, sizeof(read_upto));
-			for (r = 0; r < SHOWN_MAX; r++)
-				shown[r].off = -1;
-			text_dirty_row = 0;
+			text_dirty_row = 0;	/* the rows whose ticks changed (row_meta) */
 			dirty |= D_TEXT;
 		}
 		break;
 	case ECN_EV_PHOTO:		/* a photo's bytes: the open chat's, decoded at once */
 		if (open)
-			ph_take(ev);
+			ph_take(i, ev);
 		break;
 	case ECN_EV_WAIT:		/* a pause asked for: its words, for its seconds */
 		to_atari(ev->text, wait_text, sizeof(wait_text), 0);
@@ -4429,7 +4662,7 @@ static short waiting(void)
 static void status_update(void)
 {
 	char t[sizeof(status)];
-	short i, on = 0;
+	short i, on = 0, was = online;
 	for (i = 0; i < nsvc; i++)
 		on += svc[i].on;
 	if (wait_text[0] && (long)(wait_until - tos_ms()) > 0)
@@ -4446,8 +4679,10 @@ static void status_update(void)
 		wait_text[0] = 0;
 	online = on && last_svc >= 0 && svc[last_svc].on && svc[last_svc].online;
 	if (strcmp(t, status))
-		set_status(t);
-	dirty |= D_STATUS;
+		status_words(t);
+	/* the dot as it was: only the words drawn again (a photo's "Sending
+	   the photo: 32 KB of 90 KB", the whole status 18 ms on a Falcon) */
+	dirty |= online == was && st_dtx >= 0 ? D_WORDS : D_STATUS;
 }
 
 /* ---- signing in (DESIGN 5.4): common's builder and dialog loop, as its
@@ -4524,6 +4759,7 @@ static void code_hint(char *where, short wn, char *len, short ln)
 /* ---- the QR code's dialog (5.4): common's qr.c and qrdraw.c, the code in
    a white box of the dialog at the largest scale that fits; the services
    stepped meanwhile (dlg_idle), a fresh token drawn in place ---- */
+
 static void net_turn(void);
 static unsigned char qr_mod[QR_BUF];
 static int qr_size;
@@ -5017,25 +5253,48 @@ again_phone:
    open chat made again once, its messages marked read once they are in */
 static void net_turn(void)
 {
-	static short in_turn;
+	static short in_turn, pane_waited;
 	ECN_EVENT ev;
-	short i, got = 0;
+	/* the step waits in a turn the pane is drawn in (pane_waited), or a
+	   photo's slice's (ph_net_long) */
+	short i, got = 0, wait = (ph_busy && ph_net_long) || (pane_due && pane_waited), long_step = 0;
 	if (in_turn)
 		return;
 	in_turn = 1;
+	ph_net_long = 0;
 	for (i = 0; i < nsvc; i++) {
 		if (!svc[i].acct)
 			continue;
-		if (!ph_dsp_job)	/* (a photo's decode may hold the DSP: ph_dsp_job) */
+		/* (a photo's decode may hold the DSP: ph_dsp_job.) While a photo
+		   is in work, a step that took a slice's time (a packet opened in
+		   slices: some 25 ms on a Falcon) and the photo's slice (as long)
+		   take turns rather than share one: the step waits in the turn
+		   after it, the photo's slice in the turn of it (ph_hold) */
+		if (!ph_dsp_job && !wait) {
+			unsigned long t0 = pf_ms();
 			svc[i].net->step(svc[i].acct, 20);
+			t0 = pf_ms() - t0;
+			if (ph_busy && t0 >= 15)
+				ph_net_long = ph_hold = 1;
+			if (t0 >= 10)
+				long_step = 1;
+		}
 		while (svc[i].acct && svc[i].net->poll(svc[i].acct, &ev)) {
 			if (ev.type == ECN_EV_MESSAGE)
 				got = 1;
 			net_event(i, &ev);
 		}
 	}
-	if (pane_due)
+	/* the messages that came made into the pane, and drawn, in the turn
+	   after the one that took them (a packet opened and read: up to 50 ms
+	   on a Falcon, the pane's drawing as long) */
+	if (pane_due && (long_step || got) && !pane_waited)
+		pane_waited = 1;	/* (once: the next turn's, however long) */
+	else if (pane_due) {
+		pane_waited = 0;
+		got = 1;	/* (marked read a turn after: not with the drawing) */
 		render_pane();
+	}
 	if (ph_due)
 		ph_ask();
 	/* the open chat read, up to its newest message, a turn after the
@@ -7885,6 +8144,7 @@ static void handle_msg(short *msg)
 			if (pending_scroll) {
 				/* the screen no longer matches the pre-scroll state */
 				pending_scroll = 0;
+				scroll_diff = 0;
 				text_dirty_row = 0;
 				dirty |= D_TEXT;
 			}
@@ -8149,16 +8409,24 @@ static void ui_turn(unsigned long timer)
 			net_turn();
 		}
 	}
-	if (ph_due && !dirty)
-		ph_ask();	/* the photos the last drawing wanted */
-	if (ph_ovl_due == 1)
-		ph_ovl_load();	/* PIC.OVL's load, a turn of its own: no service stepped in it */
-	else if (ph_quiet)
-		ph_quiet = 0;	/* (the photo job's step, after this, a turn of its own) */
-	else if (!net_started && !dirty)
-		net_begin();	/* once the window is drawn: TLS.OVL's load in a turn of its own */
-	else
-		net_turn();
+	{
+		/* the photos asked for and the services' turn: where they took a
+		   while (a call sealed, a packet read: 15 ms or more), the
+		   photo's slice waits for the next turn (ph_hold) */
+		unsigned long t0 = pf_ms();
+		if (ph_due && !dirty)
+			ph_ask();	/* the photos the last drawing wanted */
+		if (ph_ovl_due == 1)
+			ph_ovl_load();	/* PIC.OVL's load, a turn of its own: no service stepped in it */
+		else if (ph_quiet)
+			ph_quiet = 0;	/* (the photo job's step, after this, a turn of its own) */
+		else if (!net_started && !dirty)
+			net_begin();	/* once the window is drawn: TLS.OVL's load in a turn of its own */
+		else
+			net_turn();
+		if (pf_ms() - t0 >= 15)
+			ph_hold = 1;
+	}
 	if (resort_due && !list_hold)
 		resort();
 	else if (rs_bar && !list_hold)
@@ -8189,6 +8457,8 @@ static void ui_turn(unsigned long timer)
 		hide_tip();	/* keep the tip from being drawn over */
 	{
 		short drew = dirty || pending_scroll;
+		if (dirty & (D_TEXT | D_WHOLE))
+			ph_hold = 1;	/* the pane drawn: the photo's work in the next turn */
 		flush_dirty();
 		/* the AES redraws the slider (45 ms on an ST): not in the
 		   pass that scrolled or drew, nor while a key is in */
@@ -8351,8 +8621,13 @@ int app_main(void)
 
 	while (!quit) {
 		ui_turn(ph_busy ? 0 : 40);	/* (no wait while a photo is in work) */
-		if (!quit)
+		if (ph_hold && !ph_held) {
+			ph_hold = 0;	/* (the turn went on the services or the drawing) */
+			ph_held = 1;	/* (never two turns in a row) */
+		} else if (!quit) {
+			ph_hold = ph_held = 0;
 			ph_work();	/* a photo whose bytes came: decoded in turns */
+		}
 	}
 	ph_end();		/* the photo in work, if any, ended and its stack freed */
 

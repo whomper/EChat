@@ -420,11 +420,12 @@ void tlw_raw(TLW *w, const void *d, size_t n)
 	w->p += n;
 }
 
-void tlw_bytes(TLW *w, const void *d, size_t n)
+uint8_t *tlw_bytes_room(TLW *w, size_t n)
 {
 	size_t head = n < 254 ? 1 : 4, all = (head + n + 3) & ~(size_t)3;
+	uint8_t *d;
 	if (n > 0xffffff || !room(w, all))
-		return;
+		return 0;
 	if (head == 1)
 		w->p[0] = (uint8_t)n;
 	else {
@@ -433,9 +434,17 @@ void tlw_bytes(TLW *w, const void *d, size_t n)
 		w->p[2] = (uint8_t)(n >> 8);
 		w->p[3] = (uint8_t)(n >> 16);
 	}
-	memcpy(w->p + head, d, n);
-	memset(w->p + head + n, 0, all - head - n);
+	d = w->p + head;
+	memset(d + n, 0, all - head - n);
 	w->p += all;
+	return d;
+}
+
+void tlw_bytes(TLW *w, const void *d, size_t n)
+{
+	uint8_t *p = tlw_bytes_room(w, n);
+	if (p && n)
+		memcpy(p, d, n);
 }
 
 void tlw_string(TLW *w, const char *s)

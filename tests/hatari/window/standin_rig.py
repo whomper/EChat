@@ -362,6 +362,21 @@ def run(work, spec, transport):
             vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
             r.click(vx, vy, os.path.join(r.shots, "5b-photo.png"))
             r.expect(r.wait(lambda l: l.startswith("ECHAT viewer open 8 "), 20), "the viewer opened")
+            # ^S before the big photo has come: the title says it is saved
+            # when it has come (decided 13 Dec 2026), the file dialog opens
+            # then; Undo leaves it, and the title is as it was
+            r.cmd("hatari-event keydown 29")
+            r.key(SCAN["s"])
+            r.cmd("hatari-event keyup 29")
+            due = r.wait(lambda l: l == "ECHAT viewer save due" or l.startswith("ECHAT geom "), 20)
+            r.expect(due, "^S in the viewer: saved when the photo has come, or the dialog")
+            if due == "ECHAT viewer save due":
+                r.shot("5c-save-due")
+                due = r.wait(lambda l: l.startswith("ECHAT geom "), 120)
+                r.expect(due, "the photo came: the file dialog")
+            if due:
+                time.sleep(1)
+                r.key(0x61)     # Undo
             vs = r.wait(lambda l: l.startswith("ECHAT viewer shown 8 ") or l.startswith("ECHAT viewer failed"), 120)
             r.expect(vs and "shown" in vs, "the big photo shown: %s" % vs)
             time.sleep(1)

@@ -95,7 +95,8 @@ enum {
 	ECN_EV_READ,			/* the other side read up to msg.id in msg.chat */
 	ECN_EV_PHOTO,			/* a photo's bytes came: msg.chat, msg.id, msg.photo_w/h,
 					   data, len (a JPEG); code 1 the big one. data 0: it
-					   couldn't be fetched, and text says why */
+					   couldn't be fetched, and text says why. The core may
+					   keep data past the next poll without a copy: take_data */
 	ECN_EV_WAIT,			/* the network asks for a pause: seconds */
 	ECN_EV_ERROR			/* text, for an alert; code the network's */
 };
@@ -135,7 +136,8 @@ typedef struct {
 	int code, seconds;
 	ECN_CHAT chat;
 	ECN_MSG msg;
-	const unsigned char *data;	/* ECN_EV_PHOTO, valid until the next poll */
+	const unsigned char *data;	/* ECN_EV_PHOTO, valid until the next poll (unless taken:
+					   ECN_NET's take_data) */
 	long len;
 } ECN_EVENT;
 
@@ -181,6 +183,14 @@ typedef struct {
 	   (Settings asks for it, the host keeps it encrypted under this name and
 	   gives it as the "api_id" and "api_hash" settings); NULL: none */
 	const char *key_file;
+	/* an ECN_EV_PHOTO's bytes kept without a copy (a big photo is some
+	   200 KB: 50 ms of a Falcon's copying). Called with the event poll()
+	   has just given, before the next poll: the data is the core's from
+	   then on, valid until the core gives it to free_data (which needs no
+	   account: it may come after destroy). 0: not handed over (the core
+	   copies it, as before). NULL calls: the network hands nothing over */
+	void *(*take_data)(ECN *n, const ECN_EVENT *ev);
+	void (*free_data)(void *data);
 } ECN_NET;
 enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };
 

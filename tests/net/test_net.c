@@ -4,7 +4,8 @@
  * test_net.c - EChat's networks as adapters (src/net/net.h): the registry
  * finds each network by name, every adapter fills every call, and the
  * Telegram adapter, given a stand-in host whose network refuses, says so in
- * events (status, then an error) and never blocks or crashes.
+ * events (status, then an error) and never blocks or crashes; a photo's
+ * bytes can be handed over (take_data, free_data), nothing else.
  */
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +44,7 @@ int main(void)
 		check(t->create && t->destroy && t->start && t->step && t->poll && t->sign_in && t->sign_out &&
 		      t->list && t->open && t->mark_read && t->send_text && t->get_photo && t->send_photo && t->stop,
 		      "every call filled");
+		check(!t->take_data == !t->free_data, "a photo's bytes handed over: both calls, or neither");
 	}
 	check(ecn_find("nonesuch") == 0, "an unknown network: none");
 	{
@@ -62,6 +64,13 @@ int main(void)
 			}
 			check(status >= 1 && error == 1, "a refused network: a status, then one error");
 			check(t->list(n, 0, 20) == ECN_E_STATE, "the chat list: not before signing in");
+			if (t->take_data) {
+				/* only an ECN_EV_PHOTO's bytes are handed over: the
+				   error just polled has none */
+				memset(&ev, 0, sizeof ev);
+				ev.type = ECN_EV_ERROR;
+				check(t->take_data(n, &ev) == 0, "nothing handed over but a photo's bytes");
+			}
 			t->destroy(n);
 		}
 	}

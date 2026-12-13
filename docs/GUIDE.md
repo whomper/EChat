@@ -428,8 +428,9 @@ back to the chat's window. Opening another chat closes it.
 photo as it came, a JPEG, through the family's file dialog, proposing a
 name from the sender and the time (`DANA0953.JPG`). EChat says "Photo
 saved", or "Couldn't write that file. Is the disk write-protected or
-full?". Asked before the photo has come, it says "Saved when the photo
-has come" and opens the dialog then.
+full?". Asked before the photo has come, the window's title says so
+("Photo: Dana Cohen, 09:53 (saved when it has come)") and the dialog
+opens once it has come; the title is as before once it is saved.
 
 ### Sending a photo
 
@@ -695,9 +696,8 @@ Short notices show in grey at the top right of the chat for a few
 seconds: "Copied to the clipboard.", "Couldn't write the clipboard.",
 "Only the start fits", "Pick a chat first", "Not sent", "Sending comes
 later", "Not marked as read", "Not muted", "Not pinned", "Sending the
-photo...", "Photo saved", "Saved when the photo has come", "The photo
-can't be asked for now", and why a photo didn't come (see
-[Photos](#photos)).
+photo...", "Photo saved", "The photo can't be asked for now", and why
+a photo didn't come (see [Photos](#photos)).
 
 ## Limits
 
