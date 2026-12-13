@@ -1,0 +1,84 @@
+From 287aab02572c87ae4c49f0c78d22d7cef76466d0 Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Sun, 13 Dec 2026 10:08:35 +0000
+Subject: [PATCH 3/3] pic: a turn every MCU from a progressive JPEG's
+ coefficients on the DSP
+
+A progressive (or arithmetic-coded) JPEG in libjpeg's builds is read
+into coefficients by jpeg_read_coefficients, then decode_dsp sends them
+to the DSP block by block for the transform and the colours. The reading
+takes its turns already: lj_progress is libjpeg's progress monitor (a
+stop there sets j->stopped), and jdcoefct.c calls it every 8 MCUs or
+blocks of each scan's iMCU row (AERA_TICK); tests/pic/hatari shows no
+stretch over 15 ms there. The longest stretch was after it, in
+decode_dsp's feed: a turn every 8 MCUs, as for a scan, where each MCU
+from the coefficients is up to 6 blocks of 65 words from the 68030 and
+the DSP's transform. It now takes a turn after every MCU in that mode
+(a stop there ends the decode with PIC_STOPPED and lets the DSP go, as
+the scan's turns do).
+
+tests/pic/hatari (PICSLICE), P a 572 x 429 progressive photo, the
+longest stretch between pic_poll's turns on the 200 Hz clock (5 ms
+steps), before (the previous commit's pic.c) and after:
+
+  Falcon-4:16, TOS 4.04 (Falcon-4: the same machine; Hatari's Falcon,
+  not the real one's timing: about 115 ms was reported of a stock Falcon)
+    572x429 on the DSP     25 ms (turn 2878)   10 ms (turn 13, the start)
+                           8875 ms, 3012 turns   8910 ms, 3849 turns
+    286x214 on the DSP     30 ms (turn 2878)   10 ms (turn 13)
+                           8605 ms               8635 ms
+    572x429 on the 68030   15 ms               15 ms (unchanged code)
+    286x214 on the 68030   10 ms               10 ms
+  ST:mono, TOS 1.04: the 68000 build doesn't have this code (TJpgDec,
+  jpegdc): 1360 and 885 ms before and after (jpegdc's own stretch,
+  passing the AC scans' bytes, is left for another change)
+
+tests/pic: test_pic -T with bigprog.jpg too, a progressive JPEG stopped
+at turns spread over its scans and its feed to the DSP, a baseline one
+after each still on the DSP.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ src/pic.c        | 8 ++++++--
+ tests/pic/run.py | 5 ++++-
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/src/pic.c b/src/pic.c
+index ed248d5..2c9c5cf 100644
+--- a/src/pic.c
++++ b/src/pic.c
+@@ -1539,8 +1539,12 @@ static int decode_dsp(DSPJ *dj, PIC *p, SCALER *sc, int *why)
+ 			/* a turn every 8 MCUs inside a wide row too (a 500-wide cover at
+ 			   2/8 left 75 ms between turns on a stock Falcon: EPlay, 3 Nov
+ 			   2026); the DSP waits for the next scan words meanwhile, as it
+-			   does between rows */
+-			if (pic_poll != NULL && (mx & 7) == 7 && mx + 1 < mcols && !pic_dsp_failed && !pic_poll()) {
++			   does between rows. From a progressive JPEG's coefficients a
++			   turn every MCU: each is up to 6 blocks of 65 words from the
++			   68030, and 8 of them were the longest stretch of its decode
++			   (30 ms on Hatari's Falcon, about 115 ms reported of a stock
++			   Falcon for a 572 by 429 photo; tests/pic/hatari, 13 Dec 2026) */
++			if (pic_poll != NULL && (coefs || (mx & 7) == 7) && mx + 1 < mcols && !pic_dsp_failed && !pic_poll()) {
+ 				*why = PIC_STOPPED;
+ 				goto out;
+ 			}
+diff --git a/tests/pic/run.py b/tests/pic/run.py
+index bc27a79..16ca024 100644
+--- a/tests/pic/run.py
++++ b/tests/pic/run.py
+@@ -344,7 +344,10 @@ def main():
+         # one in the DSP's check), another picture after each: still on the
+         # DSP, its pixels as before (EChat's photos, 13 Dec 2026)
+         for a, b in (((os.path.join(GEN, "s420.jpg"), "0", "0"), (os.path.join(IMG, "testorig.jpg"), "0", "0")),
+-                     ((os.path.join(GEN, "big.jpg"), "530", "348"), (os.path.join(GEN, "s420.jpg"), "113", "74"))):
++                     ((os.path.join(GEN, "big.jpg"), "530", "348"), (os.path.join(GEN, "s420.jpg"), "113", "74")),
++                     # progressive: libjpeg's scans, then the coefficients
++                     # to the DSP with a turn every MCU (libjpeg's builds)
++                     ((os.path.join(GEN, "bigprog.jpg"), "530", "348"), (os.path.join(GEN, "s420.jpg"), "113", "74"))):
+             r = subprocess.run(shlex.split(cmd) + ["-T"] + list(a) + list(b), capture_output=True, text=True)
+             checks += 1
+             print(r.stdout.strip()[-3000:], r.stderr.strip()[-2000:])
+-- 
+2.43.0
+
