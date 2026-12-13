@@ -69,3 +69,9 @@ void mc_random(void *out, size_t n)
 		exit(1);
 	fclose(f);
 }
+
+/* the pool's fills: the same bytes */
+void mc_random_fill(void *out, size_t n)
+{
+	mc_random(out, n);
+}

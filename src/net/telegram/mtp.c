@@ -41,9 +41,10 @@ static void note(MTP *m, const char *msg)
    TLS.OVL's random bytes cost much more for each call than for each byte
    (the entropy and the DRBG's update: about 65 ms on a Falcon for one call
    of 256 bytes), so they are drawn MTP_POOL_STEP bytes at a time, each in
-   a turn of the adapter's own (mtp_pool_fill), from when the pool falls to
-   half until it is nearly full, and used up by the messages: their ids,
-   padding, nonces. Bytes handed out are wiped and never handed out again;
+   a turn of the adapter's own (mtp_pool_fill, through mc_random_fill: on
+   the Atari TLS.OVL 1.32's call without a jitter stir each time), from
+   when the pool falls to half until it is nearly full, and used up by the
+   messages: their ids, padding, nonces. Bytes handed out are wiped and never handed out again;
    a need the pool can't meet whole is drawn from TLS.OVL at once. */
 static unsigned char pool[MTP_POOL_SIZE];
 static size_t pool_pos, pool_len;
@@ -78,7 +79,7 @@ void mtp_pool_fill(void)
 	memmove(pool, pool + pool_pos, have);
 	memset(pool + have, 0, sizeof pool - have);
 	pool_pos = 0;
-	mc_random(pool + have, MTP_POOL_STEP);
+	mc_random_fill(pool + have, MTP_POOL_STEP);
 	pool_len = have + MTP_POOL_STEP;
 }
 

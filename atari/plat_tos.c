@@ -224,10 +224,28 @@ unsigned long pf_ms(void)
 	return tos_ms();
 }
 
-/* Timer jitter: the MFP's timer C counts every 26 us and the video
- * chip's line counter every 32 us; read in a loop whose length depends
- * on the previous readings, they drift against the CPU clock, the bus
- * and interrupts. Each byte folds in several readings. */
+/* Randomness, for TLS.OVL's DRBG (tlsc_random stirs 16 bytes of this into
+ * it at every call, tls.c's get_seed hashes 128 with the seed file once a
+ * session) and for secret.c's salts and nonces. Where it comes from:
+ *  - the date and time (GEMDOS), XBIOS Random() (an LCG seeded at the boot
+ *    from the 200 Hz counter: its first number is all it has, the next
+ *    ones follow from it) and where the stack happens to be;
+ *  - timer jitter: the MFP's timer C counts down every 26 us (5 ms round,
+ *    the 200 Hz tick) and timer D, the serial port's baud clock, every few
+ *    us. Where a call lands against them and the 200 Hz counter hangs on
+ *    the network, the user and every interrupt before it. A sample reads
+ *    the three and folds them into a 32-bit accumulator; the samples are a
+ *    fixed stretch apart (the mixing between them, about 15 us on a 16 MHz
+ *    68030), so an interrupt that comes between two of them shows too.
+ * It used to take 8 samples a byte, each after a busy-wait whose length
+ * hung on the readings before it: 128 samples for 16 bytes, 5.8 ms a call
+ * on Hatari's Falcon-4:16 (100 calls timed), in every tlsc_random. The
+ * waits made no entropy of their own (their length came from the
+ * readings), and a sample's new part is only the jitter since the one
+ * before; so it takes 8 samples up to 16 bytes and one more for each 2
+ * bytes above that (64 for get_seed's 128), with no wait of variable
+ * length: 0.65 ms a call, most of it the four traps. The DRBG hashes it
+ * all in: a byte of output needs no byte of input. */
 #pragma GCC diagnostic ignored "-Warray-bounds"	/* fixed hardware addresses */
 static unsigned char *ent_buf;
 static int ent_n;
@@ -235,17 +253,23 @@ static int ent_n;
 static void sup_entropy(void)
 {
 	volatile unsigned char *tcdr = (volatile unsigned char *)0xfffffa23L;
+	volatile unsigned char *tddr = (volatile unsigned char *)0xfffffa25L;
 	volatile unsigned long *hz200 = (volatile unsigned long *)0x4baL;
-	unsigned long acc = *hz200;
-	int i, k;
-	for (i = 0; i < ent_n; i++) {
-		for (k = 0; k < 8; k++) {
-			volatile int spin, j = (int)(acc & 31) + 8;
-			for (spin = 0; spin < j; spin++)
-				;
-			acc = (acc << 5) ^ (acc >> 27) ^ *tcdr ^ (*hz200 << 3);
+	unsigned char *b = ent_buf;
+	unsigned long acc = 0x6a09e667UL;
+	int n = ent_n, samples = n <= 16 ? 8 : n / 2, s, k, at = 0;
+	for (s = 0; s < samples; s++) {
+		acc ^= ((unsigned long)*tcdr << 24) | ((unsigned long)*tddr << 16) | (unsigned short)*hz200;
+		/* the stretch to the next sample: a fixed number of rounds */
+		for (k = 0; k < 6; k++) {
+			acc += (acc << 7) ^ 0x9e3779b9UL;
+			acc ^= acc >> 11;
 		}
-		ent_buf[i] ^= (unsigned char)(acc ^ (acc >> 8) ^ (acc >> 16) ^ (acc >> 24));
+		b[at] ^= (unsigned char)(acc >> 24);
+		b[at + 1 < n ? at + 1 : 0] ^= (unsigned char)(acc >> 8);
+		at += 2;
+		if (at >= n)
+			at = 0;
 	}
 }
 
@@ -253,6 +277,7 @@ void pf_entropy(unsigned char *buf, int n)
 {
 	int i;
 	unsigned short d = (unsigned short)Tgetdate(), tm = (unsigned short)Tgettime();
+	unsigned long r;
 	for (i = 0; i < n; i++)
 		buf[i] = (unsigned char)(i * 151);
 	buf[0] ^= (unsigned char)tm;
@@ -262,13 +287,11 @@ void pf_entropy(unsigned char *buf, int n)
 	ent_buf = buf;
 	ent_n = n;
 	Supexec(sup_entropy);
-	/* XBIOS Random(), and where the stack happens to be */
-	for (i = 0; i + 2 < n; i += 3) {
-		unsigned long r = (unsigned long)trap14_w(17);
-		buf[i] ^= (unsigned char)r;
-		buf[i + 1] ^= (unsigned char)(r >> 8);
-		buf[i + 2] ^= (unsigned char)(r >> 16);
-	}
+	/* XBIOS Random(), once, and where the stack happens to be */
+	r = (unsigned long)trap14_w(17);
+	buf[n - 4] ^= (unsigned char)r;
+	buf[n - 3] ^= (unsigned char)(r >> 8);
+	buf[n - 2] ^= (unsigned char)(r >> 16);
 	buf[n - 1] ^= (unsigned char)((unsigned long)&i >> 3);
 }
 

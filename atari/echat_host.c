@@ -298,24 +298,31 @@ void mc_sha256(const void *a, size_t alen, const void *b, size_t blen, const voi
 	tlsc_sha256(a, alen, b, blen, c, clen, out);
 }
 
-/* SHA-256 in pieces: TLS.OVL 1.31's. With an older one mtp.c hashes a
-   packet in one piece (the hub's decision: by the version, no call of its
-   own for each feature); asked once TLS.OVL is there, and kept */
-int mc_sha256_pieces(void)
+/* TLS.OVL's version at least 1.minor: asked once it is there, and kept
+   (the hub's decision: by the version, no call of its own for each
+   feature) */
+static int ovl_minor(void)
 {
-	static int known, have;
+	static int known, minor;
 	if (!known && tlsc_have()) {
 		const char *v = tls_ovl_version();
-		long major = 0, minor = 0;
+		long major = 0, m = 0;
 		while (*v >= '0' && *v <= '9')
 			major = major * 10 + (*v++ - '0');
 		if (*v == '.')
 			for (v++; *v >= '0' && *v <= '9'; v++)
-				minor = minor * 10 + (*v - '0');
-		have = major > 1 || (major == 1 && minor >= 31);
+				m = m * 10 + (*v - '0');
+		minor = major > 1 ? 9999 : major == 1 ? (int)m : 0;
 		known = 1;
 	}
-	return have;
+	return minor;
+}
+
+/* SHA-256 in pieces: TLS.OVL 1.31's. With an older one mtp.c hashes a
+   packet in one piece */
+int mc_sha256_pieces(void)
+{
+	return ovl_minor() >= 31;
 }
 
 void mc_sha256_begin(MC_SHA256 *s)
@@ -370,6 +377,19 @@ void mc_random(void *out, size_t n)
 		memset(out, 0, n);
 		pf_debug("EChat: no random bytes (TLS.OVL older than 1.28)");
 	}
+}
+
+/* the random pool's fills (mtp_pool_fill): TLS.OVL 1.32's
+   tlsc_random_fast, the same DRBG without the timer jitter stirred in at
+   every call (tlscrypto.c stirs it every 16th call and every 4 KB); a
+   fill came every few packets, and the stir was most of its turn. With an
+   older TLS.OVL, tlsc_random. The draws that bypass the pool (the key
+   exchange's and SRP's big ones, mtp_random) stay mc_random's */
+void mc_random_fill(void *out, size_t n)
+{
+	if (ovl_minor() >= 32 && tlsc_random_fast(out, n) == 0)
+		return;
+	mc_random(out, n);
 }
 
 int echat_crypto_ready(void)

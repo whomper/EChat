@@ -40,5 +40,9 @@ unsigned long mc_pbkdf2_step(MC_PBKDF2 *j, unsigned long iterations);
 void mc_pbkdf2_end(MC_PBKDF2 *j, unsigned char out[64]);
 /* cryptographic random bytes */
 void mc_random(void *out, size_t n);
+/* the same, for the random pool's fills (mtp_pool_fill): many small calls,
+   where the Atari's may skip the fresh jitter of each (TLS.OVL 1.32's
+   tlsc_random_fast); mc_random's bytes elsewhere */
+void mc_random_fill(void *out, size_t n);
 
 #endif

@@ -13,9 +13,13 @@ ST here. XDISPLAY (the environment) names the display, else :93.
 It drives build/atari/aprof/ECHAT.PRG (make -C atari speed: ECHATT.PRG,
 the stand-in's build, with -DAES_PROFILE=20, laid out as ECHAT.PRG) against
 tests/standin's stand-in DC, served from this process, with 40 more chats
-of our own so that the list scrolls. For each machine:
+of our own so that the list scrolls, over FAKESTNG's block transport (a
+network card's speed: machines.py network(block=True)); over the serial
+bridge every byte costs the Atari an interrupt, which no network card
+does. For each machine:
   - an account signed in first with ECHATT.PRG (tests/hatari/window's
-    standin_rig.Rig: the phone, the code 22222, a new account's name);
+    standin_rig.Rig, on the serial bridge: the phone, the code 22222, a
+    new account's name);
   - its disk taken over, the profiled build in ECHAT.PRG's place, and
     started again, signed in with the key it kept: the start is AESSTART and
     every stretch until the chat list is drawn and the screen is still;
@@ -237,7 +241,13 @@ def run(work, spec, display, port):
         # are at the Atari's places (the TT's mono 1280 x 960 was cut to
         # 1120 x 800 by Hatari's own limit; a bigger limit doubles a Falcon's)
         sw, sh = SCREEN[spec]
-        r.extra = r.m.network() + ["--cmd-fifo", ru.fifo, "--max-width", str(sw), "--max-height", str(sh)]
+        # the network: FAKESTNG's block transport, a network card's speed
+        # (machines.py network(block=True)), not the serial bridge, whose
+        # interrupt a byte is the stand-in's own cost and no real Atari's;
+        # the sign-in above, standin_rig's, stays on the serial bridge
+        r.extra = r.m.network(block=True) + ["--cmd-fifo", ru.fifo, "--max-width", str(sw), "--max-height", str(sh)]
+        described = r.describe
+        r.describe = lambda: described() + " on FAKESTNG's block transport"
         print("speed: %s" % r.describe(), flush=True)
         # the start: AESSTART and every stretch until the list is drawn and
         # the screen still (the window comes before the chats)

@@ -194,3 +194,9 @@ void mc_pbkdf2_end(MC_PBKDF2 *j, unsigned char out[64])
 {
 	memcpy(out, ((PB *)j)->t, 64);
 }
+
+/* the pool's fills: the same bytes */
+void mc_random_fill(void *out, size_t n)
+{
+	mc_random(out, n);
+}

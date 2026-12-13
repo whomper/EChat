@@ -3011,12 +3011,14 @@ static PHOTO *ph_entry(const char *id)
 static short ph_make(const char *id, short w, short h, const PIC *p, const unsigned char *pens)
 {
 	static unsigned long spread[16];	/* a nibble's 4 bits, a byte apart */
-	short wpl = (short)((w + 15) / 16), x, y, b, y0;
-	/* the band's rows: some 2000 pixels, a stock Falcon's 10 ms or so, a
-	   turn's chance after each (a box's 240 x 16 at once took 40 ms) */
-	short step = w >= 1000 ? 1 : w <= 125 ? 16 : (short)(2000 / w);	/* (std: 16 rows at most) */
+	short wpl = (short)((w + 15) / 16), x, y, b, y0, k;
+	/* the band's rows: some 2000 pixels (1500 in 8 planes), a stock
+	   Falcon's 11 ms or so with its vr_trnfm, a turn's chance after each
+	   (2000 in 8 planes were 15 ms, 4000 in 4 were 22) */
+	short px_band = planes > 4 ? 1500 : 2000;
+	short step = w >= px_band ? 1 : w * 16 <= px_band ? 16 : (short)(px_band / w);	/* (std: 16 rows at most) */
 	long bits = planes <= 8 ? planes : ph_fmt() ? ph_fmt()->bytes * 8 : 16;
-	long n = (long)wpl * 2 * h * bits;
+	long n = (long)wpl * 2 * h * bits, row0;
 	unsigned short *std = 0;
 	PHOTO *e;
 	if (planes > 8 && !ph_fmt())
@@ -3024,7 +3026,10 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 	if (planes <= 8 && !pens)
 		return 0;
 	e = ph_entry(id);		/* still wanted? */
-	if (!e || e->w != w || e->h != h || !(e->form = calloc(1, (size_t)n)))
+	/* with a palette every word of the form is written (vr_trnfm, a band
+	   at a time, the rows' last pixels 0): no clearing first, which was
+	   17 ms of a stock Falcon's for the viewer's 572 x 429 in 256 colours */
+	if (!e || e->w != w || e->h != h || !(e->form = planes <= 8 ? malloc((size_t)n) : calloc(1, (size_t)n)))
 		return 0;
 	e->wpl = wpl;
 	if (planes > 8) {
@@ -3045,33 +3050,55 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 	if (!spread[1])
 		for (b = 1; b < 16; b++)
 			spread[b] = (b & 1 ? 1UL : 0) | (b & 2 ? 1UL << 8 : 0) | (b & 4 ? 1UL << 16 : 0) | (b & 8 ? 1UL << 24 : 0);
-	for (y0 = 0; y0 < h; y0 += step) {
+	for (y0 = 0, row0 = 0; y0 < h; y0 += step) {
 		short band = h - y0 < step ? h - y0 : step;
 		long plane = (long)wpl * band;		/* words a plane, in the band */
 		MFDB src, dst;
-		for (y = 0; y < band; y++) {
-			const unsigned char *r = pens + (long)(y0 + y) * w;
-			unsigned short *row = std + (long)y * wpl;
-			for (x = 0; x < w; x += 16) {
+		for (y = 0; y < band; y++, row0 += w) {
+			const unsigned char *r = pens + row0;
+			unsigned short *o = std + y * wpl;
+			for (x = 0; x < w; x += 16, o++) {
 				/* each pen's bits spread a byte apart (spread[]), 8
 				   pixels shifted in: a plane's 8 bits in each byte of
-				   lo (pens' bits 0-3) and hi (4-7), the first pixel's
-				   on top; twice for the 16 of a word (a pixel's own
-				   bits one at a time took 12 us a pixel) */
-				unsigned long lo[2] = { 0, 0 }, hi[2] = { 0, 0 };
-				short k, end = w - x < 16 ? w - x : 16;
+				   the low nibbles' longs (pens' bits 0-3) and the high
+				   ones' (4-7), the first pixel's on top; twice for the
+				   16 of a word (a pixel's own bits one at a time took
+				   12 us a pixel). A plane's word is then two bytes of
+				   them, read as bytes: no shift by a plane's 8s, no
+				   long multiply (__mulsi3 on a 68000) for its place,
+				   which were half the time of a band of 240 x 8 */
+				union {
+					unsigned long l[4];	/* low 0-7, low 8-15, high 0-7, high 8-15 */
+					unsigned char c[16];
+				} u;
+				unsigned char pad[16];
 				const unsigned char *px = r + x;
-				for (k = 0; k < 16; k++) {
-					unsigned char v = k < end ? px[k] : 0;
-					short g = k >> 3;
-					lo[g] = lo[g] << 1 | spread[v & 15];
-					hi[g] = hi[g] << 1 | spread[v >> 4];
+				unsigned long lo = 0, hi = 0;
+				unsigned short *q = o;
+				if (w - x < 16) {
+					for (k = 0; k < 16; k++)
+						pad[k] = k < w - x ? px[k] : 0;
+					px = pad;
 				}
-				for (b = 0; b < planes; b++) {
-					unsigned long *q = b < 4 ? lo : hi;
-					short sh = (short)((b & 3) * 8);
-					row[(long)b * plane + (x >> 4)] =
-						(unsigned short)(((q[0] >> sh) & 0xFF) << 8 | ((q[1] >> sh) & 0xFF));
+				for (k = 0; k < 8; k++) {
+					unsigned char v = *px++;
+					lo = lo << 1 | spread[v & 15];
+					hi = hi << 1 | spread[v >> 4];
+				}
+				u.l[0] = lo;
+				u.l[2] = hi;
+				lo = hi = 0;
+				for (k = 0; k < 8; k++) {
+					unsigned char v = *px++;
+					lo = lo << 1 | spread[v & 15];
+					hi = hi << 1 | spread[v >> 4];
+				}
+				u.l[1] = lo;
+				u.l[3] = hi;
+				/* plane b's 8 bits: byte 3 - b of a long (big-endian) */
+				for (b = 0; b < planes; b++, q += plane) {
+					const unsigned char *c = u.c + (b & 4 ? 8 : 0) + 3 - (b & 3);
+					*q = (unsigned short)(c[0] << 8 | c[4]);
 				}
 			}
 		}
@@ -3824,13 +3851,30 @@ static void viewer_redraw(short ax, short ay, short aw, short ah)
 			clip[2] = a[0] + a[2] - 1;
 			clip[3] = a[1] + a[3] - 1;
 			text_clip(vh, clip);
-			fill(clip[0], clip[1], clip[2], clip[3], 0);
+			if (!p)
+				fill(clip[0], clip[1], clip[2], clip[3], 0);
 			if (p) {
 				MFDB src, dst;
 				short pxy[8], x = v_wx + (v_ww - p->w) / 2, y = v_wy + (v_wh - p->h) / 2;
 				short cx1 = x > clip[0] ? x : clip[0], cy1 = y > clip[1] ? y : clip[1];
 				short cx2 = x + p->w - 1 < clip[2] ? x + p->w - 1 : clip[2];
 				short cy2 = y + p->h - 1 < clip[3] ? y + p->h - 1 : clip[3];
+				/* white only around the picture, which covers the rest:
+				   the whole area filled first was 50 ms of a stock
+				   Falcon's in 256 colours under NVDI for the viewer's
+				   572 x 429 */
+				if (cx1 > cx2 || cy1 > cy2)
+					fill(clip[0], clip[1], clip[2], clip[3], 0);
+				else {
+					if (cy1 > clip[1])
+						fill(clip[0], clip[1], clip[2], cy1 - 1, 0);
+					if (cy2 < clip[3])
+						fill(clip[0], cy2 + 1, clip[2], clip[3], 0);
+					if (cx1 > clip[0])
+						fill(clip[0], cy1, cx1 - 1, cy2, 0);
+					if (cx2 < clip[2])
+						fill(cx2 + 1, cy1, clip[2], cy2, 0);
+				}
 				if (cx1 <= cx2 && cy1 <= cy2) {
 					memset(&src, 0, sizeof(src));
 					memset(&dst, 0, sizeof(dst));
