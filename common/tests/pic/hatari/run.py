@@ -4,7 +4,9 @@
 """PICSLICE's builds (make BEFORE=...), the one before and this tree's,
 each on a boot of its own of one of the family's machines: SLB and SLA
 (68030, libjpeg-turbo and the DSP) on a Falcon or TT, SL0B and SL0A (68000,
-TJpgDec and jpegdc) on an ST. C:\\P.JPG is a 572 x 429 progressive photo,
+TJpgDec and jpegdc) on an ST; with --tjdsp SLDB and SLDA (68000, TJpgDec
+and jpegdc with the DSP's baseline JPEGs: a 68000 program's way on a
+Falcon). C:\\P.JPG is a 572 x 429 progressive photo,
 C:\\B.JPG the same as a baseline one, made here with Pillow (a photo's
 detail: testorig.jpg enlarged, with grain).
 
@@ -15,7 +17,7 @@ when this tree's build lost the DSP to a stop, or a program didn't end.
 Hatari's Falcon isn't the real one: its DSP's timing and the 68030's
 differ from the hardware's.
 
-    run.py WORK MACHINE
+    run.py WORK MACHINE [--tjdsp]
 """
 import os
 import sys
@@ -41,7 +43,7 @@ pos = [x for x in sys.argv[1:] if not x.startswith("--")]
 if len(pos) < 2:
     sys.exit(__doc__)
 cpu030 = not pos[1].startswith("ST")
-names = ("SLB", "SLA") if cpu030 else ("SL0B", "SL0A")
+names = ("SLDB", "SLDA") if "--tjdsp" in sys.argv else ("SLB", "SLA") if cpu030 else ("SL0B", "SL0A")
 got = {}
 desc = ""
 for name in names:

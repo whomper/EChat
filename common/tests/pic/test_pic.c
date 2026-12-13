@@ -635,6 +635,7 @@ static int gsame(int argc, char **argv)
 #ifdef PIC_OVL_BUILD
 static int steps(int argc, char **argv);
 #endif
+static int cleared(int argc, char **argv);
 #ifdef WITH_DSP_SIM
 static int stop_then(int argc, char **argv);
 #endif
@@ -649,6 +650,8 @@ static int run(int argc, char **argv)
 		return slices(argc - 2, argv + 2);
 	if (argc >= 2 && strcmp(argv[1], "-R") == 0)
 		return rows(argc - 2, argv + 2);
+	if (argc >= 2 && strcmp(argv[1], "-C") == 0)
+		return cleared(argc - 2, argv + 2);
 #ifndef PIC_NO_GIF
 	if (argc >= 2 && strcmp(argv[1], "-G") == 0)
 		return gsame(argc - 2, argv + 2);
@@ -884,3 +887,103 @@ static int stop_then(int argc, char **argv)
 	return bad != 0;
 }
 #endif
+
+/* a JPEG stopped part way, the picture kept: pic_decode clears nothing
+   before a JPEG (its decode writes every row), so what a decode ended part
+   way didn't reach must be cleared after it: TJpgDec's clear rows after a
+   JPEG cut short, stopped by a turn among them. Each JPEG cut at a third
+   and at a half, at its size, 61 x 37 and half as big again, stopped at
+   each of its last 8 turns and at 24 others: each picture that still comes
+   is the whole decode's rows and clear ones (pixel 0, alpha 0 or none),
+   and at most one other (shrunk from rows made and not). run.py has
+   AddressSanitizer fill malloc's memory (ASAN_OPTIONS' malloc_fill_byte),
+   so that a row left as malloc gave it shows */
+static int cleared(int argc, char **argv)
+{
+	long tried = 0, kept = 0, bad = 0;
+	int a, filled;
+	const char *asan = getenv("ASAN_OPTIONS");
+	filled = asan != NULL && strstr(asan, "malloc_fill_byte") != NULL;
+	for (a = 0; a < argc; a++) {
+		long n, c, sw, sh;
+		unsigned char *d = load(argv[a], &n);
+		if (d == NULL || pic_kind(d, n) != PIC_JPEG) {
+			free(d);
+			continue;
+		}
+		for (c = 0; c < 2; c++) {
+			long cut = c ? n / 2 : n / 3;
+			int k;
+			if (!pic_size(d, cut, &sw, &sh))
+				continue;
+			for (k = 0; k < 3; k++) {
+				int w = k == 0 ? 0 : k == 1 ? 61 : (int) (sw * 3 / 2), h = k == 0 ? 0 : k == 1 ? 37 : (int) (sh * 3 / 2);
+				int why;
+				long total, s;
+				PIC *ref, *q;
+				pic_poll = NULL;
+				ref = pic_decode(d, cut, w, h, 16L << 20, &why);
+				if (ref == NULL)
+					continue;
+				polls = 0;
+				stop_at = 0;
+				pic_poll = count_poll;
+				pic_free(pic_decode(d, cut, w, h, 16L << 20, &why));
+				total = polls;
+				for (s = 1; s <= total; s++) {
+					long y, x, other = 0, clear = 0, rw = ref->w;
+					if (s <= total - 8 && s % (total / 24 + 1) != 0)
+						continue;	/* (the last 8 turns, where TJpgDec's clear rows go, and 24 more) */
+					polls = 0;
+					stop_at = s;
+					q = pic_decode(d, cut, w, h, 16L << 20, &why);
+					tried++;
+					if (q == NULL) {
+						if (why != PIC_STOPPED) {
+							printf("FAIL %s cut to %ld, %dx%d, stopped at turn %ld: %s\n", argv[a], cut, w, h,
+							       s, pic_why_text(why));
+							bad++;
+						}
+						continue;
+					}
+					if (q->w != ref->w || q->h != ref->h) {
+						printf("FAIL %s cut to %ld, %dx%d, stopped at turn %ld: %dx%d\n", argv[a], cut, w, h, s,
+						       q->w, q->h);
+						bad++;
+						pic_free(q);
+						continue;
+					}
+					for (y = 0; y < q->h; y++) {
+						const unsigned short *qp = q->px + y * rw, *rp = ref->px + y * rw;
+						int same = 1, zero = 1;
+						for (x = 0; x < rw; x++) {
+							int qa = q->alpha != NULL ? q->alpha[y * rw + x] : 255;
+							int ra = ref->alpha != NULL ? ref->alpha[y * rw + x] : 255;
+							same &= qp[x] == rp[x] && qa == ra;
+							zero &= qp[x] == 0 && (q->alpha == NULL || qa == 0);
+						}
+						if (!same && zero)
+							clear++;
+						else if (!same)
+							other++;
+					}
+					kept++;
+					if (other > 1) {
+						printf("FAIL %s cut to %ld, %dx%d, stopped at turn %ld: %ld rows neither made nor clear\n",
+						       argv[a], cut, w, h, s, other);
+						bad++;
+					}
+					pic_free(q);
+				}
+				pic_poll = NULL;
+				pic_free(ref);
+			}
+		}
+		free(d);
+	}
+	pic_poll = NULL;
+	stop_at = 0;
+	printf("stopped part way: %ld decodes stopped, %ld of them kept with rows not reached, %ld failed%s\n", tried,
+	       kept, bad, filled ? "" : " (ASAN_OPTIONS without malloc_fill_byte: a row left unwritten may not show)");
+	return bad != 0;
+}
