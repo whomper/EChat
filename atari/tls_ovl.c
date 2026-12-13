@@ -387,3 +387,27 @@ int tlsc_random(void *out, size_t n)
 		return -1;
 	return ov->random_bytes(out, n);
 }
+
+/* TLS.OVL 1.31's: nothing from an older one but zeros (the state, the
+   hash), as the hashes give with one older than 1.26 */
+void tlsc_sha256_begin(TLSC_SHA256 *s)
+{
+	if (tlsc_have() && TLSOVL_HAS(ov, sha256_end))
+		ov->sha256_begin(s);
+	else
+		memset(s, 0, sizeof *s);
+}
+
+void tlsc_sha256_update(TLSC_SHA256 *s, const void *d, size_t n)
+{
+	if (tlsc_have() && TLSOVL_HAS(ov, sha256_end))
+		ov->sha256_update(s, d, n);
+}
+
+void tlsc_sha256_end(TLSC_SHA256 *s, unsigned char out[32])
+{
+	if (tlsc_have() && TLSOVL_HAS(ov, sha256_end))
+		ov->sha256_end(s, out);
+	else
+		memset(out, 0, 32);
+}

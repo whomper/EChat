@@ -60,4 +60,17 @@ int tlsc_aead(const unsigned char key[32], const unsigned char nonce[12], const 
    written) */
 int tlsc_random(void *out, size_t n);
 
+/* SHA-256 in pieces (TLS.OVL 1.31; EChat's MTProto first, a received
+   packet's plaintext hashed a slice a GEM turn): begin, update with as many
+   pieces as come, then end for the 32 bytes; the same hash as tlsc_sha256 of
+   them all at once. The state is the caller's memory, as TLSC_PBKDF2's, and
+   end wipes it. Where TLS.OVL is older than 1.31 these do nothing but give
+   zeros, as the other hashes do with one older than 1.26 */
+typedef struct {
+	unsigned long w[32];		/* opaque: tlscrypto.c's, checked by size there */
+} TLSC_SHA256;
+void tlsc_sha256_begin(TLSC_SHA256 *s);
+void tlsc_sha256_update(TLSC_SHA256 *s, const void *d, size_t n);
+void tlsc_sha256_end(TLSC_SHA256 *s, unsigned char out[32]);
+
 #endif

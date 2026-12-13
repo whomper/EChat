@@ -4,7 +4,8 @@
  * tlscrypto.c - tlscrypto.h: BearSSL's hashes and AES, TLS.OVL's RSA chain
  * (the DSP through tls_rsa_accel, rsa030.c on a 68020 or later, BearSSL's
  * i31 elsewhere) for any exponent, PBKDF2-HMAC-SHA512 in steps and
- * ChaCha20-Poly1305 on its own, and random bytes from BearSSL's HMAC-DRBG. In
+ * ChaCha20-Poly1305 on its own, random bytes from BearSSL's HMAC-DRBG, and
+ * SHA-256 in pieces, its state the caller's. In
  * TLS.OVL (tlsovl/head.c's table) and in the build machine's builds.
  */
 #include <string.h>
@@ -394,4 +395,26 @@ static void ige_wipe(void *p, size_t n)
 	volatile unsigned char *v = p;
 	while (n--)
 		*v++ = 0;
+}
+
+/* ---- SHA-256 in pieces (TLS.OVL 1.31): BearSSL's br_sha256 in the ----
+   caller's TLSC_SHA256. Its vtable pointer, set by begin, points into
+   TLS.OVL, but update and end don't follow it: a state begun before the
+   overlay was let go and loaded again goes on as it was */
+typedef char sha256_fits[sizeof(br_sha256_context) <= sizeof(TLSC_SHA256) ? 1 : -1];
+
+void tlsc_sha256_begin(TLSC_SHA256 *s)
+{
+	br_sha256_init((br_sha256_context *)s);
+}
+
+void tlsc_sha256_update(TLSC_SHA256 *s, const void *d, size_t n)
+{
+	br_sha256_update((br_sha256_context *)s, d, n);
+}
+
+void tlsc_sha256_end(TLSC_SHA256 *s, unsigned char out[32])
+{
+	br_sha256_out((const br_sha256_context *)s, out);
+	ige_wipe(s, sizeof *s);
 }

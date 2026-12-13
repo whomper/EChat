@@ -1539,8 +1539,12 @@ static int decode_dsp(DSPJ *dj, PIC *p, SCALER *sc, int *why)
 			/* a turn every 8 MCUs inside a wide row too (a 500-wide cover at
 			   2/8 left 75 ms between turns on a stock Falcon: EPlay, 3 Nov
 			   2026); the DSP waits for the next scan words meanwhile, as it
-			   does between rows */
-			if (pic_poll != NULL && (mx & 7) == 7 && mx + 1 < mcols && !pic_dsp_failed && !pic_poll()) {
+			   does between rows. From a progressive JPEG's coefficients a
+			   turn every MCU: each is up to 6 blocks of 65 words from the
+			   68030, and 8 of them were the longest stretch of its decode
+			   (30 ms on Hatari's Falcon, about 115 ms reported of a stock
+			   Falcon for a 572 by 429 photo; tests/pic/hatari, 13 Dec 2026) */
+			if (pic_poll != NULL && (coefs || (mx & 7) == 7) && mx + 1 < mcols && !pic_dsp_failed && !pic_poll()) {
 				*why = PIC_STOPPED;
 				goto out;
 			}
@@ -1654,10 +1658,22 @@ static int dsp_close(const PIC *a, const PIC *b)
 	return sum <= n * 3;		/* a step in each component at most, on the whole */
 }
 
+/* the check takes the program's turns but isn't stopped by one: a stop
+   there gave the check's picture back unmade, which made the DSP's verdict
+   "no" for good, and every picture after went to the CPU (EChat's photos,
+   13 Dec 2026). The stop is held (dsp_check_poll) and taken by the
+   picture that asked for the check, once the check has its answer */
+static int (*dsp_check_was)(void);
+static int dsp_check_stop;
+static int dsp_check_poll(void);
+
 static int dsp_check(void)
 {
 	static const short size[2][2] = { { 32, 24 }, { 10, 7 } };
 	int s, ok = 1, why;
+	dsp_check_was = pic_poll;
+	if (pic_poll != NULL)
+		pic_poll = dsp_check_poll;
 	for (s = 0; s < 2 && ok; s++) {
 		PIC *a, *b;
 		dsp_testing = 1;
@@ -1669,16 +1685,25 @@ static int dsp_check(void)
 		pic_free(b);
 	}
 	dsp_testing = 0;
+	pic_poll = dsp_check_was;
 	return ok;
 }
 
-static int dsp_usable(void)
+/* 1 the DSP may take the picture; 0 not, and *stopped set when a turn in
+   the check said stop (the picture is then stopped, PIC_STOPPED) */
+static int dsp_usable(int *stopped)
 {
+	*stopped = 0;
 	if (pic_dsp == NULL || dsp_state < 0 || dsp_testing == 2)
 		return 0;
 	if (dsp_testing == 1 || dsp_state > 0)
 		return 1;
+	dsp_check_stop = 0;
 	dsp_state = dsp_check() ? 1 : -1;
+	if (dsp_check_stop) {
+		*stopped = 1;
+		return 0;
+	}
 	return dsp_state > 0;
 }
 
@@ -1990,9 +2015,13 @@ static int jpeg_on_dsp(JH *j, PIC *p, SCALER *sc, int w, int h,
 		       void (*row)(void *u, long y, const unsigned short *px, const unsigned char *alpha), void *ru, int *why)
 {
 	DSPJ dj;
-	int ok;
-	if (!dsp_usable())
-		return -1;
+	int ok, stopped;
+	if (!dsp_usable(&stopped)) {
+		if (!stopped)
+			return -1;
+		*why = PIC_STOPPED;
+		return 0;
+	}
 	if (!jh_read(j)) {
 		*why = PIC_DAMAGED;
 		return j->over ? -2 : -1;	/* (TJpgDec, from the replay, says what is wrong) */
@@ -2184,7 +2213,11 @@ static int decode_lj(const unsigned char *d, long n, PIC *p, SCALER *sc, int *wh
 {
 	LJ *j;
 	long y, x;
-	int k, ok = 0, dsp = may && dsp_usable();
+	int k, ok = 0, stopped = 0, dsp = may && dsp_usable(&stopped);
+	if (stopped) {
+		*why = PIC_STOPPED;
+		return 0;
+	}
 	j = calloc(1, sizeof *j);
 	if (j == NULL) {
 		*why = PIC_MEMORY;
@@ -4750,3 +4783,14 @@ const char *pic_png_state(void)
 }
 #endif
 #endif /* PIC_NO_PNG */
+
+#if defined(PIC_LIBJPEG) || defined(PIC_TJPGD_DSP)
+/* (last in the file: the apps link with --gc-sections) the DSP's check's
+   turn: the program's poll, its stop held for after the check */
+static int dsp_check_poll(void)
+{
+	if (dsp_check_was != NULL && !dsp_check_was())
+		dsp_check_stop = 1;
+	return 1;
+}
+#endif

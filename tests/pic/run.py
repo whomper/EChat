@@ -6,7 +6,8 @@ and more made from them here.
 
     run.py TEST_PIC                 every check (make test)
     run.py TEST_PIC_DSP             the same, and the DSP's dither against
-                                    the 68030's (make testdsp)
+                                    the 68030's, and its decodes stopped
+                                    part way (make testdsp)
     run.py --same TEST_PIC OTHER    OTHER (the 68030 build under QEMU) must
                                     give the very same bytes (make test68k)
 
@@ -338,6 +339,21 @@ def main():
         if r.returncode != 0:
             fails += 1
             print("FAIL dithered on the DSP")
+    if "dsp" in os.path.basename(shlex.split(cmd)[0]):
+        # a DSP decode stopped by pic_poll at each of its turns (the first
+        # one in the DSP's check), another picture after each: still on the
+        # DSP, its pixels as before (EChat's photos, 13 Dec 2026)
+        for a, b in (((os.path.join(GEN, "s420.jpg"), "0", "0"), (os.path.join(IMG, "testorig.jpg"), "0", "0")),
+                     ((os.path.join(GEN, "big.jpg"), "530", "348"), (os.path.join(GEN, "s420.jpg"), "113", "74")),
+                     # progressive: libjpeg's scans, then the coefficients
+                     # to the DSP with a turn every MCU (libjpeg's builds)
+                     ((os.path.join(GEN, "bigprog.jpg"), "530", "348"), (os.path.join(GEN, "s420.jpg"), "113", "74"))):
+            r = subprocess.run(shlex.split(cmd) + ["-T"] + list(a) + list(b), capture_output=True, text=True)
+            checks += 1
+            print(r.stdout.strip()[-3000:], r.stderr.strip()[-2000:])
+            if r.returncode != 0:
+                fails += 1
+                print("FAIL stopped on the DSP")
     if "ovldsp" in os.path.basename(shlex.split(cmd)[0]):
         # PIC.OVL's check in steps (prepare_step) against its prepare in one
         r = subprocess.run(shlex.split(cmd) + ["-P"] + pictures(), capture_output=True, text=True)
