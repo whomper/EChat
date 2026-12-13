@@ -857,20 +857,6 @@ static void heb_runs(short x, short y, const char *s, short n)
 	}
 }
 
-/* 1 on a TT under its own TOS (3.0x): there its raster copy of a box ORed
-   onto itself a pixel to the right (text_fx's bold) comes out wrong where
-   the text ends in the middle of a 16-pixel word: the last letter a
-   dotted pattern ("Chats", the About box's "Created by" line on TT:mono;
-   the strike's pixels are right). Bold there is the text struck again a
-   pixel to the right, the same pixels on the white it is drawn on */
-static short bold_strike_only(void)
-{
-	static short known = -1;
-	if (known < 0)
-		known = (short)((get_cookie(0x5F4D4348L) >> 16) == 2 && !get_cookie(0x4E564449L));	/* '_MCH' TT, 'NVDI' */
-	return known;
-}
-
 /* in transparent mode (every bold caller's). Bold is never vst_effects'
    here, where text sits in cells: NVDI widens each letter by a pixel or
    more, out of its cell (EHypView, from a photo, 27 Oct 2026). Black
@@ -879,7 +865,7 @@ static short bold_strike_only(void)
    (text_bold_strike); the guidelines' Speed, text */
 static void text(short x, short y, const char *s, short n, short fx, short color)
 {
-	short fast = color == 1 && text_fx_fast(fx, 1) && (!(fx & 1) || !bold_strike_only()), bold = fx & 1;
+	short fast = color == 1 && text_fx_fast(fx, 1), bold = fx & 1;
 	vst_effects(vh, fx & ~1);
 	vst_color(vh, color);
 	if (n > 0 && heb_mode != HM_MAP && has_heb(s, n)) {
@@ -925,10 +911,7 @@ static void text_white(short x, short y, const char *s, short n, short fx, short
 		   text() has them */
 		vst_effects(vh, 0);
 		vst_color(vh, 1);
-		if (bold_strike_only())
-			text_bold_strike(vh, x, y, s, n);
-		else
-			text_fx(vh, x, y, s, n, 1, 1);
+		text_fx(vh, x, y, s, n, 1, 1);	/* (a TT's own TOS: struck twice, common's text_self_or_bad) */
 		vswr_mode(vh, 2);	/* as text(): text_fx may leave it replace */
 	}
 }
