@@ -42,14 +42,29 @@ enum { S_IDLE, S_CONNECT, S_KEY, S_ONLINE, S_FAILED };
 #define JOBS 4			/* big answers waiting to be read in slices */
 #define HOMEFILE "TGHOME"		/* the account's data centre, a byte */
 
-/* a request sent and not answered: kept to send again (bad_server_salt) */
+/* a request sent and not answered: kept to send again (bad_server_salt,
+   bad_msg_notification 16/17, a reconnect), resealed with the new salt,
+   msg_id and seq_no */
 typedef struct {
 	uint64_t id;
+	uint64_t cid;			/* the container it went in (with acknowledgements), else id */
 	int kind;
 	size_t n;
 	unsigned char body[256];
+	unsigned char *big;		/* a body of more than 256 bytes (a file's part): malloc'd, else NULL */
 	uint64_t random_id;		/* R_SEND: the message's (SENT) */
 } REQ;
+
+static const unsigned char *req_body(const REQ *r)
+{
+	return r->big ? r->big : r->body;
+}
+
+static void req_free(REQ *r)
+{
+	free(r->big);
+	r->big = 0;
+}
 
 /* a message sent and not yet confirmed: its text for the confirmation */
 typedef struct {
@@ -345,21 +360,31 @@ static int64_t t_now(void)
 	return now_host->now();
 }
 
-/* one message sent. On HTTP the acknowledgements waiting go with it, in
-   a container: a POST of acknowledgements alone is held by Telegram as a
-   long poll (25 s), and what follows on that link would wait behind it */
-static int send_msg(CONN *c, const unsigned char *b, size_t len, int content, uint64_t *id)
+/* one message sent: sealed (mtp_seal: a big one in slices, from the
+   connection's turns, and only then given to the link; its ids and seq_no
+   are taken now). On HTTP the acknowledgements waiting go with it, in a
+   container: a POST of acknowledgements alone is held by Telegram as a long
+   poll (25 s), and what follows on that link would wait behind it. *id is
+   the message's id, *cid (may be NULL) the container's, which is what
+   bad_server_salt names */
+static int send_msg(CONN *c, const unsigned char *b, size_t len, int content, uint64_t *id, uint64_t *cid)
 {
 	unsigned char *buf;
-	uint64_t ida, idm;
+	uint64_t ida, idm, idc;
 	size_t an = 12 + (size_t)c->nack * 8;	/* msgs_ack's body */
 	TLW w;
 	int i, r;
-	if (c->l.kind != LINK_HTTP || !c->nack || len > MTP_MAXPACKET - 4096 - an)
-		return mtp_send(&c->m, b, len, content, id);
-	buf = malloc(len + an + 40);
-	if (!buf)
-		return mtp_send(&c->m, b, len, content, id);
+	/* the long poll (to_poll: its own link, chosen as it is given to the
+	   link) is small, and sealed at once */
+	int (*seal)(MTP *, const void *, size_t, int, uint64_t *) = c->to_poll ? mtp_send : mtp_seal;
+	if (c->l.kind != LINK_HTTP || !c->nack || len > MTP_MAXPACKET - 4096 - an || !(buf = malloc(len + an + 40))) {
+		r = seal(&c->m, b, len, content, &idm);
+		if (!r && id)
+			*id = idm;
+		if (!r && cid)
+			*cid = idm;
+		return r;
+	}
 	tlw_init(&w, buf, len + an + 40);
 	tlw_int(&w, (uint32_t)TL_MSG_CONTAINER);
 	tlw_int(&w, 2);
@@ -377,13 +402,15 @@ static int send_msg(CONN *c, const unsigned char *b, size_t len, int content, ui
 	tlw_int(&w, content ? c->m.content_sent++ * 2 + 1 : c->m.content_sent * 2);
 	tlw_int(&w, (uint32_t)len);
 	tlw_raw(&w, b, len);
-	r = w.err ? -1 : mtp_send(&c->m, buf, tlw_len(&w), 0, 0);
+	r = w.err ? -1 : seal(&c->m, buf, tlw_len(&w), 0, &idc);
 	free(buf);
 	if (r)
 		return r;
 	c->nack = 0;
 	if (id)
 		*id = idm;
+	if (cid)
+		*cid = idc;
 	return 0;
 }
 
@@ -399,20 +426,27 @@ static int send_req(CONN *c, int kind, const unsigned char *b, size_t len)
 			r = &c->req[i];
 	if (!r)
 		r = &c->req[0];		/* all waiting: the oldest slot's answer is forgotten */
+	req_free(r);
 	r->kind = kind;
 	r->random_id = 0;
-	r->n = len <= sizeof r->body ? len : 0;	/* too big to keep: not sent again */
-	memcpy(r->body, b, r->n);
+	/* kept to send again: a big body (a file's part) in memory of its own;
+	   without the memory, not sent again */
+	r->n = len;
+	if (len > sizeof r->body && (r->big = malloc(len)) == 0)
+		r->n = 0;
+	memcpy(r->big ? r->big : r->body, b, r->n);
 	last_req = r;
-	return send_msg(c, b, len, 1, &r->id);
+	return send_msg(c, b, len, 1, &r->id, &r->cid);
 }
 
+/* a request the server refused for its salt or time (bad named either the
+   request or the container it went in): sealed again with a new msg_id */
 static void send_again(CONN *c, uint64_t bad)
 {
 	int i;
 	for (i = 0; i < REQS; i++)
-		if (c->req[i].kind != R_NONE && c->req[i].id == bad && c->req[i].n)
-			send_msg(c, c->req[i].body, c->req[i].n, 1, &c->req[i].id);
+		if (c->req[i].kind != R_NONE && (c->req[i].id == bad || c->req[i].cid == bad) && c->req[i].n)
+			send_msg(c, req_body(&c->req[i]), c->req[i].n, 1, &c->req[i].id, &c->req[i].cid);
 }
 
 static REQ *answered(CONN *c, uint64_t id)
@@ -472,7 +506,7 @@ static void http_wait(CONN *c)
 	   waits at most this long */
 	tlw_int(&w, c->lp_linked ? 25000 : 5000);
 	c->to_poll = c->lp_linked;
-	send_msg(c, b, tlw_len(&w), 0, 0);
+	send_msg(c, b, tlw_len(&w), 0, 0, 0);
 	c->to_poll = 0;
 }
 
@@ -1968,7 +2002,7 @@ static void handle_body(ECN *n, CONN *c, const unsigned char *d, size_t len, uin
 static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int depth)
 {
 	uint32_t id = tlr_int(r);
-	REQ *q;
+	REQ *q = 0;
 	if ((seq & 1) && c->nack < ACKS)
 		c->ack[c->nack++] = msg_id;
 	if (id == TL_MSG_CONTAINER && depth == 0) {
@@ -2153,6 +2187,8 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 		}
 		break;
 	}
+	if (q && q->kind == R_NONE)
+		req_free(q);		/* answered: its copy goes (unless the slot went to a new call meanwhile) */
 }
 
 /* ---------------- the network's calls ---------------- */
@@ -2204,6 +2240,7 @@ static void tg_destroy(ECN *n)
 		tg_link_free(&n->home.lp);
 	file_close(n);
 	memset(&n->file.m, 0, sizeof n->file.m);
+	mtp_seal_cancel(&n->home.m);
 	jobs_free(n);
 	mtp_pool_wipe();
 	tg_peers_free(&n->peers);
@@ -2219,6 +2256,8 @@ static void tg_destroy(ECN *n)
 		}
 		for (i = 0; i < SENTS; i++)
 			free(n->sent[i].text);
+		for (i = 0; i < REQS; i++)
+			req_free(&n->home.req[i]);
 		free(n->dl_buf);
 		free(n->up_buf);
 		free(n->up_caption);
@@ -2240,6 +2279,7 @@ static int tg_start(ECN *n)
 static void conn_online(CONN *c)
 {
 	mtp_open_cancel(&c->m);		/* a packet half opened on the link before */
+	mtp_seal_cancel(&c->m);		/* and messages half sealed for it (the calls among them go again) */
 	c->rx_ready = 0;
 	c->state = S_ONLINE;
 	c->got_salts = c->got_pong = 0;
@@ -2256,17 +2296,22 @@ static void online(ECN *n)
 		for (i = 0; i < REQS; i++)
 			if (n->home.req[i].kind != R_NONE && n->home.req[i].kind != R_SALTS &&
 			    n->home.req[i].kind != R_PING && n->home.req[i].n)
-				send_msg(&n->home, n->home.req[i].body, n->home.req[i].n, 1, &n->home.req[i].id);
+				send_msg(&n->home, req_body(&n->home.req[i]), n->home.req[i].n, 1, &n->home.req[i].id,
+					 &n->home.req[i].cid);
 }
 
 /* the file connection closed: its buffers freed, its key kept */
 static void file_close(ECN *n)
 {
 	CONN *c = &n->file;
+	int i;
 	if (c->linked)
 		tg_link_free(&c->l);
 	c->linked = 0;
 	c->state = S_IDLE;
+	mtp_seal_cancel(&c->m);
+	for (i = 0; i < REQS; i++)
+		req_free(&c->req[i]);
 	memset(c->req, 0, sizeof c->req);
 	c->nack = 0;
 	memset(&c->job, 0, sizeof c->job);
@@ -2422,6 +2467,27 @@ static int conn_read(ECN *n, CONN *c, unsigned ms)
 	return 0;
 }
 
+/* the messages being sealed (a file's part: msg_key's SHA-256, then its
+   AES-IGE), in slices of this many bytes, about 10 ms each on a Falcon
+   (TLS.OVL's SHA-256 about 20 us a byte, its AES-IGE about 18): as a rule
+   one a turn (more only while a quarter of the turn hasn't gone: a faster
+   machine), and one only in a turn that has opened a slice of a packet that
+   came. A message goes to the link at its last slice, and from there
+   LINK_WRITE bytes a step (tg_link.c) */
+#define TX_SLICE 512
+
+static void seal_slices(ECN *n, CONN *c, unsigned ms)
+{
+	unsigned long t0 = n->h->ms();
+	int busy = n->rx_sliced, r;
+	n->rx_sliced = 1;		/* this turn's time is the message's */
+	do
+		r = mtp_seal_step(&c->m, TX_SLICE);
+	while (r > 0 && !busy && n->h->ms() - t0 < ms / 4);
+	if (r < 0)
+		conn_failed(n, c, c->m.err);
+}
+
 static void session_slices(ECN *n, unsigned ms)
 {
 	if (conn_read(n, &n->home, ms))
@@ -2540,6 +2606,8 @@ static int conn_step(ECN *n, CONN *c, unsigned ms)
 		session_slices(n, ms ? ms : 20);
 	else if (conn_read(n, c, ms ? ms : 20))
 		return -1;
+	if (c->state == S_ONLINE && c->m.ntx)
+		seal_slices(n, c, ms ? ms : 20);
 	if ((c->state == S_KEY || c->state == S_ONLINE) && tg_link_step(&c->l)) {
 		conn_failed(n, c, c->l.why);
 		return -1;
@@ -2583,10 +2651,10 @@ static void file_step(ECN *n, unsigned ms)
 		file_close(n);
 		return;
 	}
-	/* the poll only while nothing that came is still being read: an answer
-	   being opened in slices may be the one awaited, and the next call
-	   would queue behind the poll */
-	if (n->kind == LINK_HTTP && waiting && tg_link_idle(&c->l) && !c->m.rx.on && !c->rx_ready)
+	/* the poll only while nothing that came is still being read, nor being
+	   sealed to go: an answer being opened in slices may be the one awaited,
+	   and a call being sealed would queue behind the poll */
+	if (n->kind == LINK_HTTP && waiting && tg_link_idle(&c->l) && !c->m.rx.on && !c->rx_ready && !c->m.ntx)
 		http_wait(c);
 }
 

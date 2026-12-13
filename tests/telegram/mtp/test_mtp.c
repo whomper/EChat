@@ -10,7 +10,11 @@
  *   through mtp_recv, and the same with each byte changed: refused;
  *   AES-IGE chained a piece at a time and SHA-256 in pieces against the
  *   one-shot calls, and big packets opened in slices (mtp_open_step) as
- *   one-shot, a forged msg_key refused only after the last slice.
+ *   one-shot, a forged msg_key refused only after the last slice;
+ *   messages sealed in slices (mtp_seal, mtp_seal_step) to 64 KB, the hash
+ *   in pieces and in one: the packet the one-shot seal of the same
+ *   plaintext gives, nothing given to the transport before the last slice,
+ *   queued messages in their order with their ids and seq_no, a cancel.
  * usage: test_mtp VECTORS (ref.py's output)
  */
 #include <stdio.h>
@@ -246,6 +250,143 @@ static void sliced_tests(void)
 	}
 }
 
+/* ---- the send path in slices ---- */
+static int fail_send(void *c, const void *d, size_t n)
+{
+	(void)c;
+	(void)d;
+	(void)n;
+	return -1;
+}
+
+/* what the server reads of the packet at pipe_buf + at, len bytes: its
+   msg_key checked, then its id, seq_no and body; 0 when it is right */
+static int server_reads(MTP *m, size_t at, size_t len, const unsigned char *body, size_t n, uint64_t *id,
+			uint32_t *seq)
+{
+	unsigned char lg[32], key[32], iv[32];
+	TLR r;
+	memcpy(big_copy, pipe_buf + at, len);
+	if (len < 24 + 48 || (len - 24) % 16)
+		return -1;
+	mtp_kdf2(m->auth_key, big_copy + 8, 0, key, iv);
+	mc_aes_ige(key, iv, big_copy + 24, len - 24, 0);
+	mc_sha256(m->auth_key + 88, 32, big_copy + 24, len - 24, 0, 0, lg);
+	if (memcmp(lg + 8, big_copy + 8, 16))
+		return -1;
+	tlr_init(&r, big_copy + 24, len - 24);
+	if (tlr_long(&r) != m->salt || tlr_long(&r) != m->session_id)
+		return -1;
+	*id = tlr_long(&r);
+	*seq = tlr_int(&r);
+	return tlr_int(&r) == n && !memcmp(big_copy + 24 + 32, body, n) ? 0 : -1;
+}
+
+static void seal_tests(void)
+{
+	static const size_t sizes[] = { 16, 400, 464, 480, 512, 1024, 4096, 32768, 32768 + 4, 65536 };
+	MTP m;
+	int no;
+	size_t i;
+	mtp_init(&m, 2, 1);
+	m.send = lo_send;
+	m.now = fixed_now;
+	fill(m.auth_key, 256, 9);
+	m.auth_key_id = 0x0807060504030201ULL;
+	m.salt = 0x77;
+	m.have_key = 1;
+	mtp_new_session(&m);
+	for (no = 0; no <= 1; no++) {
+		mc_test_no_pieces = no;
+		for (i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+			size_t n = sizes[i], len = 0, plain = 0;
+			unsigned char lg[32], key[32], iv[32];
+			uint64_t id = 0, rid;
+			uint32_t seq, rseq;
+			int steps = 0, early = 0, r, small, want;
+			fill(big_a, n, (unsigned)n + 11);
+			pipe_w = 0;
+			seq = m.content_sent;
+			check(mtp_seal(&m, big_a, n, 1, &id) == 0, "mtp_seal takes the message");
+			small = m.ntx == 0;
+			check(small == (n + 44 <= MTP_SEAL_SMALL), "small messages sealed at once, big ones queued");
+			if (!small) {
+				/* the plaintext as it will be sealed: the one-shot seal's input */
+				plain = m.tx[0].len;
+				memcpy(big_b, m.tx[0].buf + 24, plain);
+				while ((r = mtp_seal_step(&m, 512)) == 1) {
+					steps++;
+					early |= pipe_w != 0;
+				}
+				check(r == 0 && !early && m.ntx == 0, "nothing given to the link before the last slice");
+				/* hashing: a step a slice (in pieces) or one; then a step a slice encrypting */
+				want = (int)(no ? 1 : (plain + 511) / 512) + (int)((plain + 511) / 512) - 1;
+				check(steps == want, no ? "sealed in slices, hashed in one: its steps" : "sealed in slices: its steps");
+				/* the one-shot seal of the same plaintext: byte for byte */
+				len = 24 + plain;
+				mc_sha256(m.auth_key + 88, 32, big_b, plain, 0, 0, lg);
+				mtp_kdf2(m.auth_key, lg + 8, 0, key, iv);
+				mc_aes_ige(key, iv, big_b, plain, 1);
+				check(pipe_w == len && !memcmp(pipe_buf + 8, lg + 8, 16) && !memcmp(pipe_buf + 24, big_b, plain) &&
+				      !memcmp(pipe_buf, "\x01\x02\x03\x04\x05\x06\x07\x08", 8),
+				      no ? "sealed in slices, hashed in one, as one-shot" : "sealed in slices as one-shot");
+			}
+			len = pipe_w;
+			check(server_reads(&m, 0, len, big_a, n, &rid, &rseq) == 0 && rid == id && rseq == seq * 2 + 1,
+			      "the server reads the sealed message, its id and seq_no");
+		}
+	}
+	mc_test_no_pieces = 0;
+
+	{	/* two big messages queued, a small one between: the small at once,
+		   the big ones in their order; ids rising, seq_no as given */
+		uint64_t id1, id2, id3, g1, g2, g3;
+		uint32_t s1, s2, s3;
+		size_t l1, l2, l3;
+		int r;
+		fill(big_a, 8192, 5);
+		fill(big_c, 4096, 6);
+		pipe_w = 0;
+		check(mtp_seal(&m, big_a, 8192, 1, &id1) == 0 && mtp_seal(&m, big_a, 64, 0, &id2) == 0 &&
+		      mtp_seal(&m, big_c, 4096, 1, &id3) == 0 && m.ntx == 2, "two big queued, the small one sent");
+		l2 = pipe_w;
+		while ((r = mtp_seal_step(&m, 512)) == 1)
+			;
+		/* the packets in the pipe: the small, then the first big (its length
+		   found by reading it: its padding is random), then the second */
+		check(r == 0 && server_reads(&m, 0, l2, big_a, 64, &g2, &s2) == 0 && g2 == id2, "the small one first");
+		for (l1 = 24 + 8192 + 32; l1 <= 24 + 8192 + 32 + 80; l1 += 4)
+			if (server_reads(&m, l2, l1, big_a, 8192, &g1, &s1) == 0)
+				break;
+		l3 = pipe_w - l2 - l1;
+		check(g1 == id1 && server_reads(&m, l2 + l1, l3, big_c, 4096, &g3, &s3) == 0 && g3 == id3,
+		      "then the big ones, in their order");
+		check(id1 < id2 && id2 < id3 && s2 == s1 + 1 && s3 == s1 + 2, "ids rising, seq_no as given");
+	}
+	{	/* a cancel: nothing sent, nothing kept */
+		uint64_t id;
+		pipe_w = 0;
+		mtp_seal(&m, big_a, 20000, 1, &id);
+		mtp_seal_step(&m, 512);
+		mtp_seal_cancel(&m);
+		check(m.ntx == 0 && mtp_seal_step(&m, 512) == 0 && pipe_w == 0, "a cancelled message never sent");
+		/* a new session lets its messages go too */
+		mtp_seal(&m, big_a, 20000, 1, &id);
+		mtp_new_session(&m);
+		check(m.ntx == 0 && pipe_w == 0, "a new session's: the old messages let go");
+		/* the transport refusing the sealed message: -1 at its last slice */
+		m.send = fail_send;
+		mtp_seal(&m, big_a, 2048, 1, &id);
+		{
+			int r;
+			while ((r = mtp_seal_step(&m, 512)) == 1)
+				;
+			check(r == -1 && m.ntx == 0, "a sealed message the link refused: -1");
+		}
+		m.send = lo_send;
+	}
+}
+
 int main(int argc, char **argv)
 {
 	FILE *f;
@@ -373,6 +514,7 @@ int main(int argc, char **argv)
 		printf("message layer: %d of %d changed messages refused\n", refused, tried);
 	}
 	sliced_tests();
+	seal_tests();
 	printf("test_mtp: %d checks, %d failures\n", checks, fails);
 	return fails != 0;
 }

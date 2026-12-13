@@ -230,6 +230,10 @@ HISTORY = {
 }
 NEXT_ID = [100]
 QR_HOME = [2]
+# the itest's: the salt changed as the packet with this part of a file being
+# sent (upload.saveFilePart) comes, once: that packet gets bad_server_salt
+# (naming its msg_id, a container's where it is in one) and must come again
+SALT_AT_PART = [None]
 DROP = [0]
 FLOOD = [0]             # >0: that many sendCode calls answered FLOOD_WAIT_2
 PHOTO_FAIL = [0]        # >0: that many getFile calls answered FILE_REFERENCE_EXPIRED              # >0: that many getHistory calls end the TCP connection unanswered (a lost line)           # the QR account's DC (itest sets 3: the sign-in moves there)
@@ -595,6 +599,11 @@ class DC:
                 s = self.sessions[(kid, sid)] = Session(self, kid, sid)
                 s.out.append((False, i32(C["new_session_created"]) + i64(mid) + i64(sid & 0xffff) +
                               i64(self.salts[kid])))
+        if SALT_AT_PART[0] is not None and SALT_AT_PART[0] == file_part(body):
+            SALT_AT_PART[0] = None
+            self.salts[kid] = struct.unpack("<Q", os.urandom(8))[0]
+            self.calls.append(("salt_changed", mid))
+            log("the salt changed at a file's part")
         if salt != self.salts[kid]:
             s.out.append((True, i32(C["bad_server_salt"]) + i64(mid) + i32(seq) + i32(48) + i64(self.salts[kid])))
             log("bad salt: bad_server_salt")
@@ -602,6 +611,25 @@ class DC:
             s.waiting = False           # this packet's: an http_wait in it makes its POST the long poll
             s.handle(R(body), mid)
         return s.flush(), s
+
+
+def file_part(body):
+    """the part number of an upload.saveFilePart in a message's body (alone,
+    in invokeWithLayer, or in a container), else None"""
+    if len(body) < 4:
+        return None
+    cid = struct.unpack("<I", body[:4])[0]
+    if cid == 0xb304a621 and len(body) >= 16:
+        return struct.unpack("<i", body[12:16])[0]
+    if cid == C["msg_container"]:
+        r = R(body[4:])
+        for _ in range(r.int()):
+            r.long()
+            r.int()
+            got = file_part(r.raw(r.int()))
+            if got is not None:
+                return got
+    return None
 
 
 def tmp_key(new_nonce, server_nonce):

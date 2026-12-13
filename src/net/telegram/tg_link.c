@@ -140,6 +140,11 @@ static int opened(TG_LINK *l)
 	return 1;
 }
 
+/* bytes given to the socket in one step: STiNG's TCP_send takes about 15 us
+   a byte on a Falcon (Hatari's, through FAKESTNG: a 32 KB file part was half
+   a second in one write), so a big packet goes out over many turns */
+#define LINK_WRITE 512
+
 /* ---------------- TCP "intermediate" ---------------- */
 
 static int tcp_step(TG_LINK *l)
@@ -160,15 +165,16 @@ static int tcp_step(TG_LINK *l)
 		l->started += (int)k;
 		l->t_last = now;
 	}
-	/* the queue is the stream itself: [length][packet]... */
-	while (l->started == 4 && l->out_sent < l->out_n) {
-		k = l->h->write(l->sock, l->out + l->out_sent, (long)(l->out_n - l->out_sent));
+	/* the queue is the stream itself: [length][packet]...; LINK_WRITE bytes
+	   of it a step */
+	if (l->started == 4 && l->out_sent < l->out_n) {
+		size_t want = l->out_n - l->out_sent;
+		k = l->h->write(l->sock, l->out + l->out_sent, (long)(want < LINK_WRITE ? want : LINK_WRITE));
 		if (k < 0)
 			return fail(l, "the connection closed");
-		if (!k)
-			break;
 		l->out_sent += (size_t)k;
-		l->t_last = now;
+		if (k)
+			l->t_last = now;
 	}
 	while (l->out_packets && l->out_sent >= 4 + le32(l->out)) {
 		l->out_sent -= 4 + le32(l->out);
@@ -252,8 +258,9 @@ static int http_step(TG_LINK *l)
 			l->req_len = (size_t)hn + body;
 			l->out_sent = 0;
 		}
-		while (l->out_sent < l->req_len) {
-			k = l->h->write(l->sock, l->out + l->out_sent, (long)(l->req_len - l->out_sent));
+		if (l->out_sent < l->req_len) {		/* LINK_WRITE bytes of the request a step */
+			size_t want = l->req_len - l->out_sent;
+			k = l->h->write(l->sock, l->out + l->out_sent, (long)(want < LINK_WRITE ? want : LINK_WRITE));
 			if (k < 0) {
 				/* a kept connection the server closed meanwhile: again on a new one */
 				l->h->close(l->sock);
@@ -265,10 +272,11 @@ static int http_step(TG_LINK *l)
 				}
 				return fail(l, "the connection closed");
 			}
-			if (!k)
-				return 0;
 			l->out_sent += (size_t)k;
-			l->t_last = now;
+			if (k)
+				l->t_last = now;
+			if (l->out_sent < l->req_len)
+				return 0;
 		}
 		/* sent: the request leaves the queue */
 		memmove(l->out, l->out + l->req_len, l->out_n - l->req_len);

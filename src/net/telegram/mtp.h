@@ -36,6 +36,22 @@ typedef struct {
 	int on;
 } MTP_RX;
 
+/* an outgoing message being sealed in slices (mtp_seal, mtp_seal_step):
+   its msg_key's hash over the plaintext first, then its encryption, in
+   place in a buffer of its own; nothing goes to the transport before the
+   last slice */
+typedef struct {
+	unsigned char *buf;		/* malloc'd: auth_key_id, msg_key, then the plaintext (sealed in place) */
+	size_t len, done;		/* the plaintext's bytes; of them hashed (phase 1), then encrypted (2) */
+	int phase;
+	int pieces;			/* the hash taken in pieces (else in one: an older TLS.OVL) */
+	unsigned char key[32];
+	unsigned char iv[32];		/* the chain: the last ciphertext block, the last plaintext block */
+	MC_SHA256 sha;			/* auth_key[88..119], then the plaintext so far */
+} MTP_TX;
+#define MTP_TXQ 4			/* messages being sealed at a time, sent in this order */
+#define MTP_SEAL_SMALL 512		/* a plaintext of up to this (before its random extra padding) is sealed and sent at once */
+
 typedef struct {
 	/* the caller's: one whole packet to the transport (0 on success) */
 	int (*send)(void *ctx, const void *packet, size_t n);
@@ -60,6 +76,8 @@ typedef struct {
 	uint32_t in_seq;
 
 	MTP_RX rx;			/* the packet being opened */
+	MTP_TX tx[MTP_TXQ];		/* the messages being sealed, the first first */
+	int ntx;
 
 	unsigned long dh_ms[2];		/* the two exponentiations' times, for the log and TGBENCH */
 	char err[160];
@@ -130,6 +148,20 @@ int mtp_open_begin(MTP *m, unsigned char *pkt, size_t len);
 int mtp_open_step(MTP *m, size_t bytes, unsigned char **body, size_t *n);
 /* a packet being opened let go (its connection closed) */
 void mtp_open_cancel(MTP *m);
+/* a message sealed in slices: as mtp_send (its msg_id, seq_no and salt
+   taken now, its padding drawn now), but a plaintext of more than
+   MTP_SEAL_SMALL bytes is queued, and each mtp_seal_step hashes or encrypts
+   up to `bytes` more of the first in the queue (a multiple of 16; at least
+   16; a TLS.OVL without SHA-256 in pieces hashes it in one step). A message
+   goes to the transport, whole, at its last slice, the queue's messages in
+   their order; small ones (and any while the queue is full or there is no
+   memory) at once, as mtp_send. 0, or -1 with m->err */
+int mtp_seal(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id);
+/* the next slice: 1 while more is being sealed, 0 when nothing is, -1 when
+   a sealed message couldn't be given to the transport (m->err) */
+int mtp_seal_step(MTP *m, size_t bytes);
+/* the messages being sealed, let go (a new session, the connection closed) */
+void mtp_seal_cancel(MTP *m);
 /* a new msg_id now (for the caller's containers) */
 uint64_t mtp_msg_id(MTP *m);
 

@@ -2,6 +2,7 @@
  * Copyright (C) 2026 AERA | Erez Yaary */
 /* mtp.c - MTProto 2.0: transport, auth key, encrypted messages (mtp.h) */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "mtp.h"
 #include "mtp_crypto.h"
@@ -99,6 +100,7 @@ void mtp_new_session(MTP *m)
 {
 	mtp_random(&m->session_id, 8);
 	m->content_sent = 0;
+	mtp_seal_cancel(m);		/* the old session's messages: theirs no more */
 }
 
 /* ---------------- message ids ---------------- */
@@ -573,22 +575,18 @@ void mtp_kdf2(const unsigned char *auth_key, const unsigned char msg_key[16], in
 	memcpy(iv + 24, b + 24, 8);
 }
 
-int mtp_send(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id)
+/* the plaintext after auth_key_id and msg_key at p: salt, session, id,
+   seq, length, body, padding (p has room for n + 32 + 76); its length */
+static size_t plaintext(MTP *m, unsigned char *p, const void *body, size_t n, int content, uint64_t *msg_id)
 {
-	static unsigned char buf[MTP_MAXPACKET];
-	unsigned char msg_key_large[32], key[32], iv[32];
 	size_t plain, pad;
 	uint64_t id;
 	uint32_t seq;
+	unsigned char extra;
 	TLW w;
-	if (!m->have_key)
-		return fail(m, "no auth key");
-	if (n % 4 || n > MTP_MAXPACKET - 1200)
-		return fail(m, "a message of a size that can't be sent");
 	id = mtp_msg_id(m);
 	seq = content ? m->content_sent++ * 2 + 1 : m->content_sent * 2;
-	/* the plaintext after auth_key_id and msg_key: salt, session, id, seq, length, body, padding */
-	tlw_init(&w, buf + 24, sizeof buf - 24);
+	tlw_init(&w, p, n + 32);
 	tlw_long(&w, m->salt);
 	tlw_long(&w, m->session_id);
 	tlw_long(&w, id);
@@ -598,22 +596,130 @@ int mtp_send(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id)
 	plain = tlw_len(&w);
 	/* 12..1024 random bytes, the whole a multiple of 16 */
 	pad = 12 + ((16 - (plain + 12) % 16) % 16);
-	{
-		unsigned char extra;
-		mtp_random(&extra, 1);
-		pad += (size_t)(extra % 4) * 16;	/* a little more, at random */
-	}
-	mtp_random(buf + 24 + plain, pad);
-	plain += pad;
-	mc_sha256(m->auth_key + 88, 32, buf + 24, plain, 0, 0, msg_key_large);
-	mtp_kdf2(m->auth_key, msg_key_large + 8, 0, key, iv);
-	mc_aes_ige(key, iv, buf + 24, plain, 1);
+	mtp_random(&extra, 1);
+	pad += (size_t)(extra % 4) * 16;	/* a little more, at random */
+	mtp_random(p + plain, pad);
+	if (msg_id)
+		*msg_id = id;
+	return plain + pad;
+}
+
+/* auth_key_id and msg_key before the plaintext */
+static void seal_head(MTP *m, unsigned char *buf, const unsigned char msg_key_large[32])
+{
+	TLW w;
 	tlw_init(&w, buf, 24);
 	tlw_long(&w, m->auth_key_id);
 	tlw_raw(&w, msg_key_large + 8, 16);
-	if (msg_id)
-		*msg_id = id;
+}
+
+static int send_check(MTP *m, size_t n)
+{
+	if (!m->have_key)
+		return fail(m, "no auth key");
+	if (n % 4 || n > MTP_MAXPACKET - 1200)
+		return fail(m, "a message of a size that can't be sent");
+	return 0;
+}
+
+int mtp_send(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id)
+{
+	static unsigned char buf[MTP_MAXPACKET];
+	unsigned char msg_key_large[32], key[32], iv[32];
+	size_t plain;
+	if (send_check(m, n))
+		return -1;
+	plain = plaintext(m, buf + 24, body, n, content, msg_id);
+	/* msg_key = SHA-256(auth_key[88 .. +32], plaintext)[8..23] (x = 0) */
+	mc_sha256(m->auth_key + 88, 32, buf + 24, plain, 0, 0, msg_key_large);
+	mtp_kdf2(m->auth_key, msg_key_large + 8, 0, key, iv);
+	mc_aes_ige(key, iv, buf + 24, plain, 1);
+	seal_head(m, buf, msg_key_large);
 	return m->send(m->ctx, buf, 24 + plain) ? fail(m, "the connection closed") : 0;
+}
+
+void mtp_seal_cancel(MTP *m)
+{
+	int i;
+	for (i = 0; i < m->ntx; i++)
+		free(m->tx[i].buf);
+	memset(m->tx, 0, sizeof m->tx);
+	m->ntx = 0;
+}
+
+int mtp_seal(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id)
+{
+	MTP_TX *t;
+	if (send_check(m, n))
+		return -1;
+	if (n + 32 + 12 <= MTP_SEAL_SMALL || m->ntx >= MTP_TXQ)
+		return mtp_send(m, body, n, content, msg_id);
+	t = &m->tx[m->ntx];
+	memset(t, 0, sizeof *t);
+	t->buf = malloc(24 + n + 32 + 76);
+	if (!t->buf)
+		return mtp_send(m, body, n, content, msg_id);
+	t->len = plaintext(m, t->buf + 24, body, n, content, msg_id);
+	t->phase = 1;
+	t->pieces = mc_sha256_pieces();
+	if (t->pieces) {
+		mc_sha256_begin(&t->sha);
+		mc_sha256_update(&t->sha, m->auth_key + 88, 32);
+	}
+	m->ntx++;
+	return 0;
+}
+
+int mtp_seal_step(MTP *m, size_t bytes)
+{
+	MTP_TX *t = &m->tx[0];
+	unsigned char msg_key_large[32], last[16], *p;
+	size_t k;
+	int r;
+	if (!m->ntx)
+		return 0;
+	bytes &= ~(size_t)15;
+	if (bytes < 16)
+		bytes = 16;
+	k = t->len - t->done;
+	if (k > bytes)
+		k = bytes;
+	p = t->buf + 24 + t->done;
+	if (t->phase == 1) {
+		/* msg_key's hash: the plaintext a slice at a time (or whole, in one) */
+		if (t->pieces) {
+			mc_sha256_update(&t->sha, p, k);
+			t->done += k;
+			if (t->done < t->len)
+				return 1;
+			mc_sha256_end(&t->sha, msg_key_large);
+		} else {
+			mc_sha256(m->auth_key + 88, 32, t->buf + 24, t->len, 0, 0, msg_key_large);
+		}
+		mtp_kdf2(m->auth_key, msg_key_large + 8, 0, t->key, t->iv);
+		seal_head(m, t->buf, msg_key_large);
+		t->phase = 2;
+		t->done = 0;
+		return 1;
+	}
+	/* encrypted in place, the chain carried to the next slice (IGE's iv:
+	   the previous ciphertext block, then the previous plaintext block) */
+	memcpy(last, p + k - 16, 16);
+	mc_aes_ige(t->key, t->iv, p, k, 1);
+	memcpy(t->iv, p + k - 16, 16);
+	memcpy(t->iv + 16, last, 16);
+	t->done += k;
+	if (t->done < t->len)
+		return 1;
+	/* sealed: to the transport whole, and out of the queue */
+	r = m->send(m->ctx, t->buf, 24 + t->len);
+	free(t->buf);
+	memmove(m->tx, m->tx + 1, sizeof *t * (size_t)(m->ntx - 1));
+	m->ntx--;
+	memset(&m->tx[m->ntx], 0, sizeof *t);
+	if (r)
+		return fail(m, "the connection closed");
+	return m->ntx > 0;
 }
 
 void mtp_open_cancel(MTP *m)

@@ -101,6 +101,34 @@ print("itest sending a photo: %s" % ("PASS" if ok else "FAIL"))
 if not ok:
     print(r.stdout + r.stderr, parts, sent)
 bad += not ok
+# the same over HTTP, the salt changed as its second part comes (in a
+# container with acknowledgements): that part refused (bad_server_salt names
+# the container) and sealed again, the photo sent whole
+standin.SALT_AT_PART[0] = 1
+ann_before = len(standin.HISTORY[("u", 2001)])
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="http", MTPLIVE_SENDPHOTO=photo)
+env.pop("TG_API_ID", None)
+before = len(standin.DCS.calls)
+r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % http], env=env, capture_output=True, text=True, timeout=120)
+calls = standin.DCS.calls[before:]
+parts = [c[1] for c in calls if c[0] == "part"]
+sent = [c for c in calls if c[0] == "sent_photo"]
+changed = [c for c in calls if c[0] == "salt_changed"]
+ok = (r.returncode == 0 and len(changed) == 1 and sorted(set(parts)) == list(range(6)) and len(sent) == 1 and
+      sent[0][3] == len(standin.photo_files()["x"][2]))
+print("itest a photo's part sent again after bad_server_salt: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(r.stdout + r.stderr, parts, sent, changed)
+bad += not ok
+standin.SALT_AT_PART[0] = None
+# what this run added to Ann's chat (the photo, "While you were away") taken out again: the runs after
+# count her chat's last messages as they were
+with standin.DCS.lock:
+    h = standin.HISTORY[("u", 2001)]
+    added = h[ann_before:]
+    del h[ann_before:]
+    for ev in standin.DCS.events.values():
+        ev[:] = [e for e in ev if not any(e[3] is m for m in added)]
 os.remove(photo)
 # signing out: auth.logOut, the number asked for again
 env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_SIGNOUT="1")
@@ -162,8 +190,8 @@ reads = [c for c in standin.DCS.calls if c[0] == "read" and c[1:] == ("u", 2001,
 print("itest: Ann's chat marked read up to 11: %s" % ("yes" if reads else "NO"))
 bad += not reads
 # one key a run at home (two for the runs that move to DC 3), and one at DC 1 for each run that fetched Tom's photo
-# (tcp, http, the lost line, the faults, another DC)
-ok = len(keys) - len(files) == 13 and len(files) == 5
+# (tcp, http, the lost line, the faults, another DC); the photo sent again after bad_server_salt is a run too
+ok = len(keys) - len(files) == 14 and len(files) == 5
 print("itest: %d auth keys made (one a run, two for the moved QR sign-in), %d of them for photos at DC 1: %s" %
       (len(keys) - len(files), len(files), "PASS" if not bad and ok else "FAIL"))
 sys.exit(1 if bad or not ok else 0)
