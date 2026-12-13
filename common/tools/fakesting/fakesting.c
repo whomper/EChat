@@ -397,6 +397,39 @@ static volatile int pumping;		/* (a call's pump runs: the timer's takes nothing 
 
 static int rx_some(int most, u32 start);
 
+/* n bytes from src to dst: longs where both have the same parity (a
+   68000 takes no long at an odd address), else bytes. The block
+   transport's copies (rx_some into the ring, CNget_block out of it) were
+   byte loops, most of a Falcon-4's turn for a 32 KB part (EChat's
+   viewer, 13 Dec 2026): the stand-in's cost, not the program's */
+static void fcopy(unsigned char *dst, const unsigned char *src, long n)
+{
+	if (n >= 16 && !(((long)dst ^ (long)src) & 1)) {
+		if ((long)dst & 1) {
+			*dst++ = *src++;
+			n--;
+		}
+		{
+			unsigned long *d = (unsigned long *)dst;
+			const unsigned long *s = (const unsigned long *)src;
+			long q = n >> 4;
+			while (q-- > 0) {
+				d[0] = s[0];
+				d[1] = s[1];
+				d[2] = s[2];
+				d[3] = s[3];
+				d += 4;
+				s += 4;
+			}
+			dst = (unsigned char *)d;
+			src = (const unsigned char *)s;
+			n &= 15;
+		}
+	}
+	while (n-- > 0)
+		*dst++ = *src++;
+}
+
 static void pump(void)
 {
 	u32 start = tos_hz200();
@@ -449,13 +482,9 @@ static int rx_some(int most, u32 start)
 				if (m > k)
 					m = k;
 				if (room > 0) {
-					const char *src = ib + s0;
-					unsigned char *dst = rb + hd;
-					long c;
 					if (m > room)
 						m = room;
-					for (c = m; c > 0; c--)
-						*dst++ = (unsigned char)*src++;
+					fcopy(rb + hd, (const unsigned char *)ib + s0, m);
 					hd = (hd + m) & (RXSIZE - 1);
 				}		/* a full ring: dropped, as below */
 				h = s0 + (short)m - 1;
@@ -781,8 +810,8 @@ long c_CNget_block(const short *a)
 			run = len - n;
 		conn[cn].tail = (tl + run) & (RXSIZE - 1);
 		n += (short)run;
-		while (run-- > 0)
-			*buf++ = *src++;
+		fcopy(buf, src, run);
+		buf += run;
 	}
 	while (n < len && conn[cn].tail != conn[cn].head) {
 		buf[n++] = conn[cn].buf[conn[cn].tail];
