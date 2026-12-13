@@ -21,8 +21,10 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 | 9 | Networks | **EChat is a messaging program; Telegram is its first network, an adapter**, so that other networks can follow. Section 0 |
 | 10 | Services (decided 12 Dec 2026) | **EChat is a general chat app, and its networks are services switched on and set in Settings**: a Services page lists them, each with its own page (Direct or Gateway, its options). The window names no network: the status words, the sign-in dialogs' titles and the About box's small print are each service's own. The About tagline becomes "Chats on your Atari"; Telegram's line ("an unofficial client that uses Telegram's API") shows while Telegram is on. ECHAT.INF has [SERVICES] and a section per service |
 
-The api_id: the owner gets one at my.telegram.org; it reaches the build as a GitHub secret the hub arranges at the
-first real sign-in. It is never written in a message, a document or git.
+| 11 | The api_id (decided 13 Dec 2026) | **Each user brings their own api_id and api_hash**, from my.telegram.org, typed into Settings' Telegram page and kept encrypted on the Atari with its keys. A release carries none. Section 4.6 |
+
+The project's own api_id (for the rigs and the live checks only) comes from the build machine's environment and is
+never written in a message, a document or git.
 
 ---|---|---|
 | 1 | The name | **EChat** (alternatives: EGram, ETalk), section 1 |
@@ -493,7 +495,7 @@ chat and message ids are TDLib's 53-bit integers in decimal. They fit in an Atar
 | TDLib's database: the session, the chat list, message history and the users | `/var/lib/aera-gateway/chat/td/`, the service user's, mode 0700 | So an ST starts at once and works through a reconnect |
 | The database key (TDLib's `database_encryption_key`, 32 random bytes made at install) | `/var/lib/aera-gateway/chat/key`, 0600 | So the database at rest (an SD card pulled out) isn't readable without the key file. On the same card it protects little; I say so plainly in the README |
 | Files: photos downloaded and sent | TDLib's `files/`, capped at **200 MB** by `optimizeStorage` daily (files over 7 days old go first) | Photos for the Atari are made from them |
-| The api_id and api_hash | **Not on the Pi.** The Atari sends them in `HELLO`; they are built into the release binary (4.6) | One place, which the app's release controls |
+| The api_id and api_hash | **Not on the Pi.** The Atari sends the user's own in `HELLO` (4.6) | One place: the user's Atari |
 
 Memory and disk on the Pi (E): TDLib takes about 50–150 MB resident for an ordinary account, and 50–500 MB of disk.
 A Pi 3, a Pi 4 or a Zero 2 W is fine. Phase 0 measures it on the owner's kind of Pi.
@@ -531,10 +533,12 @@ Terms 2.1 require "your own api_id". The owner gets it once at my.telegram.org >
 own phone number. **One api_id per number.** Developer notices go to that number, and the account answers for the
 app (terms 4.1–4.2).
 
-The api_id and api_hash are **kept outside git**: a GitHub Actions secret in the app's repository, built into the
-release binary by the release workflow. I never commit them or write them in a document. A binary can be read, as
-every open client's can. Telegram restricts only its own *sample* id (API_ID_PUBLISHED_FLOOD). For a user who wants
-their own, the INF takes `APIID=`/`APIHASH=`, with no Settings field.
+**Each user brings their own** (decided 13 Dec 2026, decision 11). A release of EChat carries no api_id: the user
+gets one at my.telegram.org > API development tools and types the api_id and api_hash into Settings > Telegram.
+They are kept encrypted on the Atari (secret.c, with ECHAT.KEY, as the auth keys are), never in ECHAT.INF and never
+shown again in full. Until both are set, the service connects and says that sign-in needs them, with where to get
+them. The project's own api_id is used only by the rigs and the live checks, from the build machine's environment
+(`TG_API_ID`, `TG_API_HASH`), and never committed or written in a document.
 
 ---
 

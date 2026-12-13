@@ -117,9 +117,11 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
   12 Dec 2026). The window and its words name no network: it runs every service ECHAT.INF's [SERVICES]
   switches on, a row or chat is (service, id), and a network's own words (its status, its `about` line,
   "Sign in to Telegram") come from its ECN_NET.
-- **The Telegram api_id and api_hash** are read only from the environment (`TG_API_ID`, `TG_API_HASH`),
-  never written to a file, a log, a commit or a message, and never asked for in a message. Tests that
-  need them skip when they are missing.
+- **The Telegram api_id and api_hash:** each user brings their own, typed into Settings > Telegram and
+  kept encrypted on the Atari; a release carries none (DESIGN decision 11, decided 13 Dec 2026). The
+  project's own, for the rigs and live checks, is read only from the environment (`TG_API_ID`,
+  `TG_API_HASH`), never written to a file, a log, a commit or a message, and never asked for in a
+  message. Tests that need them skip when they are missing.
 - **The TL schema is pinned:** `src/net/telegram/schema/PIN` names TDLib's commit and layer.
   `tl_gen.c` and `tl_gen.h` are written by `tools/telegram/tlgen.py` (committed, and a build
   writes them again byte for byte); the calls EChat uses are in `tools/telegram/tl-subset.txt`.
