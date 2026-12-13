@@ -5,6 +5,7 @@
 common/tests/speed/speed.py:
 
     speed.py WORK [MACHINE...]     (default: Falcon-4:16 Falcon-4:256 TT:mono)
+    AERA_WITH_NVDI=1 speed.py WORK Falcon-4:256   (the gate's reference 256-colour row, with NVDI)
 
 EChat runs only on the TT and the Falcon (a 68030: TLS.OVL), so there is no
 ST here. XDISPLAY (the environment) names the display, else :93.
@@ -118,7 +119,9 @@ class Run:
     """one machine's run: the family's Rig, and what each row proved"""
 
     def __init__(self, work, spec, display):
-        self.r = speed.Rig(os.path.join(work, spec.replace(":", "_")), spec, display=display)
+        nvdi = os.environ.get("AERA_WITH_NVDI") == "1" and spec.startswith("Falcon")
+        self.r = speed.Rig(os.path.join(work, spec.replace(":", "_") + ("_nvdi" if nvdi else "")), spec, nvdi=nvdi,
+                           display=display)
         self.fifo = os.path.join(self.r.work, "cmd.fifo")
         self.faults = []
 
@@ -185,7 +188,10 @@ def run(work, spec, display, port):
     try:
         for name in os.listdir(hd):
             s, d = os.path.join(hd, name), os.path.join(r.hd, name)
-            (shutil.copytree if os.path.isdir(s) else shutil.copy)(s, d)
+            if os.path.isdir(s):
+                shutil.copytree(s, d, dirs_exist_ok=True)   # (NVDI's BTFONTS may be there already)
+            else:
+                shutil.copy(s, d)
         shutil.copy(PRG, os.path.join(r.hd, "ECHAT.PRG"))
         # the whole screen in Hatari's window, one pixel for one: the clicks
         # are at the Atari's places (the TT's mono 1280 x 960 was cut to
