@@ -1235,7 +1235,9 @@ static void photo_answer(ECN *n, TLR *r)
 	if (!n->dl_on)
 		return;
 	if (tl_open(&o, r, TLT_upload_File) || o.ctor != TLC_upload_file) {
-		photo_failed(n, "the photo came in a way EChat can't take");
+		/* upload.fileCdnRedirect: a big group's photo from Telegram's CDN (DESIGN 3.5), not yet */
+		photo_failed(n, o.ctor == TLC_upload_fileCdnRedirect ? "photos from Telegram's CDN come in a later EChat" :
+			     "the photo came in a way EChat can't take");
 		return;
 	}
 	tl_field(&o, TLF_upload_file_bytes);

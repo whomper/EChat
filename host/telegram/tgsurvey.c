@@ -182,7 +182,7 @@ static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, 
 #define CHATS 200
 static char chat[CHATS][ECN_ID];
 static int nchat;
-static long msgs, photo_msgs, asked, got, failed, baseline, progressive, other, bytes;
+static long msgs, photo_msgs, asked, got, failed, cdn, baseline, progressive, other, bytes;
 static long biggest, smallest = -1;
 static unsigned long t_asked[CHATS * 8], t_sum, t_max;
 static int pending;
@@ -335,6 +335,7 @@ int main(int argc, char **argv)
 				pending--;
 				if (!ev.data) {
 					failed++;
+					cdn += strstr(ev.text, "CDN") != 0;
 					continue;
 				}
 				got++;
@@ -370,7 +371,8 @@ int main(int argc, char **argv)
 	}
 out:
 	printf("\ntgsurvey: %d chats read, %ld messages, %ld with a photo\n", next, msgs, photo_msgs);
-	printf("  the chat size ('m'): %ld asked for, %ld came, %ld failed\n", asked, got, failed);
+	printf("  the chat size ('m'): %ld asked for, %ld came, %ld failed (%ld of them from the CDN)\n", asked, got,
+	       failed, cdn);
 	printf("  baseline %ld, progressive %ld, other %ld\n", baseline, progressive, other);
 	if (got)
 		printf("  bytes: %ld on average, %ld to %ld; fetched in %lu ms on average, %lu at most\n",
