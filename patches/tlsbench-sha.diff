@@ -1,0 +1,43 @@
+diff --git a/common/tests/tlsbench/tlsbench.c b/common/tests/tlsbench/tlsbench.c
+index bd3ecff..60bb9fb 100644
+--- a/common/tests/tlsbench/tlsbench.c
++++ b/common/tests/tlsbench/tlsbench.c
+@@ -228,6 +228,38 @@ int main(void)
+ 		report("iged", pf_ms() - t, sum(buf, REC));
+ 	}
+ 
++	{
++		/* scratch (not committed): TLS.OVL 1.31's SHA-256 in pieces */
++		TLSC_SHA256 st;
++		unsigned char hsh[32];
++		long k;
++		fill();
++		t = pf_ms();
++		tlsc_sha256_begin(&st);
++		for (i = 0; i < REPS; i++)
++			tlsc_sha256_update(&st, buf, REC);
++		tlsc_sha256_end(&st, hsh);
++		report("sha16k", pf_ms() - t, sum(hsh, 32));
++		t = pf_ms();
++		tlsc_sha256_begin(&st);
++		for (i = 0; i < REPS; i++)
++			for (k = 0; k < REC; k += 1024)
++				tlsc_sha256_update(&st, buf + k, 1024);
++		tlsc_sha256_end(&st, hsh);
++		report("sha1k", pf_ms() - t, sum(hsh, 32));
++		t = pf_ms();
++		tlsc_sha256_begin(&st);
++		for (i = 0; i < REPS; i++)
++			for (k = 0; k < REC; k += 64)
++				tlsc_sha256_update(&st, buf + k, 64);
++		tlsc_sha256_end(&st, hsh);
++		report("sha64", pf_ms() - t, sum(hsh, 32));
++		t = pf_ms();
++		tlsc_sha256(buf, REC, buf, REC, buf, REC, hsh);
++		tlsc_sha256(buf, REC, buf, REC, buf, REC, hsh);
++		tlsc_sha256(buf, REC, buf, REC, 0, 0, hsh);
++		report("sha1sh", pf_ms() - t, sum(hsh, 32));
++	}
+ 	say("TLB done");
+ 	return 0;
+ }
