@@ -848,6 +848,20 @@ static void heb_runs(short x, short y, const char *s, short n)
 	}
 }
 
+/* 1 on a TT under its own TOS (3.0x): there its raster copy of a box ORed
+   onto itself a pixel to the right (text_fx's bold) comes out wrong where
+   the text ends in the middle of a 16-pixel word: the last letter a
+   dotted pattern ("Chats", the About box's "Created by" line on TT:mono;
+   the strike's pixels are right). Bold there is the text struck again a
+   pixel to the right, the same pixels on the white it is drawn on */
+static short bold_strike_only(void)
+{
+	static short known = -1;
+	if (known < 0)
+		known = (short)((get_cookie(0x5F4D4348L) >> 16) == 2 && !get_cookie(0x4E564449L));	/* '_MCH' TT, 'NVDI' */
+	return known;
+}
+
 /* in transparent mode (every bold caller's). Bold is never vst_effects'
    here, where text sits in cells: NVDI widens each letter by a pixel or
    more, out of its cell (EHypView, from a photo, 27 Oct 2026). Black
@@ -856,7 +870,7 @@ static void heb_runs(short x, short y, const char *s, short n)
    (text_bold_strike); the guidelines' Speed, text */
 static void text(short x, short y, const char *s, short n, short fx, short color)
 {
-	short fast = color == 1 && text_fx_fast(fx, 1), bold = fx & 1;
+	short fast = color == 1 && text_fx_fast(fx, 1) && (!(fx & 1) || !bold_strike_only()), bold = fx & 1;
 	vst_effects(vh, fx & ~1);
 	vst_color(vh, color);
 	if (n > 0 && heb_mode != HM_MAP && has_heb(s, n)) {
@@ -902,7 +916,10 @@ static void text_white(short x, short y, const char *s, short n, short fx, short
 		   text() has them */
 		vst_effects(vh, 0);
 		vst_color(vh, 1);
-		text_fx(vh, x, y, s, n, 1, 1);
+		if (bold_strike_only())
+			text_bold_strike(vh, x, y, s, n);
+		else
+			text_fx(vh, x, y, s, n, 1, 1);
 		vswr_mode(vh, 2);	/* as text(): text_fx may leave it replace */
 	}
 }
@@ -2942,8 +2959,11 @@ static PHOTO *ph_entry(const char *id)
    VDI (vr_trnfm, once): no pass a pen */
 static short ph_make(const char *id, short w, short h, const PIC *p, const unsigned char *pens)
 {
+	static unsigned long spread[16];	/* a nibble's 4 bits, a byte apart */
 	short wpl = (short)((w + 15) / 16), x, y, b, y0;
-	short step = w > 320 ? 4 : 16;		/* the band's rows: a wide picture's in shorter turns */
+	/* the band's rows: some 2000 pixels, a stock Falcon's 10 ms or so, a
+	   turn's chance after each (a box's 240 x 16 at once took 40 ms) */
+	short step = w >= 1000 ? 1 : w <= 125 ? 16 : (short)(2000 / w);	/* (std: 16 rows at most) */
 	long bits = planes <= 8 ? planes : ph_fmt() ? ph_fmt()->bytes * 8 : 16;
 	long n = (long)wpl * 2 * h * bits;
 	unsigned short *std = 0;
@@ -2971,6 +2991,9 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 	   chance between bands (pic_poll's: the entry may go meanwhile) */
 	if (!(std = malloc((size_t)wpl * 2 * 16 * planes)))
 		return 0;
+	if (!spread[1])
+		for (b = 1; b < 16; b++)
+			spread[b] = (b & 1 ? 1UL : 0) | (b & 2 ? 1UL << 8 : 0) | (b & 4 ? 1UL << 16 : 0) | (b & 8 ? 1UL << 24 : 0);
 	for (y0 = 0; y0 < h; y0 += step) {
 		short band = h - y0 < step ? h - y0 : step;
 		long plane = (long)wpl * band;		/* words a plane, in the band */
@@ -2979,16 +3002,26 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 			const unsigned char *r = pens + (long)(y0 + y) * w;
 			unsigned short *row = std + (long)y * wpl;
 			for (x = 0; x < w; x += 16) {
-				unsigned short word[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, bit = 0x8000;
+				/* each pen's bits spread a byte apart (spread[]), 8
+				   pixels shifted in: a plane's 8 bits in each byte of
+				   lo (pens' bits 0-3) and hi (4-7), the first pixel's
+				   on top; twice for the 16 of a word (a pixel's own
+				   bits one at a time took 12 us a pixel) */
+				unsigned long lo[2] = { 0, 0 }, hi[2] = { 0, 0 };
 				short k, end = w - x < 16 ? w - x : 16;
-				for (k = 0; k < end; k++, bit >>= 1) {
-					unsigned char v = r[x + k];
-					for (b = 0; v; b++, v >>= 1)
-						if (v & 1)
-							word[b] |= bit;
+				const unsigned char *px = r + x;
+				for (k = 0; k < 16; k++) {
+					unsigned char v = k < end ? px[k] : 0;
+					short g = k >> 3;
+					lo[g] = lo[g] << 1 | spread[v & 15];
+					hi[g] = hi[g] << 1 | spread[v >> 4];
 				}
-				for (b = 0; b < planes; b++)
-					row[(long)b * plane + (x >> 4)] = word[b];
+				for (b = 0; b < planes; b++) {
+					unsigned long *q = b < 4 ? lo : hi;
+					short sh = (short)((b & 3) * 8);
+					row[(long)b * plane + (x >> 4)] =
+						(unsigned short)(((q[0] >> sh) & 0xFF) << 8 | ((q[1] >> sh) & 0xFF));
+				}
 			}
 		}
 		if (pic_poll && !pic_poll()) {
@@ -3081,7 +3114,7 @@ static void ph_rows_dirty(const char *id)
    stack is freed once it has ended. The longest stretch without an event
    call while a photo is in work is kept for the rigs' line (the
    guidelines' Speed: AESGAP) ---- */
-#define PH_SLICE 30
+#define PH_SLICE 10	/* (the turn's own work after it, the services' and the drawing's, some 25 ms) */
 #define PH_STACK 8192			/* (a photo's work used 1.5 KB of it: the rigs' "photo stack" line) */
 static char *ph_stack;
 static unsigned long ph_last, ph_gap;
@@ -3124,6 +3157,36 @@ static int ph_poll(void)
 static short ph_ovl = -1;
 static char ph_near[160];
 static long ph_key;
+/* PIC.OVL's load, its first step (about 100 ms of a stock Falcon): a turn
+   of its own, as TLS.OVL's (net_begin), in the services' place in the
+   event loop's turn (ui_turn), "Loading the picture viewer..." on the
+   screen first. 1 asked for by ph_work; 2 done this turn (ph_work then
+   leaves the turn as it is: no decode slice in it) */
+static short ph_ovl_due, ph_ovl_loaded;
+/* the next turn without the services' step (ui_turn): PIC.OVL's steps after
+   its load and a photo's first slice (the decoder's set-up) each in a turn
+   of their own, not after a packet's work */
+static short ph_quiet;
+
+static void ph_ovl_load(void)
+{
+	char was[sizeof(status)];
+	unsigned long t;
+	strlcpy_(was, status, sizeof(was));
+	set_status("Loading the picture viewer...");
+	flush_dirty();
+	graf_mouse(BUSYBEE, 0);
+	aes_profile_tag("photo PIC.OVL load");	/* (the speed rig's line of its own) */
+	t = pf_ms();
+	ph_ovl = (short)pic_ovl_step(&ph_pal, ph_near, ph_key);
+	NF_LINE("ECHAT photo PIC.OVL load in %lu ms\n", pf_ms() - t);
+	graf_mouse(ARROW, 0);
+	ph_ovl_loaded = 1;
+	ph_ovl_due = 2;
+	ph_quiet = 1;		/* (the status line put back, in a turn of its own too) */
+	if (!strcmp(status, "Loading the picture viewer..."))
+		set_status(was);
+}
 
 static void ph_pal_ready(void)
 {
@@ -3185,7 +3248,7 @@ static PIC *pic_enlarge(const PIC *q, short w, short h)
 		short y0 = (short)(f >> 5), a = (short)(f & 31);
 		const unsigned short *r0 = across + (long)y0 * w, *r1 = y0 + 1 < q->h ? r0 + w : r0;
 		unsigned short *o = p->px + (long)y * w;
-		if ((y & 3) == 3 && pic_poll && !pic_poll()) {
+		if (pic_poll && !pic_poll()) {	/* (4 rows of 240 took 20 ms) */
 			free(across);
 			pic_free(p);
 			return 0;
@@ -3312,6 +3375,7 @@ static void ph_job(void *arg)
 		free(ph_in.jpg);	/* (the viewer's are kept for Save: v_jpg) */
 	ph_in.jpg = 0;
 	t1 = pf_ms();
+	ph_poll();		/* (a turn's chance between the steps: each its own set-up) */
 	if (p && planes <= 8 && !ph_stop && (pens || (pens = malloc((size_t)w * h)) != 0)) {
 		dsp = ph_ovl == 1 && pic_ovl_dither(p, &ph_pal, pens);
 		if (!dsp && !pic_dither(p, &ph_pal, pens)) {
@@ -3320,6 +3384,7 @@ static void ph_job(void *arg)
 		}
 	}
 	t2 = pf_ms();
+	ph_poll();
 	if (p && pens) {
 		pic_free(p);		/* (the pens are all ph_make needs: its memory back first) */
 		p = 0;
@@ -3386,6 +3451,10 @@ static void ph_work(void)
 	static short dsp_asked;
 	PHOTO *e = 0;
 	short i;
+	if (ph_ovl_due == 2) {
+		ph_ovl_due = 0;
+		return;		/* (PIC.OVL's load's turn: nothing more in it) */
+	}
 	if (ph_busy) {
 		ph_resume();
 		return;
@@ -3405,7 +3474,17 @@ static void ph_work(void)
 	}
 	if (planes <= 8) {
 		ph_pal_ready();
+		if (ph_ovl < 0 && !ph_ovl_loaded) {
+			ph_ovl_due = 1;	/* (the next turn's, ui_turn) */
+			return;
+		}
 		if (ph_ovl < 0) {
+			static short armed;
+			if (!armed) {
+				armed = ph_quiet = 1;	/* (the step the next turn's: ph_quiet) */
+				return;
+			}
+			armed = 0;
 			aes_profile_tag("photo PIC.OVL");
 			ph_ovl = (short)pic_ovl_step(&ph_pal, ph_near, ph_key);
 			if (ph_ovl < 0)
@@ -3434,7 +3513,10 @@ static void ph_work(void)
 	ph_stop = 0;
 	ph_gap = 0;
 	NF_LINE("ECHAT photo start %s %s\n", cur_id, ph_in.id);
-	ph_resume();
+	/* its first slice the next turn's, a turn of its own (ph_quiet): not
+	   after whatever this turn did (the viewer's bytes taken, its window
+	   drawn) */
+	ph_quiet = 1;
 }
 
 /* the photos wanted since the last turn asked for (at most PH_N: the
@@ -8069,7 +8151,11 @@ static void ui_turn(unsigned long timer)
 	}
 	if (ph_due && !dirty)
 		ph_ask();	/* the photos the last drawing wanted */
-	if (!net_started && !dirty)
+	if (ph_ovl_due == 1)
+		ph_ovl_load();	/* PIC.OVL's load, a turn of its own: no service stepped in it */
+	else if (ph_quiet)
+		ph_quiet = 0;	/* (the photo job's step, after this, a turn of its own) */
+	else if (!net_started && !dirty)
 		net_begin();	/* once the window is drawn: TLS.OVL's load in a turn of its own */
 	else
 		net_turn();

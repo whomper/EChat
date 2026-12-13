@@ -24,13 +24,19 @@ of our own so that the list scrolls. For each machine:
     line, or the screen's pixels: the guidelines' "the speed rig proves
     what it times"). Dialogs are closed with Undo (3.5). The two photos'
     rows (a chat with a photo, the viewer) are sliced jobs: the click's or
-    key's own stretch, and a second row for the turns after it (JOB_030).
+    key's own stretch, and a second row for the turns after it (JOB_030);
+    so is a photo sent (File > Send photo..., the family's file dialog,
+    Return on SEND\\PHOTO.JPG, a JPEG of our own in three 32 KB parts): its
+    turns are those until the status says "Photo sent", each part sealed
+    and sent (the sent photo's own download and decode after it are the
+    row after).
 Where a row's time goes: common/tests/speed/gemprof.py, or Hatari's
 profiler as the family's speed.py says, with build/atari/aprof/echat.elf.
 Screenshots of each step are left in WORK/MACHINE/shots.
 """
 import importlib.util
 import os
+import re
 import shutil
 import sys
 import time
@@ -54,6 +60,11 @@ UNDO, INSERT = 0x61, 0x52
 SCREEN = {"Falcon-4:16": (640, 480), "Falcon-4:256": (640, 480), "TT:mono": (1280, 960)}
 # a menu command or a dialog changes the screen by more than the pointer does
 CHANGED = 2000
+# PIC.OVL's load at the first photo: a turn of its own, tagged so (EChat's
+# ph_ovl_load), after "Loading the picture viewer..." is on the screen. As
+# every overlay's first load in the family, it is one stretch: reported on
+# a line of its own, not held to a sliced job's turns (decided 13 Dec 2026)
+LOAD_TAG = "photo PIC.OVL load"
 
 FIRST = ["Alma", "Ben", "Cleo", "Dov", "Eli", "Fay", "Gil", "Hana", "Ivo", "Jo"]
 LAST = ["Adler", "Brook", "Cole", "Dorn", "Ellis", "Frost", "Grey", "Hale"]
@@ -124,6 +135,7 @@ class Run:
                            display=display)
         self.fifo = os.path.join(self.r.work, "cmd.fifo")
         self.faults = []
+        self.loads = []
 
     def size(self):
         return os.path.getsize(self.r.log)
@@ -160,7 +172,19 @@ class Run:
         r = self.r
         at = self.size()
         before = shutil.copy(r.shot("before"), os.path.join(r.shots, "before-%02d.png" % (r.n + 1)))
+        kept = len(r.results)
         r.act(what, budget, do, job=job)
+        if job:
+            # the overlay's load out of the job's turns: its own line
+            gaps = re.findall(r"AESGAP (\d+) ms ([^\r\n]*)", self.since(at))
+            loads = [int(g) for g, tag in gaps if tag == LOAD_TAG]
+            if loads:
+                rest = [int(g) for g, tag in gaps if tag != LOAD_TAG]
+                del r.results[kept:]
+                r.results.append((what, rest[0] if rest else 0, budget))
+                if len(rest) > 1:
+                    r.results.append((what + ": its turns", max(rest[1:]), speed.JOB_030))
+                self.loads += [(what, ms) for ms in loads]
         after = os.path.join(r.shots, sorted(f for f in os.listdir(r.shots) if f.startswith("%02d-" % r.n))[0])
         why = check(self.since(at), before, after)
         if why:
@@ -180,6 +204,21 @@ def has(text):
     return check
 
 
+def send_photo_file(hd):
+    """SEND\\PHOTO.JPG on the disk (File > Send photo... opens there, the
+    INF's PHOTO_DIR): a pattern of our own, about 90 KB, three of
+    upload.saveFilePart's 32 KB parts (Pillow writes no EXIF)"""
+    import random
+    from PIL import Image
+    rnd = random.Random(7)
+    im = Image.new("RGB", (400, 300))
+    im.putdata([(rnd.randrange(256), (x * 3 + y) & 255, rnd.randrange(256)) for y in range(300) for x in range(400)])
+    os.makedirs(os.path.join(hd, "SEND"), exist_ok=True)
+    path = os.path.join(hd, "SEND", "PHOTO.JPG")
+    im.save(path, "JPEG", quality=90)
+    return os.path.getsize(path)
+
+
 def run(work, spec, display, port):
     hd = sign_in(work, spec, port)
     x = machines.xvfb(display, size="1600x1200x24")   # (the TT's mono screen: 1280 x 960)
@@ -193,6 +232,7 @@ def run(work, spec, display, port):
             else:
                 shutil.copy(s, d)
         shutil.copy(PRG, os.path.join(r.hd, "ECHAT.PRG"))
+        photo_size = send_photo_file(r.hd)
         # the whole screen in Hatari's window, one pixel for one: the clicks
         # are at the Atari's places (the TT's mono 1280 x 960 was cut to
         # 1120 x 800 by Hatari's own limit; a bigger limit doubles a Falcon's)
@@ -280,7 +320,36 @@ def run(work, spec, display, port):
             ru.row("the photo viewer closed (Undo)", speed.WINDOW, lambda: ru.scan(UNDO), has("ECHAT viewer closed"))
         else:
             ru.faults.append("the photo viewer: Dana's photo wasn't shown in its chat")
+        # File > Send photo... (^T) in Dana's chat: the family's file dialog
+        # on SEND\, Down to PHOTO.JPG (not timed), Return sends it
+        if any(l == "ECHAT send photos on" for l in ru.lines(0)):
+            ru.row("Send photo... (the file dialog)", speed.DIALOG, lambda: r.key("ctrl+t"), has("ECHAT geom "))
+            r.key("Down")
+            r.still()
+            at = ru.size()
+
+            def send():
+                r.key("Return")
+                ru.wait(at, lambda l: l in ("ECHAT status Photo sent", "ECHAT status Signed in"), 600)
+            ru.row("a photo sent (%d KB)" % (photo_size // 1024), speed.WINDOW, send,
+                   has("ECHAT status Photo sent"), job=True)
+            # the turns until "Photo sent" are the upload's; those after it
+            # the sent photo's, shown in the chat (downloaded, decoded): a row of their own
+            new = ru.since(at)
+            cut = new.find("ECHAT status Photo sent")
+            if cut >= 0 and r.results[-1][0].endswith(": its turns"):
+                import re
+                up = [int(g) for g in re.findall(r"AESGAP (\d+) ms", new[:cut])][1:]
+                after = [int(g) for g in re.findall(r"AESGAP (\d+) ms", new[cut:])]
+                what, _, budget = r.results.pop()
+                r.results.append((what, max(up) if up else 0, budget))
+                r.results.append(("the sent photo shown: its turns", max(after) if after else 0, budget))
+        else:
+            ru.faults.append("Send photo: the service can't send photos")
         bad = r.report()
+        for what, ms in ru.loads:
+            print("  load  PIC.OVL's first load (%s): %d ms, one stretch of its own, as every overlay's first load"
+                  % (what, ms), flush=True)
         if not any(w.endswith(": its turns") for w, _, _ in r.results):
             ru.faults.append("no sliced job's turns over 20 ms seen (a decode's turns all under the build's floor)")
         print("  %d chats listed" % nrows)
