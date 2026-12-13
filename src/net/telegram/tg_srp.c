@@ -4,6 +4,7 @@
 #include <string.h>
 #include "tg_srp.h"
 #include "mtp_keys.h"
+#include "mtp.h"
 
 enum { ST_PBKDF2 = 1, ST_X, ST_V, ST_A, ST_U, ST_TA, ST_TU, ST_TUX, ST_DONE };
 
@@ -197,7 +198,7 @@ int tg_srp_step(TG_SRP *s, unsigned long budget)
 		return 0;
 	case ST_A:	/* a at random, g_a = g^a, again while g_a is out of range */
 		pad_g(gp, s->g);
-		mc_random(s->a, SRP_A_BYTES);
+		mtp_random(s->a, SRP_A_BYTES);
 		s->a[0] |= 0x80;
 		if (mc_modexp(s->ga, gp, s->a, SRP_A_BYTES, s->p, 256))
 			return fail(s, "the exponentiation failed");

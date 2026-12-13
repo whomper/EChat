@@ -39,6 +39,7 @@ enum { S_IDLE, S_CONNECT, S_KEY, S_ONLINE, S_FAILED };
 #define QLEN 128		/* a chat list's rows at a time, and room besides */
 #define REQS 8
 #define ACKS 64
+#define JOBS 4			/* big answers waiting to be read in slices */
 #define HOMEFILE "TGHOME"		/* the account's data centre, a byte */
 
 /* a request sent and not answered: kept to send again (bad_server_salt) */
@@ -115,6 +116,7 @@ struct ECN {
 	   updates.getDifference gives what came meanwhile */
 	int32_t pts, qts, date, seq;
 	int have_state, state_dirty;
+	int state_due;			/* to be saved now, in a turn of its own (the host's save encrypts) */
 	unsigned long state_saved;		/* moved to the number's DC: the code asked for again there */
 	int qr_on;			/* signing in by a QR code: the token asked again when it ends */
 	unsigned long qr_next;
@@ -161,6 +163,18 @@ struct ECN {
 	int retrying;
 	unsigned char *dl_buf;
 	long dl_len, dl_max;
+	/* big answers (the chat list, a chat's history) read in slices, in
+	   the order they came (tg_chats.h's TG_JOB) */
+	TG_JOB *job[JOBS];
+	uint8_t *jz[JOBS];		/* a job's answer still packed (gzip_packed): unpacked first */
+	size_t jzlen[JOBS];
+	int njob;
+	/* the first job's answer being unpacked, a piece at a time */
+	INFLATE *uz;
+	const uint8_t *uz_in;
+	size_t uz_pos, uz_len;
+	uint8_t *uz_out;
+	size_t uz_n, uz_max;
 };
 
 static const char *setting(const ECN *n, const char *name)
@@ -1507,7 +1521,7 @@ static void read_difference(ECN *n, TLR *r)
 	if (slice)
 		get_difference(n);		/* more to come */
 	else
-		state_save(n, 1);
+		n->state_due = 1;		/* saved in a turn of its own (tg_step) */
 }
 
 static void update_one(ECN *n, TLR *r)
@@ -1651,6 +1665,284 @@ static void emit_chat(void *u, const ECN_CHAT *c)
 	push(n, &ev);
 }
 
+/* ---------------- big answers, read in slices ---------------- */
+
+static void job_error(ECN *n, int what)
+{
+	if (what == TG_JOB_DIFF)
+		say(n, "a difference EChat can't read");	/* (as before: the next one catches up) */
+	else
+		event_text(n, ECN_EV_ERROR, what == TG_JOB_DIALOGS ? "Telegram: a chat list EChat can't read."
+							      : "Telegram: messages EChat can't read.");
+}
+
+static void diff_state(void *u, TLR *r)
+{
+	read_state(u, r);
+}
+
+static void diff_update(void *u, TLR *r)
+{
+	update_one(u, r);
+}
+
+/* a difference read whole: more asked for (a slice), or the state saved */
+static void diff_done(ECN *n, const TG_JOB *j)
+{
+	if (j->o.ctor == TLC_updates_differenceSlice)
+		get_difference(n);		/* more to come */
+	else
+		n->state_due = 1;		/* saved in a turn of its own (tg_step) */
+}
+
+/* an empty or too long difference: nothing to read in slices */
+static void diff_small(ECN *n, TG_JOB *j)
+{
+	TLR *r = &j->r;
+	if (j->o.ctor == TLC_updates_differenceEmpty) {
+		tl_field(&j->o, TLF_updates_differenceEmpty_date);
+		n->date = (int32_t)tlr_int(r);
+		n->seq = (int32_t)tlr_int(r);
+		n->state_dirty = 1;
+	} else if (j->o.ctor == TLC_updates_differenceTooLong) {	/* too much: the chat list and history are asked afresh */
+		tl_field(&j->o, TLF_updates_differenceTooLong_pts);
+		n->pts = (int32_t)tlr_int(r);
+		n->state_dirty = 1;
+	}
+}
+
+/* a job begun on its bytes: 1 with items to read in slices; 0 or -1 (the
+   job then done with) when there are none or they don't fit */
+static int job_start(ECN *n, TG_JOB *j, int what, const uint8_t *data, size_t len, uint8_t *own)
+{
+	int k;
+	if (what == TG_JOB_DIALOGS)
+		n->peers.now = n->h->now() + n->home.m.time_offset;
+	k = tg_job_begin(j, what, data, len, own);
+	j->state = diff_state;
+	j->update = diff_update;
+	if (k < 0)
+		job_error(n, what);
+	else if (!k && what == TG_JOB_DIFF && !j->err)
+		diff_small(n, j);
+	return k;
+}
+
+/* the chat list, a chat's history or a difference: queued to be read in
+   slices (job_slices), its bytes taken (own, malloc'd, or copied from
+   data); read whole at once only when the queue is full or there is no
+   memory */
+static void job_add(ECN *n, int what, const uint8_t *data, size_t len, uint8_t *own)
+{
+	TG_JOB *j = n->njob < JOBS ? malloc(sizeof *j) : 0;
+	if (j && !own && (own = malloc(len ? len : 1)) != 0) {
+		memcpy(own, data, len);
+		data = own;
+	}
+	if (!j || !own) {
+		TLR r;
+		free(j);
+		tlr_init(&r, data, len);
+		if (what == TG_JOB_DIALOGS)
+			n->peers.now = n->h->now() + n->home.m.time_offset;
+		if (what == TG_JOB_DIFF)
+			read_difference(n, &r);
+		else if ((what == TG_JOB_DIALOGS ? tg_read_dialogs(&n->peers, &r, emit_chat, n)
+						 : tg_read_history(&n->peers, &r, emit_msg, n)) < 0)
+			job_error(n, what);
+		free(own);
+		return;
+	}
+	if (job_start(n, j, what, data, len, own) <= 0) {
+		tg_job_free(j);
+		free(j);
+		return;
+	}
+	n->job[n->njob++] = j;
+}
+
+/* a packed answer (gzip_packed) queued: unpacked in a turn of its own
+   (job_slices), then read like the rest; at once when the queue is full */
+static void job_add_packed(ECN *n, int what, const uint8_t *z, size_t len)
+{
+	TG_JOB *j = n->njob < JOBS ? calloc(1, sizeof *j) : 0;
+	uint8_t *copy = j ? malloc(len ? len : 1) : 0;
+	if (!copy) {
+		SBUF b;
+		free(j);
+		sb_init(&b);
+		if (inflate_gzip(z, (long)len, &b, MTP_MAXPACKET * 4L) == 1 && b.len >= 4)
+			job_add(n, what, (uint8_t *)b.s, (size_t)b.len, (uint8_t *)b.s);
+		else
+			event_text(n, ECN_EV_ERROR, "Telegram: a packed answer EChat can't unpack.");
+		return;
+	}
+	memcpy(copy, z, len);
+	j->what = what;
+	j->phase = TG_JOB_DONE;
+	n->jz[n->njob] = copy;
+	n->jzlen[n->njob] = len;
+	n->job[n->njob++] = j;
+}
+
+static void unpack_end(ECN *n)
+{
+	if (n->uz)
+		inflate_close(n->uz);
+	free(n->uz_out);
+	n->uz = 0;
+	n->uz_out = 0;
+	n->uz_n = n->uz_max = 0;
+}
+
+/* the first job in the queue done with: the rest move up */
+static void job_drop(ECN *n)
+{
+	unpack_end(n);
+	tg_job_free(n->job[0]);
+	free(n->job[0]);
+	free(n->jz[0]);
+	n->njob--;
+	memmove(n->job, n->job + 1, sizeof *n->job * (size_t)n->njob);
+	memmove(n->jz, n->jz + 1, sizeof *n->jz * (size_t)n->njob);
+	memmove(n->jzlen, n->jzlen + 1, sizeof *n->jzlen * (size_t)n->njob);
+	n->jz[n->njob] = 0;
+}
+
+/* gzip's wrapper (RFC 1952) taken off: where the DEFLATE data is and the
+   unpacked size the trailer gives; 0, or -1 */
+static int gzip_raw(const uint8_t *in, size_t n, const uint8_t **raw, size_t *rawlen, unsigned long *isize)
+{
+	const uint8_t *p = in, *end = in + n;
+	int flg;
+	if (n < 18 || p[0] != 0x1f || p[1] != 0x8b || p[2] != 8)
+		return -1;
+	flg = p[3];
+	p += 10;
+	if (flg & 4) {				/* FEXTRA */
+		if (end - p < 2)
+			return -1;
+		p += 2 + (p[0] | (p[1] << 8));
+	}
+	if (flg & 8)				/* FNAME */
+		while (p < end && *p++)
+			;
+	if (flg & 16)				/* FCOMMENT */
+		while (p < end && *p++)
+			;
+	if (flg & 2)				/* FHCRC */
+		p += 2;
+	if (p >= end || end - p < 8)
+		return -1;
+	*raw = p;
+	*rawlen = (size_t)(end - p - 8);
+	*isize = end[-4] | (unsigned long)end[-3] << 8 | (unsigned long)end[-2] << 16 | (unsigned long)end[-1] << 24;
+	return 0;
+}
+
+static int unpack_get(void *u, unsigned char *buf, long want)
+{
+	ECN *n = u;
+	size_t k = n->uz_len - n->uz_pos;
+	if (k > (size_t)want)
+		k = (size_t)want;
+	memcpy(buf, n->uz_in + n->uz_pos, k);
+	n->uz_pos += k;
+	return (int)k;
+}
+
+#define UNPACK_PIECE 512L		/* unpacked between looks at the clock */
+
+/* the first job's answer unpacked, a piece at a time for at most about ms
+   (common's inflate_read), and once whole, the job begun */
+static void job_unpack(ECN *n, unsigned ms)
+{
+	TG_JOB *j = n->job[0];
+	unsigned long t0 = n->h->ms();
+	int what = j->what;
+	if (!n->uz) {
+		unsigned long isize;
+		if (gzip_raw(n->jz[0], n->jzlen[0], &n->uz_in, &n->uz_len, &isize) || isize < 4 ||
+		    isize > MTP_MAXPACKET * 4UL || isize / 1032 > n->jzlen[0] ||
+		    (n->uz_out = malloc((size_t)isize)) == 0 || (n->uz = inflate_open(unpack_get, n)) == 0)
+			goto bad;
+		n->uz_pos = n->uz_n = 0;
+		n->uz_max = (size_t)isize;
+	}
+	for (;;) {
+		long want = (long)(n->uz_max - n->uz_n), got;
+		unsigned char more;
+		if (!want) {		/* all the trailer said: the data must end here */
+			if (inflate_read(n->uz, &more, 1) != 0)
+				goto bad;
+			break;
+		}
+		got = inflate_read(n->uz, n->uz_out + n->uz_n, want < UNPACK_PIECE ? want : UNPACK_PIECE);
+		if (got <= 0)
+			goto bad;	/* damaged, or shorter than the trailer said */
+		n->uz_n += (size_t)got;
+		if (n->h->ms() - t0 >= ms)
+			return;
+	}
+	/* whole: the job takes the bytes */
+	{
+		uint8_t *own = n->uz_out;
+		size_t len = n->uz_n;
+		n->uz_out = 0;
+		unpack_end(n);
+		free(n->jz[0]);
+		n->jz[0] = 0;
+		if (job_start(n, j, what, own, len, own) <= 0)
+			job_drop(n);
+	}
+	return;
+bad:
+	event_text(n, ECN_EV_ERROR, "Telegram: a packed answer EChat can't unpack.");
+	job_drop(n);
+}
+
+/* the queued answers read, an item at a time: unpacked and read for at
+   most about half of ms (the host's own work on what is given out comes
+   in the same turn), and once an answer is read whole, its rows (or
+   messages) given out for at most about ms, starting in a turn of their
+   own: the host puts its window in order and draws it once a turn, so
+   as many go together as the slice allows. Only while the event queue
+   has room. */
+static void job_slices(ECN *n, unsigned ms)
+{
+	unsigned long t0 = n->h->ms();
+	unsigned read_ms = ms / 2;
+	while (n->njob) {
+		TG_JOB *j = n->job[0];
+		int k, was = j->phase;
+		if (n->jz[0]) {
+			job_unpack(n, read_ms);
+			return;		/* the reading begins in a turn of its own */
+		}
+		if (n->qn >= QLEN - 1)
+			return;		/* the host polls them first */
+		k = tg_job_step(j, &n->peers, emit_chat, emit_msg, n);
+		if (k <= 0) {
+			if (k < 0)
+				job_error(n, j->what);
+			else if (j->what == TG_JOB_DIFF)
+				diff_done(n, j);
+			job_drop(n);
+			return;		/* the next answer in a turn of its own */
+		}
+		if (was != TG_JOB_EMIT && (j->phase == TG_JOB_EMIT || n->h->ms() - t0 >= read_ms))
+			return;		/* the giving out starts a turn of its own */
+		if (was == TG_JOB_EMIT && n->h->ms() - t0 >= ms)
+			return;
+	}
+}
+
+static void jobs_free(ECN *n)
+{
+	while (n->njob)
+		job_drop(n);
+}
+
 /* ---------------- what comes ---------------- */
 
 static int tg_list(ECN *n, int off, int cnt);
@@ -1699,6 +1991,14 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 			uint32_t len;
 			const uint8_t *z = tlr_bytes(r, &len);
 			int kind = q->kind;
+			if (z && (kind == R_DIALOGS || kind == R_HISTORY || kind == R_DIFF)) {
+				/* unpacked in turns of their own, then read in slices */
+				q->kind = R_NONE;
+				c->inited = 1;
+				job_add_packed(n, kind == R_DIALOGS ? TG_JOB_DIALOGS : kind == R_HISTORY ? TG_JOB_HISTORY
+								  : TG_JOB_DIFF, z, len);
+				break;
+			}
 			sb_init(&b);
 			if (z && inflate_gzip(z, (long)len, &b, MTP_MAXPACKET * 4L) == 1 && b.len >= 4) {
 				TLR u;
@@ -1708,16 +2008,7 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				u.p -= 4;		/* the readers take the object from its id */
 				q->kind = R_NONE;
 				c->inited = 1;
-				if (kind == R_DIALOGS) {
-					n->peers.now = n->h->now() + n->home.m.time_offset;
-					if (tg_read_dialogs(&n->peers, &u, emit_chat, n) < 0)
-						event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
-				} else if (kind == R_DIFF) {
-					read_difference(n, &u);
-				} else if (kind == R_HISTORY) {
-					if (tg_read_history(&n->peers, &u, emit_msg, n) < 0)
-						event_text(n, ECN_EV_ERROR, "Telegram: messages EChat can't read.");
-				} else if (kind == R_SEND) {
+				if (kind == R_SEND) {
 					updates(n, &u, sent_find(n, q->random_id));
 				} else if (kind == R_FILE) {
 					photo_answer(n, &u);
@@ -1770,22 +2061,19 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 			} else if (kind >= R_SENDCODE && kind <= R_CHECKPW) {
 				r->p -= 4;
 				sign_in_answer(n, kind, inner, r);
-			} else if (kind == R_DIALOGS) {
-				r->p -= 4;
-				n->peers.now = n->h->now() + n->home.m.time_offset;
-				if (tg_read_dialogs(&n->peers, r, emit_chat, n) < 0)
-					event_text(n, ECN_EV_ERROR, "Telegram: a chat list EChat can't read.");
+			} else if (kind == R_DIALOGS || kind == R_HISTORY) {
+				r->p -= 4;		/* copied: the packet goes once handled */
+				job_add(n, kind == R_DIALOGS ? TG_JOB_DIALOGS : TG_JOB_HISTORY, r->p,
+					(size_t)(r->end - r->p), 0);
+				r->p = r->end;
 			} else if (kind == R_STATE) {
 				r->p -= 4;
 				read_state(n, r);
-				state_save(n, 1);
+				n->state_due = 1;	/* saved in a turn of its own (tg_step) */
 			} else if (kind == R_DIFF) {
-				r->p -= 4;
-				read_difference(n, r);
-			} else if (kind == R_HISTORY) {
-				r->p -= 4;
-				if (tg_read_history(&n->peers, r, emit_msg, n) < 0)
-					event_text(n, ECN_EV_ERROR, "Telegram: messages EChat can't read.");
+				r->p -= 4;		/* copied: the packet goes once handled */
+				job_add(n, TG_JOB_DIFF, r->p, (size_t)(r->end - r->p), 0);
+				r->p = r->end;
 			} else if (kind == R_SEND) {
 				r->p -= 4;
 				updates(n, r, sent_find(n, q->random_id));
@@ -1910,6 +2198,8 @@ static void tg_destroy(ECN *n)
 		tg_link_free(&n->home.lp);
 	file_close(n);
 	memset(&n->file.m, 0, sizeof n->file.m);
+	jobs_free(n);
+	mtp_pool_wipe();
 	tg_peers_free(&n->peers);
 	if (n->srp) {
 		tg_srp_wipe(n->srp);
@@ -2233,6 +2523,21 @@ static void file_step(ECN *n, unsigned ms)
 static void tg_step(ECN *n, unsigned ms)
 {
 	now_host = n->h;
+	/* turns of their own, which do nothing else: the random pool filled
+	   (one call to TLS.OVL), then the big answers read a slice at a time */
+	if (mtp_pool_low() && n->home.state != S_IDLE) {
+		mtp_pool_fill();
+		return;
+	}
+	if (n->state_due) {
+		n->state_due = 0;
+		state_save(n, 1);
+		return;
+	}
+	if (n->njob) {
+		job_slices(n, ms ? ms : 20);
+		return;
+	}
 	if (n->home.state == S_FAILED && n->retry_at && (long)(n->h->ms() - n->retry_at) >= 0) {
 		n->retry_at = 0;
 		n->home.state = S_CONNECT;
@@ -2347,6 +2652,7 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 static void signed_out(ECN *n)
 {
 	n->signed_in = 0;
+	jobs_free(n);
 	n->have_state = 0;
 	n->pts = n->qts = n->date = n->seq = 0;
 	if (n->h->save) {
@@ -2518,7 +2824,7 @@ static int tg_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 		tlw_int(&w, (uint32_t)atol(reply_to));
 	}
 	tlw_string(&w, text);
-	mc_random(&rid, sizeof rid);
+	mtp_random(&rid, sizeof rid);
 	tlw_long(&w, rid);
 	s->text = malloc(tl + 1);
 	if (!s->text) {
@@ -2653,7 +2959,7 @@ static void up_next(ECN *n)
 		tlw_string(&w, name);
 		tlw_string(&w, "");			/* md5_checksum: optional */
 		tlw_string(&w, n->up_caption);
-		mc_random(&rid, sizeof rid);
+		mtp_random(&rid, sizeof rid);
 		tlw_long(&w, rid);
 		s->text = n->up_caption;		/* the SENT entry takes the caption */
 		n->up_caption = 0;
@@ -2701,7 +3007,7 @@ static int tg_send_photo(ECN *n, const char *chat, const char *path, const char 
 	n->up_size = size;
 	n->up_parts = (int)((size + UP_PART - 1) / UP_PART);
 	n->up_part = 0;
-	mc_random(&n->up_id, sizeof n->up_id);
+	mtp_random(&n->up_id, sizeof n->up_id);
 	n->up_on = 1;
 	up_next(n);
 	return ECN_OK;

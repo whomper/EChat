@@ -154,8 +154,12 @@ static int skip_one(TLR *r, const TLFIELD *f, int depth)
 static int skip_ctor(TLR *r, int c, int depth)
 {
 	const TLCTOR *ct = &tl_ctors[c];
-	uint32_t flags[8];
-	int i;
+	const TLFIELD *f;
+	/* the flags fields read so far: their field index and value (no
+	   constructor has more than a few) */
+	uint32_t fval[8];
+	uint8_t fidx[8];
+	int i, nfl = 0;
 	if (depth > TL_MAXDEPTH) {
 		r->err = 1;
 		return -1;
@@ -164,37 +168,51 @@ static int skip_ctor(TLR *r, int c, int depth)
 		r->err = 1;
 		return -1;
 	}
-	for (i = 0; i < ct->n; i++) {
-		const TLFIELD *f = &tl_fields[ct->first + i];
+	f = &tl_fields[ct->first];
+	for (i = 0; i < ct->n; i++, f++) {
 		if (f->flag != 0xff) {
 			uint32_t fl = 0;
-			int j, k = 0;
-			/* the flag field's value: the flags fields read so far, by index */
-			for (j = 0; j < i && j < 64; j++)
-				if (tl_fields[ct->first + j].kind == K_FLAGS) {
-					if (j == f->flag) {
-						fl = k < 8 ? flags[k] : 0;
-						break;
-					}
-					k++;
+			int j;
+			for (j = 0; j < nfl; j++)
+				if (fidx[j] == f->flag) {
+					fl = fval[j];
+					break;
 				}
 			if (!(fl >> f->bit & 1))
 				continue;
 		}
-		if (f->kind == K_FLAGS) {
-			int k = 0, j;
-			uint32_t v;
-			for (j = 0; j < i; j++)
-				if (tl_fields[ct->first + j].kind == K_FLAGS)
-					k++;
-			v = tlr_int(r);
+		switch (f->vec ? 0 : f->kind) {	/* the common kinds without a call */
+		case K_FLAGS: {
+			uint32_t v = tlr_int(r);
 			if (r->err)
 				return -1;
-			if (k < 8)
-				flags[k] = v;
+			if (nfl < 8) {
+				fidx[nfl] = (uint8_t)i;
+				fval[nfl++] = v;
+			}
 			continue;
 		}
-		if (f->vec) {
+		case K_INT:
+			if (!have(r, 4))
+				return -1;
+			r->p += 4;
+			continue;
+		case K_LONG:
+		case K_DOUBLE:
+			if (!have(r, 8))
+				return -1;
+			r->p += 8;
+			continue;
+		case K_TRUE:
+			continue;
+		case 0:
+			break;
+		default:
+			if (skip_one(r, f, depth + 1))
+				return -1;
+			continue;
+		}
+		{
 			uint32_t n, j;
 			if (f->vec == 1 && tlr_int(r) != TL_VECTOR) {
 				r->err = 1;
@@ -206,13 +224,19 @@ static int skip_ctor(TLR *r, int c, int depth)
 				r->err = 1;
 				return -1;
 			}
+			if (f->kind == K_INT || f->kind == K_LONG || f->kind == K_DOUBLE) {
+				uint32_t sz = f->kind == K_INT ? 4 : 8;
+				if (n > (uint32_t)(r->end - r->p) / sz) {
+					r->err = 1;
+					return -1;
+				}
+				r->p += n * sz;
+				continue;
+			}
 			for (j = 0; j < n; j++)
 				if (skip_one(r, f, depth + 1))
 					return -1;
-			continue;
 		}
-		if (skip_one(r, f, depth + 1))
-			return -1;
 	}
 	return r->err ? -1 : 0;
 }
@@ -262,34 +286,55 @@ int tl_open(TLOBJ *o, TLR *r, int type)
 	return 0;
 }
 
-static int present(TLOBJ *o, const TLFIELD *f)
+static int present(const TLOBJ *o, const TLFIELD *f)
 {
 	int i;
 	if (f->flag == 0xff)
 		return 1;
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < 4 && o->flagfi[i]; i++)
 		if (o->flagfi[i] == f->flag + 1)
 			return o->flags[i] >> f->bit & 1;
 	return 0;
 }
 
-/* step over field number o->next */
-static int step(TLOBJ *o)
+/* step over the fields from o->next up to k (not k itself), the common
+   kinds without a call: a user or a message has some forty fields, most
+   of them flags' trues, ints and longs */
+static int step_to(TLOBJ *o, int k)
 {
-	const TLCTOR *ct = &tl_ctors[o->ctor];
-	const TLFIELD *f = &tl_fields[ct->first + o->next];
+	const TLFIELD *f = &tl_fields[tl_ctors[o->ctor].first + o->next];
 	TLR *r = o->r;
-	if (present(o, f)) {
-		if (f->kind == K_FLAGS) {
+	for (; o->next < k; o->next++, f++) {
+		if (!present(o, f))
+			continue;
+		switch (f->vec ? 0 : f->kind) {
+		case K_TRUE:
+			continue;
+		case K_INT:
+			if (!have(r, 4))
+				return -1;
+			r->p += 4;
+			continue;
+		case K_LONG:
+		case K_DOUBLE:
+			if (!have(r, 8))
+				return -1;
+			r->p += 8;
+			continue;
+		case K_FLAGS: {
 			int i;
 			uint32_t v = tlr_int(r);
+			if (r->err)
+				return -1;
 			for (i = 0; i < 4; i++)
 				if (!o->flagfi[i]) {
 					o->flagfi[i] = o->next + 1;
 					o->flags[i] = v;
 					break;
 				}
-		} else if (f->vec) {
+			continue;
+		}
+		case 0: {
 			uint32_t n, j;
 			if (f->vec == 1 && tlr_int(r) != TL_VECTOR)
 				r->err = 1;
@@ -298,10 +343,15 @@ static int step(TLOBJ *o)
 				r->err = 1;
 			for (j = 0; !r->err && j < n; j++)
 				skip_one(r, f, 1);
-		} else
+			break;
+		}
+		default:
 			skip_one(r, f, 1);
+			break;
+		}
+		if (r->err)
+			return -1;
 	}
-	o->next++;
 	return r->err ? -1 : 0;
 }
 
@@ -313,9 +363,8 @@ int tl_field(TLOBJ *o, int k)
 	ct = &tl_ctors[o->ctor];
 	if (k >= ct->n || k < o->next)
 		return 0;
-	while (o->next < k)
-		if (step(o))
-			return 0;
+	if (o->next < k && step_to(o, k))
+		return 0;
 	return present(o, &tl_fields[ct->first + k]);
 }
 
@@ -323,9 +372,8 @@ int tl_close(TLOBJ *o)
 {
 	if (o->ctor < 0)
 		return -1;
-	while (o->next < tl_ctors[o->ctor].n)
-		if (step(o))
-			return -1;
+	if (o->next < tl_ctors[o->ctor].n && step_to(o, tl_ctors[o->ctor].n))
+		return -1;
 	return o->r->err ? -1 : 0;
 }
 

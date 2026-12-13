@@ -86,4 +86,72 @@ int tg_read_message(TLR *r, TG_MSG *m);
    then each message, newest first, through emit; their number, or -1 */
 int tg_read_history(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const TG_MSG *m), void *u);
 
+/* ---------------- a big answer read in slices ----------------
+   messages.Dialogs or messages.Messages read one item at a time (a dialog,
+   a message, a chat or a user), so that the adapter's step() can stop
+   whenever its slice's time is up ("nothing blocks"). The answer is read
+   in one pass, as it comes: the dialogs (or messages) kept, then the chats
+   and users into the table, then the rows (or messages) given out. */
+enum { TG_JOB_DIALOGS, TG_JOB_HISTORY, TG_JOB_DIFF };
+/* a job's phases: the dialogs, the messages, (a difference's other
+   updates,) the chats, the users read; then the rows (or messages, and a
+   difference's updates) given out */
+enum { TG_JOB_READ, TG_JOB_MSGS, TG_JOB_UPDS, TG_JOB_CHATS, TG_JOB_USERS, TG_JOB_EMIT, TG_JOB_DONE };
+#define TG_JOB_MAX 200			/* rows or messages kept from one answer (Telegram sends 100 at most) */
+
+typedef struct {
+	char kind;
+	uint64_t id;
+	uint32_t top;
+	int unread;
+	unsigned flags;
+} TG_DLG;
+
+/* a dialog's last message, as much as a row needs */
+typedef struct {
+	char kind, from_kind;
+	uint64_t peer, from;
+	uint32_t id;
+	int out;
+	int64_t date;
+	char text[ECN_NAME];
+} TG_LAST;
+
+typedef struct {
+	int what;			/* TG_JOB_... */
+	int phase, err;			/* TG_JOB_READ ... */
+	TLR r;
+	TLOBJ o;			/* the answer's object (o.r points at r: a job isn't moved) */
+	int fd, fm, fc, fu;		/* its fields: dialogs, messages, chats, users */
+	int fup, fst;			/* a difference's: other updates, state */
+	TLR ups;			/* a difference's other updates, given out after its messages */
+	uint32_t nups;
+	uint32_t left;			/* the items left in the vector being read */
+	int max;
+	TG_DLG *dlg;
+	TG_LAST *last;
+	TG_MSG *msg;
+	int ndlg, nlast, nmsg, next;
+	int rows;			/* given out so far */
+	uint8_t *own;			/* the answer's bytes, freed with the job (0: the caller's) */
+	/* a difference (updates.Difference): its state, then each of its other
+	   updates, given to these as the giving out begins and after its
+	   messages (the reader at the object; set them after tg_job_begin) */
+	void (*state)(void *u, TLR *r);
+	void (*update)(void *u, TLR *r);
+} TG_JOB;
+
+/* a job begun on len bytes at data (own: a malloc'd block it frees, or 0):
+   1 with items to read, 0 when there is nothing (not modified; for a
+   difference, an empty or too long one: j->o.ctor says which, j->r at its
+   fields), -1 when the answer doesn't fit. The bytes stay put until
+   tg_job_free. */
+int tg_job_begin(TG_JOB *j, int what, const uint8_t *data, size_t len, uint8_t *own);
+/* one item read, or one row (chat) or message (msg) given out: 1 while
+   there is more, 0 when the job is done (j->rows given out), -1 when the
+   answer doesn't fit */
+int tg_job_step(TG_JOB *j, TG_PEERS *ps, void (*chat)(void *u, const ECN_CHAT *c),
+		void (*msg)(void *u, const TG_MSG *m), void *u);
+void tg_job_free(TG_JOB *j);
+
 #endif

@@ -36,6 +36,49 @@ static void note(MTP *m, const char *msg)
 		m->log(msg);
 }
 
+/* ---------------- the random pool ----------------
+   TLS.OVL's random bytes cost much more for each call than for each byte,
+   so they are drawn a 256-byte block at a time, in a turn of the adapter's
+   own (mtp_pool_fill), and used up by the messages: their ids, padding,
+   nonces. Bytes handed out are wiped and never handed out again; a need
+   the pool can't meet whole is drawn from TLS.OVL at once. */
+static unsigned char pool[MTP_POOL_BLOCK + MTP_POOL_BLOCK / 2];	/* a block, and what is left of the last */
+static size_t pool_pos, pool_len;
+
+void mtp_random(void *out, size_t n)
+{
+	if (pool_len - pool_pos >= n) {
+		memcpy(out, pool + pool_pos, n);
+		memset(pool + pool_pos, 0, n);
+		pool_pos += n;
+	} else {
+		mc_random(out, n);
+	}
+}
+
+int mtp_pool_low(void)
+{
+	return sizeof pool - (pool_len - pool_pos) >= MTP_POOL_BLOCK;
+}
+
+void mtp_pool_fill(void)
+{
+	size_t have = pool_len - pool_pos;
+	if (sizeof pool - have < MTP_POOL_BLOCK)
+		return;
+	memmove(pool, pool + pool_pos, have);
+	memset(pool + have, 0, sizeof pool - have);
+	pool_pos = 0;
+	mc_random(pool + have, MTP_POOL_BLOCK);
+	pool_len = have + MTP_POOL_BLOCK;
+}
+
+void mtp_pool_wipe(void)
+{
+	memset(pool, 0, sizeof pool);
+	pool_pos = pool_len = 0;
+}
+
 void mtp_init(MTP *m, int dc, int test)
 {
 	memset(m, 0, sizeof *m);
@@ -45,7 +88,7 @@ void mtp_init(MTP *m, int dc, int test)
 
 void mtp_new_session(MTP *m)
 {
-	mc_random(&m->session_id, 8);
+	mtp_random(&m->session_id, 8);
 	m->content_sent = 0;
 }
 
@@ -56,7 +99,7 @@ uint64_t mtp_msg_id(MTP *m)
 	int64_t t = m->now() + m->time_offset;
 	uint64_t id;
 	uint32_t frac;
-	mc_random(&frac, 4);
+	mtp_random(&frac, 4);
 	id = (uint64_t)t << 32 | (frac & ~3U);		/* a client's ids are divisible by 4 */
 	if (id <= m->last_msg_id)
 		id = m->last_msg_id + 4;
@@ -178,12 +221,12 @@ static int rsa_pad(MTP *m, const MTP_RSAKEY *key, const unsigned char *data, siz
 	if (n > 144)
 		return fail(m, "RSA_PAD's data too long");
 	memcpy(padded, data, n);
-	mc_random(padded + n, 192 - n);
+	mtp_random(padded + n, 192 - n);
 	for (i = 0; i < 192; i++)
 		rev[i] = padded[191 - i];
 	memset(iv, 0, sizeof iv);
 	for (tries = 0; tries < 20; tries++) {
-		mc_random(temp_key, 32);
+		mtp_random(temp_key, 32);
 		memcpy(with_hash, rev, 192);
 		mc_sha256(temp_key, 32, padded, 192, 0, 0, with_hash + 192);
 		mc_aes_ige(temp_key, iv, with_hash, 224, 1);
@@ -228,7 +271,7 @@ int mtp_key_begin(MTP *m, MTP_KEYJOB *j, int exp_bits)
 	j->exp_bits = exp_bits;
 	m->have_key = 0;
 	/* 1. req_pq_multi */
-	mc_random(j->nonce, 16);
+	mtp_random(j->nonce, 16);
 	tlw_init(&w, body, sizeof body);
 	tlw_int(&w, (uint32_t)TL_req_pq_multi);
 	tlw_raw(&w, j->nonce, 16);
@@ -282,7 +325,7 @@ static int k_reqdh(MTP *m, MTP_KEYJOB *j)
 	TLW w;
 	be_bytes(j->p, pb, &plen);
 	be_bytes(j->q, qb, &qlen);
-	mc_random(j->new_nonce, 32);
+	mtp_random(j->new_nonce, 32);
 	tlw_init(&w, body, sizeof body);
 	tlw_int(&w, (uint32_t)TL_p_q_inner_data_dc);
 	tlw_bytes(&w, j->pqs, j->pqlen);
@@ -369,7 +412,7 @@ static int k_gb(MTP *m, MTP_KEYJOB *j)
 	size_t blen = (size_t)(j->exp_bits + 7) / 8;
 	memset(gbytes, 0, 256);
 	gbytes[255] = (unsigned char)j->g;
-	mc_random(j->b, blen);
+	mtp_random(j->b, blen);
 	j->b[0] |= 0x80 >> ((8 - j->exp_bits % 8) % 8);	/* its top bit set: exactly exp_bits */
 	if (mc_modexp(j->g_b, gbytes, j->b, blen, mtp_dh_prime, 256))
 		return fail(m, "the exponentiation failed");
@@ -395,7 +438,7 @@ static int k_authkey(MTP *m, MTP_KEYJOB *j)
 	mc_sha1(inner, il, 0, 0, plain);
 	memcpy(plain + 20, inner, il);
 	pl = (20 + il + 15) & ~(size_t)15;
-	mc_random(plain + 20 + il, pl - 20 - il);
+	mtp_random(plain + 20 + il, pl - 20 - il);
 	mc_aes_ige(j->key, j->iv, plain, pl, 1);
 	tlw_init(&w, body, sizeof body);
 	tlw_int(&w, (uint32_t)TL_set_client_DH_params);
@@ -548,10 +591,10 @@ int mtp_send(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id)
 	pad = 12 + ((16 - (plain + 12) % 16) % 16);
 	{
 		unsigned char extra;
-		mc_random(&extra, 1);
+		mtp_random(&extra, 1);
 		pad += (size_t)(extra % 4) * 16;	/* a little more, at random */
 	}
-	mc_random(buf + 24 + plain, pad);
+	mtp_random(buf + 24 + plain, pad);
 	plain += pad;
 	mc_sha256(m->auth_key + 88, 32, buf + 24, plain, 0, 0, msg_key_large);
 	mtp_kdf2(m->auth_key, msg_key_large + 8, 0, key, iv);

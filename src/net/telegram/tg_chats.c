@@ -68,93 +68,113 @@ static void read_string(TLR *r, char *out, size_t max)
 		copy_utf8(out, max, (const char *)s, n);
 }
 
-int tg_read_users(TG_PEERS *ps, TLR *r)
+/* one User into the table: 0, or -1 when it doesn't fit */
+static int read_user(TG_PEERS *ps, TLR *r)
 {
-	uint32_t i, count;
-	if (tlr_int(r) != VECTOR)
+	TLOBJ o;
+	TG_PEER *p;
+	uint64_t id;
+	int self;
+	if (tl_open(&o, r, TLT_User))
 		return -1;
-	count = tlr_int(r);
-	for (i = 0; i < count && !r->err; i++) {
-		TLOBJ o;
-		TG_PEER *p;
-		uint64_t id;
-		int self;
-		if (tl_open(&o, r, TLT_User))
-			return -1;
-		if (o.ctor != TLC_user) {
-			tl_close(&o);
-			continue;
+	if (o.ctor != TLC_user)
+		return tl_close(&o);
+	self = tl_field(&o, TLF_user_self);
+	tl_field(&o, TLF_user_id);
+	id = tlr_long(r);
+	tl_took(&o);
+	p = put(ps, 'u', id);
+	p->self = (char)self;
+	if (tl_field(&o, TLF_user_access_hash)) {
+		p->hash = tlr_long(r);
+		tl_took(&o);
+	}
+	if (tl_field(&o, TLF_user_first_name)) {
+		read_string(r, p->name, sizeof p->name);
+		tl_took(&o);
+	}
+	if (tl_field(&o, TLF_user_last_name)) {
+		char last[ECN_NAME];
+		size_t k = strlen(p->name);
+		read_string(r, last, sizeof last);
+		tl_took(&o);
+		if (last[0] && k + 1 < sizeof p->name) {
+			if (k)
+				p->name[k++] = ' ';
+			copy_utf8(p->name + k, sizeof p->name - k, last, strlen(last));
 		}
-		self = tl_field(&o, TLF_user_self);
-		tl_field(&o, TLF_user_id);
+	}
+	if (!p->name[0])
+		strcpy(p->name, "Deleted account");
+	return tl_close(&o);
+}
+
+/* one Chat into the table: 0, or -1 when it doesn't fit */
+static int read_chat(TG_PEERS *ps, TLR *r)
+{
+	TLOBJ o;
+	TG_PEER *p = 0;
+	if (tl_open(&o, r, TLT_Chat))
+		return -1;
+	if (o.ctor == TLC_chat) {
+		tl_field(&o, TLF_chat_id);
+		p = put(ps, 'g', tlr_long(r));
+		tl_took(&o);
+		tl_field(&o, TLF_chat_title);
+		read_string(r, p->name, sizeof p->name);
+		tl_took(&o);
+	} else if (o.ctor == TLC_channel) {
+		int broadcast = tl_field(&o, TLF_channel_broadcast);
+		uint64_t id;
+		tl_field(&o, TLF_channel_id);
 		id = tlr_long(r);
 		tl_took(&o);
-		p = put(ps, 'u', id);
-		p->self = (char)self;
-		if (tl_field(&o, TLF_user_access_hash)) {
+		p = put(ps, broadcast ? 'b' : 's', id);
+		p->kind = broadcast ? 'b' : 's';
+		if (tl_field(&o, TLF_channel_access_hash)) {
 			p->hash = tlr_long(r);
 			tl_took(&o);
 		}
-		if (tl_field(&o, TLF_user_first_name)) {
-			read_string(r, p->name, sizeof p->name);
-			tl_took(&o);
-		}
-		if (tl_field(&o, TLF_user_last_name)) {
-			char last[ECN_NAME];
-			size_t k = strlen(p->name);
-			read_string(r, last, sizeof last);
-			tl_took(&o);
-			if (last[0] && k + 1 < sizeof p->name) {
-				if (k)
-					p->name[k++] = ' ';
-				copy_utf8(p->name + k, sizeof p->name - k, last, strlen(last));
-			}
-		}
-		if (!p->name[0])
-			strcpy(p->name, "Deleted account");
-		if (tl_close(&o))
-			return -1;
+		tl_field(&o, TLF_channel_title);
+		read_string(r, p->name, sizeof p->name);
+		tl_took(&o);
 	}
+	return tl_close(&o);
+}
+
+/* a vector's head: its count, checked against the bytes left (every item
+   takes 4 or more); 0, or -1 */
+static int vector_head(TLR *r, uint32_t *count)
+{
+	if (tlr_int(r) != VECTOR)
+		return -1;
+	*count = tlr_int(r);
+	if (r->err || *count > (uint32_t)(r->end - r->p) / 4) {
+		r->err = 1;
+		return -1;
+	}
+	return 0;
+}
+
+int tg_read_users(TG_PEERS *ps, TLR *r)
+{
+	uint32_t i, count;
+	if (vector_head(r, &count))
+		return -1;
+	for (i = 0; i < count; i++)
+		if (read_user(ps, r))
+			return -1;
 	return r->err ? -1 : 0;
 }
 
 int tg_read_chats(TG_PEERS *ps, TLR *r)
 {
 	uint32_t i, count;
-	if (tlr_int(r) != VECTOR)
+	if (vector_head(r, &count))
 		return -1;
-	count = tlr_int(r);
-	for (i = 0; i < count && !r->err; i++) {
-		TLOBJ o;
-		TG_PEER *p = 0;
-		if (tl_open(&o, r, TLT_Chat))
+	for (i = 0; i < count; i++)
+		if (read_chat(ps, r))
 			return -1;
-		if (o.ctor == TLC_chat) {
-			tl_field(&o, TLF_chat_id);
-			p = put(ps, 'g', tlr_long(r));
-			tl_took(&o);
-			tl_field(&o, TLF_chat_title);
-			read_string(r, p->name, sizeof p->name);
-			tl_took(&o);
-		} else if (o.ctor == TLC_channel) {
-			int broadcast = tl_field(&o, TLF_channel_broadcast);
-			uint64_t id;
-			tl_field(&o, TLF_channel_id);
-			id = tlr_long(r);
-			tl_took(&o);
-			p = put(ps, broadcast ? 'b' : 's', id);
-			p->kind = broadcast ? 'b' : 's';
-			if (tl_field(&o, TLF_channel_access_hash)) {
-				p->hash = tlr_long(r);
-				tl_took(&o);
-			}
-			tl_field(&o, TLF_channel_title);
-			read_string(r, p->name, sizeof p->name);
-			tl_took(&o);
-		}
-		if (tl_close(&o))
-			return -1;
-	}
 	return r->err ? -1 : 0;
 }
 
@@ -202,76 +222,96 @@ static int read_peer(TLR *r, char *kind, uint64_t *id)
 	return tl_close(&o);
 }
 
-/* the dialogs' last messages, as much as a row needs */
-typedef struct {
-	char kind, from_kind;
-	uint64_t peer, from;
-	uint32_t id;
-	int out;
-	int64_t date;
-	char text[ECN_NAME];
-} LAST;
-
-static int read_messages(TLR *r, LAST *m, int max)
+/* one Message, as much as a chat-list row needs: 1 and *l filled, 0 for
+   one left out, -1 when it doesn't fit */
+static int read_last(TLR *r, TG_LAST *l)
 {
-	uint32_t i, count;
+	TLOBJ o;
 	int n = 0;
-	if (tlr_int(r) != VECTOR)
+	if (tl_open(&o, r, TLT_Message))
 		return -1;
-	count = tlr_int(r);
-	for (i = 0; i < count && !r->err; i++) {
-		TLOBJ o;
-		LAST *l = n < max ? &m[n] : 0;
-		if (tl_open(&o, r, TLT_Message))
-			return -1;
-		if (l && o.ctor == TLC_message) {
-			memset(l, 0, sizeof *l);
-			l->out = tl_field(&o, TLF_message_out);
-			tl_field(&o, TLF_message_id);
-			l->id = tlr_int(r);
-			tl_took(&o);
-			if (tl_field(&o, TLF_message_from_id)) {
-				if (read_peer(r, &l->from_kind, &l->from))
-					return -1;
-				tl_took(&o);
-			}
-			tl_field(&o, TLF_message_peer_id);
-			if (read_peer(r, &l->kind, &l->peer))
+	if (o.ctor == TLC_message) {
+		memset(l, 0, sizeof *l);
+		l->out = tl_field(&o, TLF_message_out);
+		tl_field(&o, TLF_message_id);
+		l->id = tlr_int(r);
+		tl_took(&o);
+		if (tl_field(&o, TLF_message_from_id)) {
+			if (read_peer(r, &l->from_kind, &l->from))
 				return -1;
 			tl_took(&o);
-			tl_field(&o, TLF_message_date);
-			l->date = (int32_t)tlr_int(r);
-			tl_took(&o);
-			tl_field(&o, TLF_message_message);
-			read_string(r, l->text, sizeof l->text);
-			tl_took(&o);
-			if (tl_field(&o, TLF_message_media)) {
-				TLR t = *r;
-				uint32_t media = tlr_int(&t);
-				if (!l->text[0])
-					strcpy(l->text, media == (uint32_t)TL_messageMediaPhoto ? "[Photo]" : "[Attachment]");
-			}
-			n++;
-		} else if (l && o.ctor == TLC_messageService) {
-			memset(l, 0, sizeof *l);
-			l->out = tl_field(&o, TLF_messageService_out);
-			tl_field(&o, TLF_messageService_id);
-			l->id = tlr_int(r);
-			tl_took(&o);
-			tl_field(&o, TLF_messageService_peer_id);
-			if (read_peer(r, &l->kind, &l->peer))
-				return -1;
-			tl_took(&o);
-			tl_field(&o, TLF_messageService_date);
-			l->date = (int32_t)tlr_int(r);
-			tl_took(&o);
-			strcpy(l->text, "[A change to the chat]");
-			n++;
 		}
-		if (tl_close(&o))
+		tl_field(&o, TLF_message_peer_id);
+		if (read_peer(r, &l->kind, &l->peer))
 			return -1;
+		tl_took(&o);
+		tl_field(&o, TLF_message_date);
+		l->date = (int32_t)tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_message_message);
+		read_string(r, l->text, sizeof l->text);
+		tl_took(&o);
+		if (tl_field(&o, TLF_message_media)) {
+			TLR t = *r;
+			uint32_t media = tlr_int(&t);
+			if (!l->text[0])
+				strcpy(l->text, media == (uint32_t)TL_messageMediaPhoto ? "[Photo]" : "[Attachment]");
+		}
+		n = 1;
+	} else if (o.ctor == TLC_messageService) {
+		memset(l, 0, sizeof *l);
+		l->out = tl_field(&o, TLF_messageService_out);
+		tl_field(&o, TLF_messageService_id);
+		l->id = tlr_int(r);
+		tl_took(&o);
+		tl_field(&o, TLF_messageService_peer_id);
+		if (read_peer(r, &l->kind, &l->peer))
+			return -1;
+		tl_took(&o);
+		tl_field(&o, TLF_messageService_date);
+		l->date = (int32_t)tlr_int(r);
+		tl_took(&o);
+		strcpy(l->text, "[A change to the chat]");
+		n = 1;
 	}
-	return r->err ? -1 : n;
+	return tl_close(&o) ? -1 : n;
+}
+
+/* one Dialog: 1 and *g filled, 0 for one left out (a folder), -1 when it
+   doesn't fit */
+static int read_dialog(TLR *d, int64_t now, TG_DLG *g)
+{
+	TLOBJ o, ns;
+	if (tl_open(&o, d, TLT_Dialog))
+		return -1;
+	if (o.ctor != TLC_dialog)
+		return tl_close(&o) ? -1 : 0;
+	memset(g, 0, sizeof *g);
+	if (tl_field(&o, TLF_dialog_pinned))
+		g->flags |= ECN_CHAT_PINNED;
+	tl_field(&o, TLF_dialog_peer);
+	if (read_peer(d, &g->kind, &g->id))
+		return -1;
+	tl_took(&o);
+	tl_field(&o, TLF_dialog_top_message);
+	g->top = tlr_int(d);
+	tl_took(&o);
+	tl_field(&o, TLF_dialog_unread_count);
+	g->unread = (int)tlr_int(d);
+	tl_took(&o);
+	tl_field(&o, TLF_dialog_notify_settings);	/* muted: until a time still to come */
+	if (tl_open(&ns, d, TLT_PeerNotifySettings))
+		return -1;
+	if (ns.ctor == TLC_peerNotifySettings && tl_field(&ns, TLF_peerNotifySettings_mute_until)) {
+		int64_t until = (int32_t)tlr_int(d);
+		tl_took(&ns);
+		if (until > now)
+			g->flags |= ECN_CHAT_MUTED;
+	}
+	if (tl_close(&ns))
+		return -1;
+	tl_took(&o);
+	return tl_close(&o) ? -1 : 1;
 }
 
 static void first_line(char *s)
@@ -283,123 +323,52 @@ static void first_line(char *s)
 		}
 }
 
-#define MAXLAST 100
-
-int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *c), void *u)
+/* a dialog as a chat-list row, once the users, chats and last messages are
+   in: 1 and *row filled, 0 for one not listed (a broadcast channel) */
+static int dialog_row(TG_PEERS *ps, const TG_DLG *g, TG_LAST *last, int nlast, ECN_CHAT *row)
 {
-	TLOBJ o;
-	TLR d, m, c;
-	LAST *last;
-	int slice, nlast, rows = 0;
-	uint32_t i, count;
-	if (tl_open(&o, r, TLT_messages_Dialogs))
-		return -1;
-	if (o.ctor != TLC_messages_dialogs && o.ctor != TLC_messages_dialogsSlice)
-		return tl_close(&o) ? -1 : 0;		/* not modified */
-	slice = o.ctor == TLC_messages_dialogsSlice;
-	tl_field(&o, slice ? TLF_messages_dialogsSlice_dialogs : TLF_messages_dialogs_dialogs);
-	d = *r;
-	tl_field(&o, slice ? TLF_messages_dialogsSlice_messages : TLF_messages_dialogs_messages);
-	m = *r;
-	tl_field(&o, slice ? TLF_messages_dialogsSlice_chats : TLF_messages_dialogs_chats);
-	c = *r;
-	tl_field(&o, slice ? TLF_messages_dialogsSlice_users : TLF_messages_dialogs_users);
-	if (r->err || tg_read_users(ps, r) || tg_read_chats(ps, &c))
-		return -1;
-	last = malloc(sizeof *last * MAXLAST);
-	if (!last)
-		return -1;
-	nlast = read_messages(&m, last, MAXLAST);
-	if (nlast < 0 || tlr_int(&d) != VECTOR) {
-		free(last);
-		return -1;
+	TG_PEER *p;
+	int k;
+	for (k = 0; k < nlast; k++)
+		if (last[k].id == g->top && last[k].peer == g->id && last[k].kind == g->kind)
+			break;
+	ps->off_id = g->top;		/* the next page starts after this one */
+	ps->off_kind = g->kind;
+	ps->off_peer = g->id;
+	if (k < nlast)
+		ps->off_date = last[k].date;
+	p = tg_peer(ps, g->kind, g->id);
+	if (p && p->kind == 'b')
+		return 0;		/* a broadcast channel: not in phase 1 */
+	memset(row, 0, sizeof *row);
+	row->flags = g->flags;
+	row->unread = g->unread;
+	tg_chat_id(g->kind, g->id, row->id);
+	strcpy(row->title, p ? p->name : "?");
+	if (g->kind != 'u')
+		row->flags |= ECN_CHAT_GROUP;
+	if (k < nlast) {
+		TG_LAST *l = &last[k];
+		TG_PEER *from = l->from_kind == 'u' ? tg_peer(ps, 'u', l->from) : 0;
+		char name[ECN_NAME];
+		row->time = l->date;
+		first_line(l->text);
+		name[0] = 0;
+		if (l->out)
+			strcpy(name, "You");
+		else if (g->kind != 'u' && from)
+			copy_utf8(name, sizeof name, from->name, strcspn(from->name, " "));
+		if (name[0]) {
+			size_t nk = strlen(name);
+			memcpy(row->preview, name, nk);
+			row->preview[nk++] = ':';
+			row->preview[nk++] = ' ';
+			copy_utf8(row->preview + nk, sizeof row->preview - nk, l->text, strlen(l->text));
+		} else {
+			copy_utf8(row->preview, sizeof row->preview, l->text, strlen(l->text));
+		}
 	}
-	count = tlr_int(&d);
-	for (i = 0; i < count && !d.err; i++) {
-		TLOBJ g;
-		ECN_CHAT row;
-		char kind;
-		uint64_t id;
-		uint32_t top;
-		TG_PEER *p;
-		int k;
-		if (tl_open(&g, &d, TLT_Dialog))
-			break;
-		if (g.ctor != TLC_dialog) {
-			tl_close(&g);
-			continue;
-		}
-		memset(&row, 0, sizeof row);
-		if (tl_field(&g, TLF_dialog_pinned))
-			row.flags |= ECN_CHAT_PINNED;
-		tl_field(&g, TLF_dialog_peer);
-		if (read_peer(&d, &kind, &id))
-			break;
-		tl_took(&g);
-		tl_field(&g, TLF_dialog_top_message);
-		top = tlr_int(&d);
-		tl_took(&g);
-		tl_field(&g, TLF_dialog_unread_count);
-		row.unread = (int)tlr_int(&d);
-		tl_took(&g);
-		tl_field(&g, TLF_dialog_notify_settings);	/* muted: until a time still to come */
-		{
-			TLOBJ ns;
-			if (tl_open(&ns, &d, TLT_PeerNotifySettings))
-				break;
-			if (ns.ctor == TLC_peerNotifySettings && tl_field(&ns, TLF_peerNotifySettings_mute_until)) {
-				int64_t until = (int32_t)tlr_int(&d);
-				tl_took(&ns);
-				if (until > ps->now)
-					row.flags |= ECN_CHAT_MUTED;
-			}
-			if (tl_close(&ns))
-				break;
-		}
-		tl_took(&g);
-		if (tl_close(&g))
-			break;
-		for (k = 0; k < nlast; k++)
-			if (last[k].id == top && last[k].peer == id && last[k].kind == kind)
-				break;
-		ps->off_id = top;		/* the next page starts after this one */
-		ps->off_kind = kind;
-		ps->off_peer = id;
-		if (k < nlast)
-			ps->off_date = last[k].date;
-		p = tg_peer(ps, kind, id);
-		if (p && p->kind == 'b')
-			continue;		/* a broadcast channel: not in phase 1 */
-		tg_chat_id(kind, id, row.id);
-		strcpy(row.title, p ? p->name : "?");
-		if (kind != 'u')
-			row.flags |= ECN_CHAT_GROUP;
-		if (k < nlast) {
-			LAST *l = &last[k];
-			TG_PEER *from = l->from_kind == 'u' ? tg_peer(ps, 'u', l->from) : 0;
-			char name[ECN_NAME];
-			row.time = l->date;
-			first_line(l->text);
-			name[0] = 0;
-			if (l->out)
-				strcpy(name, "You");
-			else if (kind != 'u' && from)
-				copy_utf8(name, sizeof name, from->name, strcspn(from->name, " "));
-			if (name[0]) {
-				size_t nk = strlen(name);
-				memcpy(row.preview, name, nk);
-				row.preview[nk++] = ':';
-				row.preview[nk++] = ' ';
-				copy_utf8(row.preview + nk, sizeof row.preview - nk, l->text, strlen(l->text));
-			} else {
-				copy_utf8(row.preview, sizeof row.preview, l->text, strlen(l->text));
-			}
-		}
-		emit(u, &row);
-		rows++;
-	}
-	free(last);
-	return d.err ? -1 : rows;
+	return 1;
 }
 
 /* the rank of a photo size's letter for each use: the chat wants 'm' (320
@@ -691,45 +660,257 @@ int tg_read_message(TLR *r, TG_MSG *m)
 	return tl_close(&o) ? -1 : 0;
 }
 
+/* ---------------- a big answer read in slices (tg_chats.h) ---------------- */
+
+
+/* the next part's vector: the outer object moved to field k, its head read */
+static int job_vector(TG_JOB *j, int k)
+{
+	tl_took(&j->o);
+	tl_field(&j->o, k);
+	if (j->r.err || vector_head(&j->r, &j->left))
+		return -1;
+	return 0;
+}
+
+static int job_fail(TG_JOB *j)
+{
+	j->phase = TG_JOB_DONE;
+	j->err = 1;
+	return -1;
+}
+
+int tg_job_begin(TG_JOB *j, int what, const uint8_t *data, size_t len, uint8_t *own)
+{
+	int c;
+	memset(j, 0, sizeof *j);
+	j->what = what;
+	j->own = own;
+	tlr_init(&j->r, data, len);
+	j->phase = TG_JOB_DONE;
+	if (tl_open(&j->o, &j->r, what == TG_JOB_DIALOGS ? TLT_messages_Dialogs :
+				  what == TG_JOB_DIFF ? TLT_updates_Difference : TLT_messages_Messages))
+		return j->err = 1, -1;
+	c = j->o.ctor;
+	if (what == TG_JOB_DIFF) {
+		if (c == TLC_updates_difference) {
+			j->fm = TLF_updates_difference_new_messages, j->fup = TLF_updates_difference_other_updates;
+			j->fc = TLF_updates_difference_chats, j->fu = TLF_updates_difference_users;
+			j->fst = TLF_updates_difference_state;
+		} else if (c == TLC_updates_differenceSlice) {
+			j->fm = TLF_updates_differenceSlice_new_messages;
+			j->fup = TLF_updates_differenceSlice_other_updates;
+			j->fc = TLF_updates_differenceSlice_chats, j->fu = TLF_updates_differenceSlice_users;
+			j->fst = TLF_updates_differenceSlice_intermediate_state;
+		} else {
+			return 0;	/* empty, or too long: the caller reads its fields */
+		}
+	} else if (what == TG_JOB_DIALOGS) {
+		if (c == TLC_messages_dialogs) {
+			j->fd = TLF_messages_dialogs_dialogs, j->fm = TLF_messages_dialogs_messages;
+			j->fc = TLF_messages_dialogs_chats, j->fu = TLF_messages_dialogs_users;
+		} else if (c == TLC_messages_dialogsSlice) {
+			j->fd = TLF_messages_dialogsSlice_dialogs, j->fm = TLF_messages_dialogsSlice_messages;
+			j->fc = TLF_messages_dialogsSlice_chats, j->fu = TLF_messages_dialogsSlice_users;
+		} else {
+			return tl_close(&j->o) ? (j->err = 1, -1) : 0;	/* not modified */
+		}
+		tl_field(&j->o, j->fd);
+		if (j->r.err || vector_head(&j->r, &j->left))
+			return job_fail(j);
+		j->max = j->left < TG_JOB_MAX ? (int)j->left : TG_JOB_MAX;
+		j->dlg = malloc(sizeof *j->dlg * (size_t)(j->max ? j->max : 1));
+		j->last = malloc(sizeof *j->last * (size_t)(j->max ? j->max : 1));
+		if (!j->dlg || !j->last)
+			return job_fail(j);
+		j->phase = TG_JOB_READ;
+		return 1;
+	}
+	if (what == TG_JOB_DIFF) {
+		/* its fields set above */
+	} else if (c == TLC_messages_messages) {
+		j->fm = TLF_messages_messages_messages, j->fc = TLF_messages_messages_chats;
+		j->fu = TLF_messages_messages_users;
+	} else if (c == TLC_messages_messagesSlice) {
+		j->fm = TLF_messages_messagesSlice_messages, j->fc = TLF_messages_messagesSlice_chats;
+		j->fu = TLF_messages_messagesSlice_users;
+	} else if (c == TLC_messages_channelMessages) {
+		j->fm = TLF_messages_channelMessages_messages, j->fc = TLF_messages_channelMessages_chats;
+		j->fu = TLF_messages_channelMessages_users;
+	} else {
+		return tl_close(&j->o) ? (j->err = 1, -1) : 0;	/* not modified */
+	}
+	tl_field(&j->o, j->fm);
+	if (j->r.err || vector_head(&j->r, &j->left))
+		return job_fail(j);
+	j->max = j->left < TG_JOB_MAX ? (int)j->left : TG_JOB_MAX;
+	j->msg = malloc(sizeof *j->msg * (size_t)(j->max ? j->max : 1));
+	if (!j->msg)
+		return job_fail(j);
+	j->phase = TG_JOB_MSGS;
+	return 1;
+}
+
+int tg_job_step(TG_JOB *j, TG_PEERS *ps, void (*chat)(void *u, const ECN_CHAT *c),
+		void (*msg)(void *u, const TG_MSG *m), void *u)
+{
+	int k;
+	switch (j->phase) {
+	case TG_JOB_READ:
+		if (!j->left) {
+			if (job_vector(j, j->fm))
+				return job_fail(j);
+			j->phase = TG_JOB_MSGS;
+			return 1;
+		}
+		j->left--;
+		{
+			TG_DLG g;
+			if ((k = read_dialog(&j->r, ps->now, &g)) < 0)
+				return job_fail(j);
+			if (k && j->ndlg < j->max)
+				j->dlg[j->ndlg++] = g;
+		}
+		return 1;
+	case TG_JOB_MSGS:
+		if (!j->left) {
+			if (j->what == TG_JOB_DIFF) {	/* its other updates: where they are, then each passed over */
+				if (job_vector(j, j->fup))
+					return job_fail(j);
+				j->ups = j->r;
+				j->nups = j->left;
+				j->phase = TG_JOB_UPDS;
+				return 1;
+			}
+			if (job_vector(j, j->fc))
+				return job_fail(j);
+			j->phase = TG_JOB_CHATS;
+			return 1;
+		}
+		j->left--;
+		if (j->what == TG_JOB_DIALOGS) {
+			TG_LAST l;
+			if ((k = read_last(&j->r, &l)) < 0)
+				return job_fail(j);
+			if (k && j->nlast < j->max)
+				j->last[j->nlast++] = l;
+		} else {
+			TG_MSG m;
+			if ((k = tg_read_message(&j->r, &m)) < 0)
+				return job_fail(j);
+			if (k && j->nmsg < j->max)
+				j->msg[j->nmsg++] = m;
+		}
+		return 1;
+	case TG_JOB_UPDS:
+		if (!j->left) {
+			if (job_vector(j, j->fc))
+				return job_fail(j);
+			j->phase = TG_JOB_CHATS;
+			return 1;
+		}
+		j->left--;
+		return tl_skip_type(&j->r, TLT_Update) ? job_fail(j) : 1;
+	case TG_JOB_CHATS:
+		if (!j->left) {
+			if (job_vector(j, j->fu))
+				return job_fail(j);
+			j->phase = TG_JOB_USERS;
+			return 1;
+		}
+		j->left--;
+		return read_chat(ps, &j->r) ? job_fail(j) : 1;
+	case TG_JOB_USERS:
+		if (!j->left) {
+			tl_took(&j->o);
+			if (j->what == TG_JOB_DIFF) {	/* its state, read by the caller as the giving out begins */
+				TLR st;
+				tl_field(&j->o, j->fst);
+				st = j->r;
+				if (tl_skip_type(&j->r, TLT_updates_State))
+					return job_fail(j);
+				tl_took(&j->o);
+				if (tl_close(&j->o))
+					return job_fail(j);
+				if (j->state)
+					j->state(u, &st);
+			} else if (tl_close(&j->o)) {
+				return job_fail(j);
+			}
+			j->phase = TG_JOB_EMIT;
+			j->next = 0;
+			return 1;
+		}
+		j->left--;
+		return read_user(ps, &j->r) ? job_fail(j) : 1;
+	case TG_JOB_EMIT:
+		if (j->what == TG_JOB_DIALOGS) {
+			ECN_CHAT row;
+			if (j->next >= j->ndlg)
+				break;
+			if (dialog_row(ps, &j->dlg[j->next++], j->last, j->nlast, &row)) {
+				chat(u, &row);
+				j->rows++;
+			}
+		} else if (j->next < j->nmsg) {
+			msg(u, &j->msg[j->next++]);
+			j->rows++;
+		} else if (j->what == TG_JOB_DIFF && j->nups) {
+			j->nups--;
+			if (j->update)
+				j->update(u, &j->ups);
+			if (j->ups.err)
+				return job_fail(j);
+		} else {
+			break;
+		}
+		return 1;
+	default:
+		return j->err ? -1 : 0;
+	}
+	j->phase = TG_JOB_DONE;
+	return 0;
+}
+
+void tg_job_free(TG_JOB *j)
+{
+	free(j->dlg);
+	free(j->last);
+	free(j->msg);
+	free(j->own);
+	j->dlg = 0;
+	j->last = 0;
+	j->msg = 0;
+	j->own = 0;
+	j->phase = TG_JOB_DONE;
+}
+
+/* a job run whole, at once */
+static int job_whole(int what, TG_PEERS *ps, TLR *r, void (*chat)(void *u, const ECN_CHAT *c),
+		     void (*msg)(void *u, const TG_MSG *m), void *u)
+{
+	TG_JOB *j = malloc(sizeof *j);
+	int k;
+	if (!j)
+		return -1;
+	k = tg_job_begin(j, what, r->p, (size_t)(r->end - r->p), 0);
+	while (k > 0)
+		k = tg_job_step(j, ps, chat, msg, u);
+	k = k < 0 ? -1 : j->rows;
+	r->p = j->r.p;
+	if (j->r.err)
+		r->err = 1;
+	tg_job_free(j);
+	free(j);
+	return k;
+}
+
+int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *c), void *u)
+{
+	return job_whole(TG_JOB_DIALOGS, ps, r, emit, 0, u);
+}
+
 int tg_read_history(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const TG_MSG *m), void *u)
 {
-	TLOBJ o;
-	TLR msgs, c;
-	uint32_t i, count;
-	int n = 0, k;
-	int fm, fc, fu;
-	if (tl_open(&o, r, TLT_messages_Messages))
-		return -1;
-	if (o.ctor == TLC_messages_messages) {
-		fm = TLF_messages_messages_messages, fc = TLF_messages_messages_chats, fu = TLF_messages_messages_users;
-	} else if (o.ctor == TLC_messages_messagesSlice) {
-		fm = TLF_messages_messagesSlice_messages, fc = TLF_messages_messagesSlice_chats;
-		fu = TLF_messages_messagesSlice_users;
-	} else if (o.ctor == TLC_messages_channelMessages) {
-		fm = TLF_messages_channelMessages_messages, fc = TLF_messages_channelMessages_chats;
-		fu = TLF_messages_channelMessages_users;
-	} else {
-		return tl_close(&o) ? -1 : 0;	/* not modified */
-	}
-	tl_field(&o, fm);
-	msgs = *r;
-	tl_field(&o, fc);
-	c = *r;
-	tl_field(&o, fu);
-	if (r->err || tg_read_users(ps, r) || tg_read_chats(ps, &c))
-		return -1;
-	if (tlr_int(&msgs) != VECTOR)
-		return -1;
-	count = tlr_int(&msgs);
-	for (i = 0; i < count && !msgs.err; i++) {
-		TG_MSG m;
-		k = tg_read_message(&msgs, &m);
-		if (k < 0)
-			return -1;
-		if (k) {
-			emit(u, &m);
-			n++;
-		}
-	}
-	return msgs.err ? -1 : n;
+	return job_whole(TG_JOB_HISTORY, ps, r, 0, emit, u);
 }

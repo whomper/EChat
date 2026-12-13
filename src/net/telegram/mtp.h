@@ -88,6 +88,15 @@ int mtp_key_step(MTP *m, MTP_KEYJOB *j, const unsigned char *pkt, size_t n, unsi
 int mtp_key_waits(const MTP_KEYJOB *j);
 /* a new session (a new session_id; the key and salt kept) */
 void mtp_new_session(MTP *m);
+
+/* random bytes from the pool (mtp.c): mtp_pool_fill draws a block from
+   TLS.OVL, one call, in a turn that does nothing else, when mtp_pool_low
+   says there is room for one; mtp_random hands bytes out, each once */
+#define MTP_POOL_BLOCK 256
+void mtp_random(void *out, size_t n);
+int mtp_pool_low(void);
+void mtp_pool_fill(void);
+void mtp_pool_wipe(void);
 /* send one message (encrypted); content: 1 for a call or anything answered,
    0 for msgs_ack and the like; the message's id in *msg_id */
 int mtp_send(MTP *m, const void *body, size_t n, int content, uint64_t *msg_id);
