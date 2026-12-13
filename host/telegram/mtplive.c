@@ -165,7 +165,7 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked, out_asked, out_seen, phone_after_out;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, 0, 0 };
 
@@ -192,6 +192,7 @@ static int run(const char *what, unsigned long limit_ms)
 		while (t->poll(n, &ev)) {
 			if (ev.type == ECN_EV_STATUS) {
 				printf("  status (%5lu ms): %s\n", ms_now() - t0, ev.text);
+				out_seen += out_asked && !strcmp(ev.text, "Signed out");
 				online |= !strcmp(ev.text, "Online");
 			} else if (ev.type == ECN_EV_CHAT) {
 				char when[16];
@@ -288,6 +289,11 @@ static int run(const char *what, unsigned long limit_ms)
 				const char *give = 0;
 				switch (ev.ask) {
 				case ECN_ASK_PHONE:
+					if (out_seen && !phone_after_out++) {	/* MTPLIVE_SIGNOUT: asked again: the run ends */
+						printf("  signed out: the number asked for again\n");
+						done = 1;
+						break;
+					}
 					if (by_qr && !qr_seen) {
 						printf("  sign-in asks for the phone number: a QR code asked for instead\n");
 						if (t->sign_in(n, ECN_ASK_QR, "") != ECN_OK)
@@ -345,6 +351,11 @@ static int run(const char *what, unsigned long limit_ms)
 		if (listed && ms_now() - listed > quiet) {
 			if (by_qr || by_pw) {
 				done = 1;
+			} else if (getenv("MTPLIVE_SIGNOUT") && !out_asked) {
+				printf("  signing out\n");
+				out_asked = t->sign_out(n) == ECN_OK;
+				if (!out_asked)
+					done = 1;
 			} else if (getenv("MTPLIVE_SETCHAT") && !set_asked) {
 				printf("  Dana's chat muted, Ann's pinned\n");
 				set_asked = t->set_chat(n, "u2003", ECN_SET_MUTE, 1) == ECN_OK &&
@@ -426,6 +437,11 @@ int main(int argc, char **argv)
 			printf("media named: %d (a file and a voice message, each start)\n", named);
 			bad |= named < 4;
 		}
+	}
+	if (getenv("MTPLIVE_SIGNOUT")) {	/* this run only signs in, then out */
+		printf("signing out: %s, the number asked again %s\n", out_seen ? "done" : "NOT done",
+		       phone_after_out ? "yes" : "NO");
+		bad = !out_seen || !phone_after_out;
 	}
 	if (getenv("MTPLIVE_SETCHAT")) {	/* this run only sets and checks the chats' settings */
 		printf("chat settings: muted %s, pinned %s\n", muted_seen ? "seen" : "NOT seen", pinned_seen ? "seen" : "NOT seen");

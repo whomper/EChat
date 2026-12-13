@@ -728,6 +728,28 @@ class Session:
             home = self.dc.dc_of.get(self.kid, 2)
             self.result(mid, i32(C["messages_messages"]) + vec([msg_obj(kind, pid, m, home) for m in msgs]) +
                         vec([]) + chats_users(self.dc.accounts[phone]))
+        elif cid in (0x63c66506, 0xad8c9a23):   # messages.getMessages, channels.getMessages: by id
+            phone = self.dc.signed.get(self.kid)
+            if not phone:
+                self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
+                return
+            if cid == 0xad8c9a23:
+                r.int(), r.long(), r.long()     # inputChannel
+            if r.int() != C["vector"]:
+                raise ValueError("getMessages: not a vector")
+            ids = []
+            for _ in range(r.int()):
+                if r.int() != 0xa676a322:
+                    raise ValueError("an InputMessage the stand-in doesn't know")
+                ids.append(r.int())
+            home = self.dc.dc_of.get(self.kid, 2)
+            found = [msg_obj(k, p, m, home) for (k, p), ms in HISTORY.items() for m in ms if m[0] in ids]
+            self.dc.calls.append(("getmessages", tuple(ids)))
+            self.result(mid, i32(C["messages_messages"]) + vec(found) + vec([]) +
+                        chats_users(self.dc.accounts[phone]))
+        elif cid == 0x3e72ba19:         # auth.logOut: this key signed in no more
+            self.dc.calls.append(("logout", self.dc.signed.pop(self.kid, None)))
+            self.result(mid, i32(0xc3a2835f) + i32(0))
         elif cid == 0x84be5b93:         # account.updateNotifySettings: a chat muted or not
             if r.int() != 0xb8bc5b0c:
                 raise ValueError("an InputNotifyPeer the stand-in doesn't know")

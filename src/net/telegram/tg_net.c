@@ -77,7 +77,7 @@ typedef struct {
 #define WANTS 8			/* photos asked for and waiting their turn */
 #define PART (64 * 1024L)		/* upload.getFile's part (DESIGN 3.5) */
 #define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_OTHER };
 enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
 /* a connection to one DC: the account's home, or the one photos kept at
@@ -142,6 +142,7 @@ struct ECN {
 	int nwant;
 	PHOTO dl;
 	int dl_on, dl_big, dl_conn;
+	int dl_refetched;		/* the photo's message asked for again once (FILE_REFERENCE_EXPIRED) */
 	int exporting;			/* auth.exportAuthorization asked for, for the file connection */
 	int list_count;			/* the chat list's first page, asked again after a chat's setting changed */
 	unsigned long wait_until;	/* FLOOD_WAIT: no sign-in call before this (ms; 0 none) */
@@ -1122,6 +1123,7 @@ static void photo_next(ECN *n)
 		}
 		n->dl_len = 0;
 		n->dl_on = 1;
+		n->dl_refetched = 0;
 		photo_start(n);
 	}
 }
@@ -1133,6 +1135,58 @@ static void photo_failed(ECN *n, const char *why)
 	n->dl_on = 0;
 	photo_event(n, &n->dl, n->dl_big, 0, 0, why);
 	photo_next(n);
+}
+
+static int input_peer(ECN *n, TLW *w, const char *chat, char *kind, uint64_t *id);
+
+/* a file reference expired: the photo's message asked for again (its photo
+   comes with a fresh reference), messages.getMessages or, in a supergroup,
+   channels.getMessages */
+static int photo_refetch(ECN *n)
+{
+	unsigned char b[96];
+	TLW w;
+	n->dl_refetched = 1;
+	tlw_init(&w, b, sizeof b);
+	if (n->dl.kind == 's') {
+		TG_PEER *p = tg_peer(&n->peers, 's', n->dl.peer);
+		if (!p)
+			return -1;
+		tlw_int(&w, (uint32_t)TL_channels_getMessages);
+		tlw_int(&w, (uint32_t)TL_inputChannel);
+		tlw_long(&w, n->dl.peer);
+		tlw_long(&w, p->hash);
+	} else {
+		tlw_int(&w, (uint32_t)TL_messages_getMessages);
+	}
+	tlw_int(&w, 0x1cb5c415UL);
+	tlw_int(&w, 1);
+	tlw_int(&w, (uint32_t)TL_inputMessageID);
+	tlw_int(&w, n->dl.msg);
+	return w.err || api_call(n, R_REFETCH, b, tlw_len(&w)) ? -1 : 0;
+}
+
+/* each message of the answer: its photo's entry brought up to date */
+static void refetched_one(void *u, const TG_MSG *m)
+{
+	if (m->photo == 1)
+		photo_seen((ECN *)u, m);
+}
+
+/* messages.Messages for a refetch: the photo starts over, from home or its DC */
+static void photo_refetched(ECN *n, TLR *r)
+{
+	PHOTO *p;
+	if (!n->dl_on)
+		return;
+	if (tg_read_history(&n->peers, r, refetched_one, n) < 0 ||
+	    !(p = photo_find(n, n->dl.kind, n->dl.peer, n->dl.msg)) || p->id != n->dl.id) {
+		photo_failed(n, "that photo has to be asked for again");
+		return;
+	}
+	n->dl = *p;
+	n->dl_len = 0;
+	photo_start(n);
 }
 
 /* upload.getFile refused: at another DC (FILE_MIGRATE_X), taken there from
@@ -1158,6 +1212,8 @@ static void photo_error(ECN *n, int code, const char *msg)
 		n->dl_conn = DL_WAIT;
 		return;
 	}
+	if (!strncmp(msg, "FILE_REFERENCE_", 15) && !n->dl_refetched && photo_refetch(n) == 0)
+		return;			/* the message asked for again; the photo starts over with its new reference */
 	photo_failed(n, !strncmp(msg, "FILE_REFERENCE_", 15) ? "that photo has to be asked for again" : msg);
 }
 
@@ -1587,6 +1643,8 @@ static void emit_chat(void *u, const ECN_CHAT *c)
 /* ---------------- what comes ---------------- */
 
 static int tg_list(ECN *n, int off, int cnt);
+static void signed_out(ECN *n);
+static void tg_stop(ECN *n);
 static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int depth);
 
 static void handle_body(ECN *n, CONN *c, const unsigned char *d, size_t len, uint64_t msg_id, uint32_t seq, int depth)
@@ -1654,6 +1712,8 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 					file_import(n, &u);
 				} else if (kind == R_IMPORT) {
 					file_imported(n);
+				} else if (kind == R_REFETCH) {
+					photo_refetched(n, &u);
 				} else if (kind >= R_SENDCODE && kind <= R_CHECKPW) {
 					sign_in_answer(n, kind, id2, &u);
 				}
@@ -1677,6 +1737,10 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				say(n, t);
 				if (kind == R_FILE)
 					photo_error(n, (int)code, msg);
+				else if (kind == R_REFETCH)
+					photo_failed(n, "that photo has to be asked for again");
+				else if (kind == R_LOGOUT)
+					signed_out(n);		/* the keys go all the same */
 				else if (kind == R_SETCHAT) {
 					snprintf(t, sizeof t, "Telegram: that chat's setting couldn't be changed (%s).", msg);
 					event_text(n, ECN_EV_ERROR, t);
@@ -1720,6 +1784,11 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				file_imported(n);
 			} else if (kind == R_SETCHAT) {
 				tg_list(n, 0, n->list_count ? n->list_count : 50);	/* the rows again, changed */
+			} else if (kind == R_REFETCH) {
+				r->p -= 4;
+				photo_refetched(n, r);
+			} else if (kind == R_LOGOUT) {
+				signed_out(n);
 			}
 		}
 		break;
@@ -2253,7 +2322,41 @@ static int tg_sign_in(ECN *n, int what, const char *text)
 	}
 	return ECN_E_NOTSUP;
 }
-static int tg_sign_out(ECN *n) { (void)n; return ECN_E_NOTYET; }
+/* signed out: the account's state wiped (its keys stay, signed in no more,
+   at home and at the file connection's DC), and the number asked for */
+static void signed_out(ECN *n)
+{
+	n->signed_in = 0;
+	n->have_state = 0;
+	n->pts = n->qts = n->date = n->seq = 0;
+	if (n->h->save) {
+		n->h->save(STATEFILE, "", 0);
+	}
+	key_save(n, &n->home);
+	tg_stop(n);
+	file_close(n);
+	if (n->file.m.have_key && n->file.authed) {
+		n->file.authed = 0;
+		key_save(n, &n->file);
+	}
+	n->file.authed = 0;
+	memset(n->phone, 0, sizeof n->phone);
+	memset(n->code_hash, 0, sizeof n->code_hash);
+	status(n, "Signed out");
+	ask(n, ECN_ASK_PHONE, "");
+}
+
+/* Sign out (auth.logOut): Telegram ends this session for good */
+static int tg_sign_out(ECN *n)
+{
+	unsigned char b[8];
+	TLW w;
+	if (n->home.state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_auth_logOut);
+	return api_call(n, R_LOGOUT, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+}
 /* the chat list: its rows come as ECN_EV_CHAT, newest first (offset: later) */
 static int input_peer(ECN *n, TLW *w, const char *chat, char *kind, uint64_t *id);
 
@@ -2450,6 +2553,12 @@ static int tg_send_photo(ECN *n, const char *c, const char *p, const char *cap) 
 static void tg_stop(ECN *n)
 {
 	int i;
+	if (n->srp_on) {		/* the password's check stopped: asked again */
+		if (n->srp)
+			tg_srp_wipe(n->srp);
+		n->srp_on = 0;
+		ask(n, ECN_ASK_PASSWORD, "");
+	}
 	n->nwant = 0;
 	if (n->dl_on) {
 		for (i = 0; i < REQS; i++) {	/* their answers are let go */
