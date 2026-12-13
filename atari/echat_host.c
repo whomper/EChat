@@ -260,7 +260,7 @@ static void h_log(const char *line)
 }
 
 const ECN_HOST echat_host = {
-	h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0
+	h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, 0, 0
 };
 
 /* ---------------- MTProto's cryptography: TLS.OVL 1.26 ---------------- */

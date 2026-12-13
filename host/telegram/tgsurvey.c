@@ -175,7 +175,7 @@ static const char *h_setting(const char *name)
 	return "";
 }
 
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, 0, 0 };
 
 /* ---------------- what is counted ---------------- */
 

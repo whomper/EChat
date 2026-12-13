@@ -77,6 +77,10 @@ typedef struct {
 	   "server" (a stand-in's address, the rigs'), "api_id", "api_hash" */
 	const char *(*setting)(const char *name);
 	void *ctx;
+	/* a file the user picked (a photo to send): its size, and a part of it
+	   read at an offset; -1 when it can't be read. NULL: no files to send */
+	long (*file_size)(const char *path);
+	long (*file_read)(const char *path, long offset, void *buf, long n);
 } ECN_HOST;
 
 /* ---------------- what comes back ---------------- */
@@ -114,6 +118,10 @@ typedef struct {
 	int kind;			/* ECN_KIND_... */
 	const char *text;		/* UTF-8, valid until the next poll */
 	int photo_w, photo_h;		/* ECN_KIND_PHOTO */
+	const unsigned char *thumb;	/* ECN_KIND_PHOTO: a tiny blurred JPEG to show until the
+					   photo comes (Telegram's stripped size), valid until the
+					   next poll; 0 none */
+	long thumb_len;
 	const char *what;		/* ECN_KIND_OTHER: "Sticker", "Voice message 0:12" */
 } ECN_MSG;
 enum { ECN_MSG_OUT = 1, ECN_MSG_READ = 2, ECN_MSG_EDITED = 4, ECN_MSG_SERVICE = 8, ECN_MSG_SENDING = 16 };
@@ -162,9 +170,19 @@ typedef struct {
 	int (*mark_read)(ECN *n, const char *chat, const char *upto);
 	int (*send_text)(ECN *n, const char *chat, const char *reply_to, const char *utf8);
 	int (*get_photo)(ECN *n, const char *chat, const char *msg, int big);
+	/* a photo from a file (host's file_read), with a caption; the status
+	   line says how it goes, and the message comes back as ECN_EV_MESSAGE */
 	int (*send_photo)(ECN *n, const char *chat, const char *path, const char *caption);
 	void (*stop)(ECN *n);		/* Esc or Undo: drop what waits */
+	/* a chat's settings: ECN_SET_MUTE, ECN_SET_PIN, on or off; the row comes
+	   back changed as ECN_EV_CHAT. NULL: the network has none */
+	int (*set_chat)(ECN *n, const char *chat, int what, int on);
+	/* where the user's own key for the network is kept, when it needs one
+	   (Settings asks for it, the host keeps it encrypted under this name and
+	   gives it as the "api_id" and "api_hash" settings); NULL: none */
+	const char *key_file;
 } ECN_NET;
+enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };
 
 /* calls answer 0 when the work started, or one of these */
 enum { ECN_OK = 0, ECN_E_NOTYET = -1, ECN_E_NOTSUP = -2, ECN_E_STATE = -3, ECN_E_MEMORY = -4 };

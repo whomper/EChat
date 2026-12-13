@@ -2445,5 +2445,7 @@ const ECN_NET ecn_telegram = {
 	ECN_CAP_DIRECT | ECN_CAP_GROUPS | ECN_CAP_PHOTOS |	/* the Gateway and sending photos come later */
 		ECN_CAP_REPLY | ECN_CAP_READ_RECEIPTS | ECN_CAP_ONLINE,
 	tg_create, tg_destroy, tg_start, tg_step, tg_poll, tg_sign_in, tg_sign_out,
-	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop
+	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop,
+	0,				/* set_chat: soon */
+	"TGAPI"				/* the user's own api_id and api_hash (decision 11) */
 };

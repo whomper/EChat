@@ -167,7 +167,7 @@ static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
 static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0 };
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, 0, 0 };
 
 /* one start, until Online and what follows it, or an error; 0 when it got there */
 static int run(const char *what, unsigned long limit_ms)
