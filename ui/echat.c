@@ -2843,6 +2843,7 @@ typedef struct {
 	char id[ECN_ID];		/* the message's, in the open chat */
 	short st;			/* PH_... */
 	short w, h, wpl;		/* its size shown, words a row of its form */
+	short sx;			/* the form's first pixel: its column, 0-15 (ph_sx) */
 	void *form;			/* the screen's own form (PH_READY) */
 	unsigned char *jpg;		/* its bytes, PH_GOT: decoded at the event loop's turn */
 	long jlen;
@@ -2868,18 +2869,6 @@ static const SCRFMT *ph_fmt(void)
 		ph_sf_ok = scrfmt_set(&ph_sf, planes, has ? info : 0);
 	}
 	return ph_sf_ok ? &ph_sf : 0;
-}
-
-/* the screen's colours by register (common's scrpens.c, EPDF's way): the
-   dither's pens are then the registers, written straight into the planes.
-   Made once and kept (its table of nearest pens with it: NEAR.DAT through
-   PIC.OVL between starts) */
-static void ph_pal_make(void)
-{
-	static unsigned char rgb[256][3];
-	int n = scr_pens(vh, planes, rgb);
-	pic_pal_init(&ph_pal, n > 1 ? n : 2, (const unsigned char (*)[3])rgb);
-	ph_pal_made = 1;
 }
 
 /* a photo's box (frame inside) for message m: w x h pixels */
@@ -2986,6 +2975,23 @@ static PHOTO *ph_entry(const char *id)
 	return ph_find(id, 0, 0, 0);
 }
 
+static short v_win, v_wx, v_ww;	/* (the viewer's: below) */
+
+/* where the viewer's picture starts on the screen, by its 16-pixel group:
+   its form's rows start that many pixels into their first word, so the
+   VDI's copy to the screen moves whole words, no shift (NVDI's copy with
+   one was some 50 ms of a stock Falcon's for the viewer's 429 x 321 in 256
+   colours). 0 where the planes aren't the screen's words (true colour);
+   a window moved after shifts again. Not the chat's photos: a word more
+   a row of each (their boxes start off the group) left a 4 MB Falcon under
+   NVDI too little in one piece for the viewer's 429 x 321 */
+static short ph_sx(const char *id, short w)
+{
+	if (planes > 8 || id[0] != 'v' || id[1] != ':' || v_win < 0)
+		return 0;
+	return (short)((v_wx + (v_ww - w) / 2) & 15);
+}
+
 /* the decoded picture into the photo's form, the screen's own: in true
    colour each pixel in its format (scrfmt.c, as libgem.c's lp_make); with
    a palette dithered to the screen's registers (scrpens.c) and written
@@ -2994,12 +3000,14 @@ static PHOTO *ph_entry(const char *id)
 static short ph_make(const char *id, short w, short h, const PIC *p, const unsigned char *pens)
 {
 	static unsigned long spread[16];	/* a nibble's 4 bits, a byte apart */
-	short wpl = (short)((w + 15) / 16), x, y, b, y0, k;
+	short sx = ph_sx(id, w);
+	short wpl = (short)((w + sx + 15) / 16), x, y, b, y0, k;
 	/* the band's rows: some 2000 pixels (1500 in 8 planes), a stock
 	   Falcon's 11 ms or so with its vr_trnfm, a turn's chance after each
 	   (2000 in 8 planes were 15 ms, 4000 in 4 were 22) */
 	short px_band = planes > 4 ? 1500 : 2000;
 	short step = w >= px_band ? 1 : w * 16 <= px_band ? 16 : (short)(px_band / w);	/* (std: 16 rows at most) */
+	short ww = (short)(wpl * 16);		/* the form's row, in pixels */
 	long bits = planes <= 8 ? planes : ph_fmt() ? ph_fmt()->bytes * 8 : 16;
 	long n = (long)wpl * 2 * h * bits, row0;
 	unsigned short *std = 0;
@@ -3015,6 +3023,7 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 	if (!e || e->w != w || e->h != h || !(e->form = planes <= 8 ? malloc((size_t)n) : calloc(1, (size_t)n)))
 		return 0;
 	e->wpl = wpl;
+	e->sx = sx;
 	if (planes > 8) {
 		const SCRFMT *f = ph_fmt();
 		for (y = 0; y < h; y++) {
@@ -3040,7 +3049,7 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 		for (y = 0; y < band; y++, row0 += w) {
 			const unsigned char *r = pens + row0;
 			unsigned short *o = std + y * wpl;
-			for (x = 0; x < w; x += 16, o++) {
+			for (x = 0; x < ww; x += 16, o++) {
 				/* each pen's bits spread a byte apart (spread[]), 8
 				   pixels shifted in: a plane's 8 bits in each byte of
 				   the low nibbles' longs (pens' bits 0-3) and the high
@@ -3055,12 +3064,12 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 					unsigned char c[16];
 				} u;
 				unsigned char pad[16];
-				const unsigned char *px = r + x;
+				const unsigned char *px = r + x - sx;
 				unsigned long lo = 0, hi = 0;
 				unsigned short *q = o;
-				if (w - x < 16) {
+				if (x < sx || w + sx - x < 16) {	/* (the row's first and last groups) */
 					for (k = 0; k < 16; k++)
-						pad[k] = k < w - x ? px[k] : 0;
+						pad[k] = x + k >= sx && x + k < w + sx ? r[x + k - sx] : 0;
 					px = pad;
 				}
 				for (k = 0; k < 8; k++) {
@@ -3253,15 +3262,42 @@ static void ph_ovl_load(void)
 		set_status(was);
 }
 
-static void ph_pal_ready(void)
+/* the screen's colours by register (common's scrpens.c, EPDF's way): the
+   dither's pens are then the registers, written straight into the planes.
+   Made once and kept (its table of nearest pens with it: NEAR.DAT through
+   PIC.OVL between starts). In turns of their own, no service stepped in
+   them (ph_quiet): the registers read (scr_pens, 256 vq_color and their
+   divisions: some 45 ms of a stock Falcon's in 256 colours under NVDI),
+   then the palette made (pic_pal_init: 20 ms); together, after a
+   packet's work, they were a 95 ms turn. 1 once made */
+static unsigned long svc_ms;	/* this turn's services' step took (ui_turn) */
+
+static short ph_pal_ready(void)
 {
+	static unsigned char rgb[256][3];
+	static short stage, n;
 	short i;
 	if (ph_pal_made)
-		return;
-	ph_pal_make();
+		return 1;
+	if (planes >= 8) {	/* (16 pens or fewer: a few ms, at once) */
+		ph_quiet = 1;	/* (the next turn's step without the services' before it) */
+		if (stage == 0 || svc_ms >= 5) {
+			stage = stage ? stage : 1;	/* (this turn stepped them: nothing more in it) */
+			return 0;
+		}
+		if (stage == 1) {
+			n = (short)scr_pens(vh, planes, rgb);
+			stage = 2;
+			return 0;
+		}
+	} else
+		n = (short)scr_pens(vh, planes, rgb);
+	pic_pal_init(&ph_pal, n > 1 ? n : 2, (const unsigned char (*)[3])rgb);
+	ph_pal_made = 1;
 	for (ph_key = 0, i = 0; i < ph_pal.n; i++)	/* the palette's sum: its table's key */
 		ph_key = ph_key * 31 + ((long)ph_pal.rgb[i][0] << 16 | ph_pal.rgb[i][1] << 8 | ph_pal.rgb[i][2]);
 	inf_path(ph_near, sizeof(ph_near), "NEAR.DAT");
+	return 1;
 }
 
 static void viewer_ready(short ok);
@@ -3538,7 +3574,8 @@ static void ph_work(void)
 			pic_dsp = &dspjpeg_port_jpeg;	/* a Falcon: baseline JPEGs on its DSP (EPDF's way) */
 	}
 	if (planes <= 8) {
-		ph_pal_ready();
+		if (!ph_pal_ready())
+			return;
 		if (ph_ovl < 0 && !ph_ovl_loaded) {
 			ph_ovl_due = 1;	/* (the next turn's, ui_turn) */
 			return;
@@ -3615,6 +3652,7 @@ static void (*v_jpg_free)(void *);	/* v_jpg the service's, handed over (net.h's 
 static long v_jlen;
 static short v_wx, v_wy, v_ww, v_wh;	/* its work area */
 static short v_save_due;		/* Save asked before the bytes came */
+static short v_draw_due;		/* its picture made: drawn in the next turn (viewer_draw_new) */
 static void file_menu_update(void);
 static void viewer_save(void);
 
@@ -3660,6 +3698,7 @@ static void viewer_close(void)
 	v_jpg_free = 0;
 	v_jlen = 0;
 	v_save_due = 0;
+	v_draw_due = 0;
 	v_msg[0] = 0;
 	file_menu_update();
 }
@@ -3793,12 +3832,18 @@ static void viewer_take(short sv, const ECN_EVENT *ev)
 	}
 }
 
-/* its picture made (ph_job): drawn */
+/* its picture made (ph_job): drawn, in the next turn (v_draw_due) */
 static void viewer_ready(short ok)
 {
 	NF_LINE("ECHAT viewer %s %s %dx%d\n", ok ? "shown" : "failed", v_msg, v_ph.w, v_ph.h);
-	if (v_win >= 0)
-		form_dial(FMD_FINISH, v_wx, v_wy, v_ww, v_wh);	/* the AES's redraw */
+	if (v_win < 0)
+		return;
+	if (!ok) {
+		form_dial(FMD_FINISH, v_wx, v_wy, v_ww, v_wh);	/* the AES's redraw: its words */
+		return;
+	}
+	v_draw_due = 1;
+	ph_quiet = 1;		/* (that turn without the services' step) */
 }
 
 /* the viewer's area (x, y, w, h) drawn: the picture centred on white,
@@ -3866,9 +3911,9 @@ static void viewer_redraw(short ax, short ay, short aw, short ah)
 					src.fd_h = p->h;
 					src.fd_wdwidth = p->wpl;
 					src.fd_nplanes = planes;
-					pxy[0] = cx1 - x;
+					pxy[0] = cx1 - x + p->sx;
 					pxy[1] = cy1 - y;
-					pxy[2] = cx2 - x;
+					pxy[2] = cx2 - x + p->sx;
 					pxy[3] = cy2 - y;
 					pxy[4] = cx1;
 					pxy[5] = cy1;
@@ -3887,6 +3932,64 @@ static void viewer_redraw(short ax, short ay, short aw, short ah)
 	graf_mouse(M_ON, 0);
 	wind_update(END_UPDATE);
 	set_font(font_id, font_pt);
+}
+
+/* area a (x, y, w, h) drawn where the box b (x, y, w, h) doesn't cover it:
+   up to four pieces round it */
+static void viewer_redraw_but(const short *a, const short *b)
+{
+	short ax2 = a[0] + a[2], ay2 = a[1] + a[3], bx2 = b[0] + b[2], by2 = b[1] + b[3], y1, y2;
+	if (a[2] <= 0 || a[3] <= 0)
+		return;
+	if (b[0] >= ax2 || bx2 <= a[0] || b[1] >= ay2 || by2 <= a[1]) {
+		viewer_redraw(a[0], a[1], a[2], a[3]);
+		return;
+	}
+	y1 = b[1] > a[1] ? b[1] : a[1];
+	y2 = by2 < ay2 ? by2 : ay2;
+	if (b[1] > a[1])
+		viewer_redraw(a[0], a[1], a[2], b[1] - a[1]);
+	if (by2 < ay2)
+		viewer_redraw(a[0], by2, a[2], ay2 - by2);
+	if (b[0] > a[0])
+		viewer_redraw(a[0], y1, b[0] - a[0], y2 - y1);
+	if (bx2 < ax2)
+		viewer_redraw(bx2, y1, ax2 - bx2, y2 - y1);
+}
+
+/* the picture come: what changes drawn, not the whole window (the white
+   round it stays): the picture's box, and where the chat's size of it and
+   "Loading..." were. The window drawn whole by the AES's redraw for it
+   filled the white again, 85 ms of a stock Falcon's in 256 colours under
+   NVDI, the picture's copy some half of it */
+static void viewer_draw_new(void)
+{
+	short pic[4], old[4], say[4], k, n = (short)strlen("Loading...");
+	v_draw_due = 0;
+	if (v_win < 0 || v_ph.st != PH_READY || !v_ph.form) {
+		if (v_win >= 0)
+			form_dial(FMD_FINISH, v_wx, v_wy, v_ww, v_wh);
+		return;
+	}
+	pic[0] = v_wx + (v_ww - v_ph.w) / 2;
+	pic[1] = v_wy + (v_wh - v_ph.h) / 2;
+	pic[2] = v_ph.w;
+	pic[3] = v_ph.h;
+	old[2] = old[3] = 0;
+	for (k = 0; k < PH_N; k++)
+		if (photos[k].st == PH_READY && photos[k].form && !strcmp(photos[k].id, v_msg)) {
+			old[0] = v_wx + (v_ww - photos[k].w) / 2;
+			old[1] = v_wy + (v_wh - photos[k].h) / 2;
+			old[2] = photos[k].w;
+			old[3] = photos[k].h;
+		}
+	say[0] = on_byte(v_wx + (v_ww - n * cw) / 2, v_wx);
+	say[1] = v_wy + v_wh - ch - 4;
+	say[2] = n * cw + 1;
+	say[3] = ch;
+	viewer_redraw(pic[0], pic[1], pic[2], pic[3]);
+	viewer_redraw_but(old, pic);
+	viewer_redraw_but(say, pic);
 }
 
 /* the viewer's window messages: 1 when msg was its */
@@ -4100,9 +4203,9 @@ static void ph_flush(void)
 		src.fd_h = ph_pend.h;
 		src.fd_wdwidth = p->wpl;
 		src.fd_nplanes = planes;
-		pxy[0] = ph_pend.cx1 - (x + 1);
+		pxy[0] = ph_pend.cx1 - (x + 1) + p->sx;
 		pxy[1] = ph_pend.iy1 - (ph_pend.top + 1);
-		pxy[2] = ph_pend.cx2 - (x + 1);
+		pxy[2] = ph_pend.cx2 - (x + 1) + p->sx;
 		pxy[3] = ph_pend.iy2 - (ph_pend.top + 1);
 		pxy[4] = ph_pend.cx1;
 		pxy[5] = ph_pend.iy1;
@@ -4269,9 +4372,9 @@ static void draw_photo_row(short li, short y)
 		src.fd_h = h;
 		src.fd_wdwidth = p->wpl;
 		src.fd_nplanes = planes;
-		pxy[0] = cx1 - (x + 1);
+		pxy[0] = cx1 - (x + 1) + p->sx;
 		pxy[1] = cy1 - (top + 1);
-		pxy[2] = cx2 - (x + 1);
+		pxy[2] = cx2 - (x + 1) + p->sx;
 		pxy[3] = cy2 - (top + 1);
 		pxy[4] = cx1;
 		pxy[5] = cy1;
@@ -8378,6 +8481,8 @@ static long last_user;
    timer after `timer` ms), what it asks, the services' slice, the drawing.
    The main loop's only (a timer of 0 while a photo is in work: its job
    is resumed after each turn, ph_work) */
+static short slider_quiet;	/* the slider waits for a turn without them */
+
 static void ui_turn(unsigned long timer)
 {
 	short msg[8];
@@ -8441,6 +8546,7 @@ static void ui_turn(unsigned long timer)
 		   while (a call sealed, a packet read: 15 ms or more), the
 		   photo's slice waits for the next turn (ph_hold) */
 		unsigned long t0 = pf_ms();
+		svc_ms = 0;
 		if (ph_due && !dirty)
 			ph_ask();	/* the photos the last drawing wanted */
 		if (ph_ovl_due == 1)
@@ -8451,6 +8557,7 @@ static void ui_turn(unsigned long timer)
 			net_begin();	/* once the window is drawn: TLS.OVL's load in a turn of its own */
 		else
 			net_turn();
+		svc_ms = pf_ms() - t0;
 		if (pf_ms() - t0 >= 15)
 			ph_hold = 1;
 	}
@@ -8480,6 +8587,8 @@ static void ui_turn(unsigned long timer)
 		dirty |= D_LIST;
 	}
 	rs_rows = 0;
+	if (v_draw_due)
+		viewer_draw_new();	/* the viewer's picture come */
 	if (dirty && tip_on)
 		hide_tip();	/* keep the tip from being drawn over */
 	{
@@ -8488,10 +8597,20 @@ static void ui_turn(unsigned long timer)
 			ph_hold = 1;	/* the pane drawn: the photo's work in the next turn */
 		flush_dirty();
 		/* the AES redraws the slider (45 ms on an ST): not in the
-		   pass that scrolled or drew, nor while a key is in */
+		   pass that scrolled or drew, nor while a key is in; nor after
+		   the services' step (a packet's work: 5 ms or more), nor
+		   with a photo's slice: then in a turn without them
+		   (ph_quiet; ph_hold), as a photo sent's new rows' slider was
+		   45 ms of a stock Falcon's under NVDI after 30 of the rest */
 		if (slider_due && !drew && !(ev.which & (MU_KEYBD | MU_BUTTON))) {
-			slider_due = 0;
-			update_slider();
+			if (svc_ms >= 5 && !slider_quiet) {
+				slider_quiet = 1;
+				ph_quiet = 1;
+			} else {
+				slider_due = slider_quiet = 0;
+				update_slider();
+				ph_hold = 1;
+			}
 		}
 	}
 }
