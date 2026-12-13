@@ -457,6 +457,7 @@ class DC:
         self.srp = {}               # auth_key_id -> the SRP check under way
         self.pts = {}               # phone -> the account's pts
         self.events = {}            # phone -> [(pts, kind, peer, message)] since the start
+        self.uploads = {}           # file_id -> {part: bytes} (upload.saveFilePart)
         self.qr_moves = {}          # a moved QR sign-in's token -> the DC it is to be imported at
         self.exports = {}           # exportAuthorization's id -> (bytes, phone, the DC it is for)
         self.imported = set()       # keys signed in by importAuthorization (file connections)
@@ -747,6 +748,49 @@ class Session:
             self.dc.calls.append(("getmessages", tuple(ids)))
             self.result(mid, i32(C["messages_messages"]) + vec(found) + vec([]) +
                         chats_users(self.dc.accounts[phone]))
+        elif cid == 0xb304a621:         # upload.saveFilePart: a part of a file being sent
+            fid, part, data = r.long(), r.int(), r.bytes()
+            if len(data) > 512 * 1024 or part < 0 or part > 4000:
+                self.error(mid, 400, "FILE_PART_INVALID")
+                return
+            self.dc.uploads.setdefault(fid, {})[part] = data
+            self.dc.calls.append(("part", part, len(data)))
+            self.result(mid, i32(C["boolTrue"]))
+        elif cid == 0x330e77f:          # messages.sendMedia: an uploaded photo sent, as Telegram answers it
+            phone = self.dc.signed.get(self.kid)
+            if not phone:
+                self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
+                return
+            r.int()                     # flags
+            kind, pid = read_input_peer(r)
+            if r.int() != 0x7d8375da:
+                raise ValueError("an InputMedia the stand-in doesn't know")
+            r.int()
+            if r.int() != 0xf52ff27f:
+                raise ValueError("an InputFile the stand-in doesn't know")
+            fid, parts, name, _md5 = r.long(), r.int(), r.bytes(), r.bytes()
+            caption, rid = r.bytes().decode(), r.long()
+            got = self.dc.uploads.pop(fid, {})
+            if sorted(got) != list(range(parts)):
+                self.error(mid, 400, "FILE_PARTS_INVALID")
+                return
+            data = b"".join(got[i] for i in range(parts))
+            if data[:2] != b"\xff\xd8" or data[-2:] != b"\xff\xd9":
+                self.error(mid, 400, "PHOTO_INVALID")
+                return
+            self.dc.calls.append(("sent_photo", kind, pid, len(data), caption))
+            with self.dc.lock:
+                NEXT_ID[0] += 1
+                nid = NEXT_ID[0]
+                PHOTO_MSG[nid] = 7001       # Telegram makes the sizes itself: the stand-in shows its own photo
+                m = (nid, 0, True, 0, caption, 0)
+                HISTORY.setdefault((kind, pid), []).append(m)
+                self.dc.new_event(phone, kind, pid, m)
+                pts = self.dc.pts[phone]
+            home = self.dc.dc_of.get(self.kid, 2)
+            ups = [i32(0x4e90bfd6) + i32(nid) + i64(rid),
+                   i32(0x1f2b0afd) + msg_obj(kind, pid, m, home) + i32(pts) + i32(1)]
+            self.result(mid, i32(0x74ae4240) + vec(ups) + vec([]) + vec([]) + i32(int(time.time())) + i32(0))
         elif cid == 0x3e72ba19:         # auth.logOut: this key signed in no more
             self.dc.calls.append(("logout", self.dc.signed.pop(self.kid, None)))
             self.result(mid, i32(0xc3a2835f) + i32(0))

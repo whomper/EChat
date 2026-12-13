@@ -136,6 +136,31 @@ static int h_save(const char *name, const void *d, long len)
 	return 0;
 }
 
+/* a file to send (a photo): its size, a part of it */
+static long h_file_size(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	long n;
+	if (!f)
+		return -1;
+	fseek(f, 0, SEEK_END);
+	n = ftell(f);
+	fclose(f);
+	return n;
+}
+
+static long h_file_read(const char *path, long off, void *buf, long n)
+{
+	FILE *f = fopen(path, "rb");
+	long k;
+	if (!f)
+		return -1;
+	fseek(f, off, SEEK_SET);
+	k = (long)fread(buf, 1, (size_t)n, f);
+	fclose(f);
+	return k;
+}
+
 static void h_log(const char *l)
 {
 	printf("  log: %s\n", l);
@@ -165,9 +190,9 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked, out_asked, out_seen, phone_after_out;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked, out_asked, out_seen, phone_after_out, photo_sent, sent_shown;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, 0, 0 };
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, h_file_size, h_file_read };
 
 /* one start, until Online and what follows it, or an error; 0 when it got there */
 static int run(const char *what, unsigned long limit_ms)
@@ -241,6 +266,8 @@ static int run(const char *what, unsigned long limit_ms)
 					printf("        [%s]\n", ev.msg.what);
 					named += !strcmp(ev.msg.what, "File") || !strcmp(ev.msg.what, "Voice message");
 				}
+				sent_shown += photo_sent > 0 && ev.msg.kind == ECN_KIND_PHOTO && ev.msg.flags & ECN_MSG_OUT &&
+					      !strcmp(ev.msg.text, "The stand from the fair");
 				if (ev.msg.kind == ECN_KIND_PHOTO) {	/* its chat size, then the viewer's */
 					printf("        a photo, %d x %d, a thumbnail of %ld bytes: both sizes asked for\n",
 					       ev.msg.photo_w, ev.msg.photo_h, ev.msg.thumb_len);
@@ -351,6 +378,14 @@ static int run(const char *what, unsigned long limit_ms)
 		if (listed && ms_now() - listed > quiet) {
 			if (by_qr || by_pw) {
 				done = 1;
+			} else if (getenv("MTPLIVE_SENDPHOTO") && !photo_sent) {
+				/* MTPLIVE_SENDPHOTO=FILE: sent to Ann with a caption, its message comes back as a photo */
+				printf("  a photo sent to Ann\n");
+				photo_sent = t->send_photo(n, "u2001", getenv("MTPLIVE_SENDPHOTO"), "The stand from the fair") == ECN_OK ? 1 : -1;
+				if (photo_sent < 0)
+					done = 1;
+			} else if (getenv("MTPLIVE_SENDPHOTO")) {
+				done = 1;
 			} else if (getenv("MTPLIVE_SIGNOUT") && !out_asked) {
 				printf("  signing out\n");
 				out_asked = t->sign_out(n) == ECN_OK;
@@ -437,6 +472,11 @@ int main(int argc, char **argv)
 			printf("media named: %d (a file and a voice message, each start)\n", named);
 			bad |= named < 4;
 		}
+	}
+	if (getenv("MTPLIVE_SENDPHOTO")) {	/* this run only sends a photo */
+		printf("sending a photo: %s, its message %s\n", photo_sent > 0 ? "started" : "NOT started",
+		       sent_shown ? "came back" : "did NOT come back");
+		bad = photo_sent <= 0 || !sent_shown;
 	}
 	if (getenv("MTPLIVE_SIGNOUT")) {	/* this run only signs in, then out */
 		printf("signing out: %s, the number asked again %s\n", out_seen ? "done" : "NOT done",

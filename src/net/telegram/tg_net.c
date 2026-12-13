@@ -77,7 +77,7 @@ typedef struct {
 #define WANTS 8			/* photos asked for and waiting their turn */
 #define PART (64 * 1024L)		/* upload.getFile's part (DESIGN 3.5) */
 #define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_OTHER };
 enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
 /* a connection to one DC: the account's home, or the one photos kept at
@@ -146,6 +146,15 @@ struct ECN {
 	int exporting;			/* auth.exportAuthorization asked for, for the file connection */
 	int list_count;			/* the chat list's first page, asked again after a chat's setting changed */
 	unsigned long wait_until;	/* FLOOD_WAIT: no sign-in call before this (ms; 0 none) */
+	/* a photo being sent: read from its file a part at a time, each part
+	   saved (upload.saveFilePart), then messages.sendMedia */
+	int up_on;
+	char up_path[256], up_chat[ECN_ID];
+	char *up_caption;
+	unsigned char *up_buf;
+	long up_size;
+	int up_part, up_parts;
+	uint64_t up_id;
 	int wait_ask;			/* the sign-in step asked again when the wait is over */
 	/* a lost connection, tried again with backoff (1, 2, 4 ... 60 s; DESIGN 3.6) */
 	unsigned long retry_at, backoff;
@@ -1644,6 +1653,8 @@ static void emit_chat(void *u, const ECN_CHAT *c)
 
 static int tg_list(ECN *n, int off, int cnt);
 static void signed_out(ECN *n);
+static void up_end(ECN *n, const char *why);
+static void up_next(ECN *n);
 static void tg_stop(ECN *n);
 static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int depth);
 
@@ -1741,6 +1752,8 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 					photo_failed(n, "that photo has to be asked for again");
 				else if (kind == R_LOGOUT)
 					signed_out(n);		/* the keys go all the same */
+				else if (kind == R_UPLOAD && n->up_on)
+					up_end(n, msg);
 				else if (kind == R_SETCHAT) {
 					snprintf(t, sizeof t, "Telegram: that chat's setting couldn't be changed (%s).", msg);
 					event_text(n, ECN_EV_ERROR, t);
@@ -1789,6 +1802,9 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				photo_refetched(n, r);
 			} else if (kind == R_LOGOUT) {
 				signed_out(n);
+			} else if (kind == R_UPLOAD) {
+				if (n->up_on)
+					up_next(n);	/* the part saved: the next one, or the message */
 			}
 		}
 		break;
@@ -1906,6 +1922,8 @@ static void tg_destroy(ECN *n)
 		for (i = 0; i < SENTS; i++)
 			free(n->sent[i].text);
 		free(n->dl_buf);
+		free(n->up_buf);
+		free(n->up_caption);
 	}
 	memset(&n->home.m, 0, sizeof n->home.m);
 	memset(&n->home.job, 0, sizeof n->home.job);
@@ -2548,11 +2566,154 @@ static int tg_get_photo(ECN *n, const char *chat, const char *msg, int big)
 	photo_next(n);
 	return ECN_OK;
 }
-static int tg_send_photo(ECN *n, const char *c, const char *p, const char *cap) { (void)n; (void)c; (void)p; (void)cap; return ECN_E_NOTYET; }
+#define UP_PART (32 * 1024L)		/* upload.saveFilePart's part (DESIGN 3.5) */
+#define UP_MAX (10 * 1024 * 1024L)	/* photos over 10 MB are refused */
+
+static void up_end(ECN *n, const char *why)
+{
+	char t[160];
+	if (why) {
+		snprintf(t, sizeof t, "Telegram: the photo wasn't sent: %s.", why);
+		event_text(n, ECN_EV_ERROR, t);
+	}
+	free(n->up_buf);
+	free(n->up_caption);
+	n->up_buf = 0;
+	n->up_caption = 0;
+	n->up_on = 0;
+	status(n, why ? "Signed in" : "Photo sent");
+}
+
+/* the next part from the file, or, all saved, the message with the photo */
+static void up_next(ECN *n)
+{
+	unsigned char *b;
+	long k;
+	TLW w;
+	char t[80];
+	if (n->up_part < n->up_parts) {
+		long off = (long)n->up_part * UP_PART, want = n->up_size - off < UP_PART ? n->up_size - off : UP_PART;
+		k = n->h->file_read(n->up_path, off, n->up_buf, want);
+		if (k != want) {
+			up_end(n, "its file couldn't be read");
+			return;
+		}
+		b = malloc((size_t)want + 32);
+		if (!b) {
+			up_end(n, "there isn't the memory");
+			return;
+		}
+		tlw_init(&w, b, (size_t)want + 32);
+		tlw_int(&w, (uint32_t)TL_upload_saveFilePart);
+		tlw_long(&w, n->up_id);
+		tlw_int(&w, (uint32_t)n->up_part);
+		tlw_bytes(&w, n->up_buf, (size_t)want);
+		snprintf(t, sizeof t, "Sending the photo: %ld KB of %ld KB", off / 1024, (n->up_size + 1023) / 1024);
+		status(n, t);
+		if (w.err || api_call(n, R_UPLOAD, b, tlw_len(&w)))
+			up_end(n, "there isn't the memory");
+		free(b);
+		n->up_part++;
+		return;
+	}
+	{	/* messages.sendMedia: the saved file as a photo, the caption, a random id (SENT) */
+		size_t cl = strlen(n->up_caption);
+		const char *name = strrchr(n->up_path, '\\');
+		char kind;
+		uint64_t id, rid;
+		SENT *s = 0;
+		int i, r;
+		if (!name)
+			name = strrchr(n->up_path, '/');
+		name = name ? name + 1 : n->up_path;
+		for (i = 0; i < SENTS && !s; i++)
+			if (!n->sent[i].text)
+				s = &n->sent[i];
+		b = malloc(cl + 512);
+		if (!s || !b) {
+			free(b);
+			up_end(n, "there isn't the memory");
+			return;
+		}
+		tlw_init(&w, b, cl + 512);
+		tlw_int(&w, (uint32_t)TL_messages_sendMedia);
+		tlw_int(&w, 0);				/* flags */
+		if (input_peer(n, &w, n->up_chat, &kind, &id)) {
+			free(b);
+			up_end(n, "the chat isn't known");
+			return;
+		}
+		tlw_int(&w, (uint32_t)TL_inputMediaUploadedPhoto);
+		tlw_int(&w, 0);				/* flags */
+		tlw_int(&w, (uint32_t)TL_inputFile);
+		tlw_long(&w, n->up_id);
+		tlw_int(&w, (uint32_t)n->up_parts);
+		tlw_string(&w, name);
+		tlw_string(&w, "");			/* md5_checksum: optional */
+		tlw_string(&w, n->up_caption);
+		mc_random(&rid, sizeof rid);
+		tlw_long(&w, rid);
+		s->text = n->up_caption;		/* the SENT entry takes the caption */
+		n->up_caption = 0;
+		s->random_id = rid;
+		s->kind = kind;
+		s->peer = id;
+		s->reply_to = 0;
+		r = w.err ? -1 : api_call(n, R_SEND, b, tlw_len(&w));
+		free(b);
+		if (r) {
+			sent_drop(s);
+			up_end(n, "there isn't the memory");
+			return;
+		}
+		last_req->random_id = rid;
+		up_end(n, 0);
+	}
+}
+
+/* a photo from a file, with a caption: its parts go one after another */
+static int tg_send_photo(ECN *n, const char *chat, const char *path, const char *caption)
+{
+	long size;
+	char kind;
+	uint64_t id;
+	if (n->home.state != S_ONLINE || !n->signed_in || n->up_on)
+		return ECN_E_STATE;
+	if (!n->h->file_size || !n->h->file_read || tg_chat_parse(chat, &kind, &id))
+		return ECN_E_NOTSUP;
+	size = n->h->file_size(path);
+	if (size <= 0 || size > UP_MAX || strlen(path) >= sizeof n->up_path)
+		return ECN_E_STATE;
+	n->up_buf = malloc((size_t)UP_PART);
+	n->up_caption = malloc(strlen(caption ? caption : "") + 1);
+	if (!n->up_buf || !n->up_caption) {
+		free(n->up_buf);
+		free(n->up_caption);
+		n->up_buf = 0;
+		n->up_caption = 0;
+		return ECN_E_MEMORY;
+	}
+	strcpy(n->up_caption, caption ? caption : "");
+	snprintf(n->up_path, sizeof n->up_path, "%s", path);
+	snprintf(n->up_chat, sizeof n->up_chat, "%s", chat);
+	n->up_size = size;
+	n->up_parts = (int)((size + UP_PART - 1) / UP_PART);
+	n->up_part = 0;
+	mc_random(&n->up_id, sizeof n->up_id);
+	n->up_on = 1;
+	up_next(n);
+	return ECN_OK;
+}
 /* Esc: the photos asked for are dropped, and the one coming */
 static void tg_stop(ECN *n)
 {
 	int i;
+	if (n->up_on) {			/* a photo being sent: dropped */
+		for (i = 0; i < REQS; i++)
+			if (n->home.req[i].kind == R_UPLOAD)
+				n->home.req[i].kind = R_NONE;
+		up_end(n, "stopped");
+	}
 	if (n->srp_on) {		/* the password's check stopped: asked again */
 		if (n->srp)
 			tg_srp_wipe(n->srp);
@@ -2607,7 +2768,7 @@ static int tg_set_chat(ECN *n, const char *chat, int what, int on)
 const ECN_NET ecn_telegram = {
 	"telegram", "Telegram",
 	"An unofficial client that uses Telegram's API.",
-	ECN_CAP_DIRECT | ECN_CAP_GROUPS | ECN_CAP_PHOTOS |	/* the Gateway and sending photos come later */
+	ECN_CAP_DIRECT | ECN_CAP_GROUPS | ECN_CAP_PHOTOS | ECN_CAP_SEND_PHOTOS |	/* the Gateway comes later */
 		ECN_CAP_REPLY | ECN_CAP_READ_RECEIPTS | ECN_CAP_ONLINE,
 	tg_create, tg_destroy, tg_start, tg_step, tg_poll, tg_sign_in, tg_sign_out,
 	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop,
