@@ -1,15 +1,15 @@
 # EChat
 
 A chat app for the Atari TT and Falcon, written in C for GEM. Its networks are services you switch on in
-Settings; Telegram is the first. **It is being built:** the releases so far hold TGBENCH, the program that measures what
-Telegram's encryption costs on an Atari. EChat itself comes in a later release.
+Settings; Telegram is the first. This is phase 1a: the Direct connection, on a TT or Falcon (or another
+Atari with a 68020 or better). The Gateway, for the ST and STE, comes next.
 
-**Highlights** *(planned for the first release: [docs/DESIGN.md](docs/DESIGN.md))*
+**Highlights** *(the design: [docs/DESIGN.md](docs/DESIGN.md))*
 
 - **Telegram, straight from the Atari:** MTProto on the Falcon or TT itself, with the DSP doing the
   key exchange; no server of your own needed.
-- **Or through the Gateway:** on an ST or STE, a Raspberry Pi does the protocol and the Atari shows
-  the chats.
+- **Or through the Gateway** *(coming next)*: on an ST or STE, a Raspberry Pi does the protocol and the
+  Atari shows the chats.
 - **Chats and photos:** the chat list, a chat's history, replies, photos in a viewer; sign-in with a
   code, a QR code or a 2FA password.
 - **Services:** each network is a service switched on and set up in Settings; Telegram is the first, and
@@ -24,14 +24,20 @@ Download the latest `ECHAT-x.y.zip` from **[Releases](../../releases/latest)** a
 
 | File | What it is |
 |---|---|
-| `TGBENCH.TOS` | the measuring program, for a TT or Falcon |
-| `READ.ME` | how to run it and which lines of its log matter |
+| `ECHAT.PRG` | EChat |
+| `TLS.OVL`, `TLS060.OVL` | the family's cryptography, for Telegram's encryption (TLS060.OVL on a 68060) |
+| `PIC.OVL` | the photo decoder, sharing the work with a Falcon's DSP |
+| `ECHAT.HYP`, `ECHAT.REF` | the guide, for EHypView or ST-Guide |
+| `ICONS\` | desktop icons (`ECHAT.RSC`, `ECHATNV.RSC` for NVDI, and `.ICN` files) |
 
-1. Copy `TGBENCH.TOS` to a folder on the hard disk.
-2. Double-click it, and leave the machine alone until it says "TGB done" (2 to 4 minutes).
-3. The figures are in `TGBENCH.LOG`, next to the program.
+1. Make a folder such as `C:\ECHAT\` and copy the files into it, side by side.
+2. Start your network stack (STinG, or MiNTnet), then double-click `ECHAT.PRG`.
+3. Get your own API ID and API hash at **my.telegram.org** > API development tools and type them in
+   Settings > Telegram; then sign in with your phone number, a code or a QR code. The guide (Help) has
+   every step.
 
-**Needs:** a 68030 (TT or Falcon); on a Falcon, a DSP no other program is holding.
+**Needs:** a 68020 or better (TT or Falcon), a screen 640 pixels wide or more, a network stack, and a
+Telegram account.
 
 ## The Gateway
 
@@ -44,9 +50,9 @@ Atari shows the chats. The Gateway's README will have the setup.
 
 ```sh
 sudo apt install gcc-m68k-linux-gnu python3 python3-cryptography zip   # Debian/Ubuntu
-make            # binary/TGBENCH.TOS
+make            # build/atari/ECHAT.PRG, and binary/TGBENCH.TOS (phase 0's measuring program)
 make test       # unit tests on this computer
-make dist       # dist/ECHAT-x.y.zip, as on the Releases page
+make dist HCP=/path/to/hcp   # dist/ECHAT-x.y.zip, as on the Releases page (hcp: common/tools/build-hcp.sh)
 ```
 
 `common/` is AERA-Atari's shared code, brought up to date with `tools/sync-common.sh`.

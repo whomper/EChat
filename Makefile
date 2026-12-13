@@ -57,12 +57,20 @@ binary/ECHAT.HYP: docs/GUIDE.md $(COMMON)/tools/mkhelp.py VERSION docs/front.jso
 		{ echo "ECHAT.STG doesn't show the version $(VERSION_STR) (VERSION)"; exit 1; }
 	cd $(B) && $(HCP_RUN) -o $(abspath $@) ECHAT.STG
 
-dist: all
+# the release (.github/workflows/release.yml): ECHAT-x.y.zip with EChat,
+# the family's overlays as they come with common/ (never built here: TLS.OVL
+# for the Direct connection, TLS060.OVL its 68060 build, PIC.OVL the photos'
+# decoder), the guide, and the desktop icons; names in lower case, as the
+# family's zips. Never ECHATT.PRG (the rigs' build)
+DIST    := build/atari/ECHAT.PRG $(COMMON)/tlsovl/tls.ovl $(COMMON)/tlsovl/tls060.ovl \
+           $(COMMON)/picovl/pic.ovl binary/ECHAT.HYP binary/ECHAT.REF
+ICONS   := icons/ECHAT.RSC icons/ECHATNV.RSC icons/ECHAT.ICN icons/ECHATMK.ICN
+lc = $(shell basename $(1) | tr A-Z a-z)
+dist: all help
 	rm -rf dist
-	mkdir -p dist/zip
-	cp binary/TGBENCH.TOS dist/
-	sed 's/$$/\r/' tests/tgbench/READ.ME > dist/READ.ME
-	cp dist/TGBENCH.TOS dist/READ.ME dist/zip/
+	mkdir -p dist/zip/icons
+	$(foreach f,$(DIST),cp $(f) dist/zip/$(call lc,$(f)) &&) true
+	$(foreach f,$(ICONS),cp $(f) dist/zip/icons/$(call lc,$(f)) &&) true
 	cd dist/zip && zip -q -9 -X -r ../ECHAT-$(VERSION_STR).zip .
 	rm -rf dist/zip
 

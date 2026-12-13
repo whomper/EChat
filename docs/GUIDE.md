@@ -39,8 +39,11 @@ listed under [Limits](#limits).
 ## Installing
 
 1. Make a folder for EChat on the hard disk, such as `C:\ECHAT\`.
-2. Copy into it, side by side: `ECHAT.PRG`, `TLS.OVL`, `PIC.OVL`,
-   `ECHAT.HYP` (this guide) and, if the package has it, `NEAR.DAT`.
+2. Copy into it, side by side: `ECHAT.PRG`, `TLS.OVL`, `TLS060.OVL`
+   (used instead of TLS.OVL on a 68060), `PIC.OVL`, `ECHAT.HYP` and
+   `ECHAT.REF` (this guide) and, if the package has it, `NEAR.DAT`. The
+   `ICONS` folder holds EChat's desktop icons, for the desktop's
+   icon file.
 3. Start your network stack (STinG, or MiNTnet), then double-click
    `ECHAT.PRG`.
 
@@ -55,8 +58,8 @@ asks you to sign in.
 
 ## Updating
 
-Copy the new `ECHAT.PRG`, `TLS.OVL`, `PIC.OVL` and `ECHAT.HYP` over the
-old ones. Keep the rest of the folder: `ECHAT.INF` (your settings),
+Copy the new `ECHAT.PRG`, `TLS.OVL`, `TLS060.OVL`, `PIC.OVL`,
+`ECHAT.HYP` and `ECHAT.REF` over the old ones. Keep the rest of the folder: `ECHAT.INF` (your settings),
 `ECHAT.KEY` and the `.DAT` files. With them EChat finds itself signed in
 after the update; without them it has to make its key with Telegram and
 sign in again.
