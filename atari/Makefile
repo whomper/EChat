@@ -67,6 +67,34 @@ $(O)/st/%.o: %.c $(HDRS) | $(O)
 	@mkdir -p $(O)/st
 	$(CC) $(CFLAGS) -DTG_STANDIN -c -o $@ $<
 
+# the speed rig's build (tests/hatari/speed.py, the guidelines' Speed), not
+# in `all` and never in a release:
+#   make -C atari speed        ../build/atari/aprof/ECHAT.PRG
+# ECHATT.PRG (it reaches tests/standin's stand-in) with common's gem.c and
+# the window built with -DAES_PROFILE=20: each stretch of 20 ms or more goes
+# to the emulator's console (AESGAP), and the window says where its list's
+# bar is (LISTBAR). Linked at ECHAT.PRG's places modulo 256 by common's
+# profpad.py (the hub, 17 Nov 2026), so the rig times the layout that
+# ships; the objects that differ from ECHAT.PRG's are its --excludes
+PO      := $(O)/aprof
+PROFOBJS := $(patsubst $(O)/gem.o,$(PO)/gem.o,$(patsubst $(O)/echat.o,$(PO)/echat.o,$(STOBJS)))
+PROFDIFF := gem echat
+STDIFF  := mtp tg_net echat_host
+speed: $(PO)/ECHAT.PRG
+$(PO)/ECHAT.PRG: $(PO)/echat.elf $(COMMON)/tools/elf2tos.py
+	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
+$(PO)/echat.elf: $(O)/echat.elf $(PROFOBJS) $(COMMON)/tools/profpad.py $(COMMON)/atari/codepad.S $(COMMON)/atari/link.ld
+	python3 $(COMMON)/tools/profpad.py --ship $(O)/echat.elf --out $@ --cpu=-m68000 --dir $(PO)/pads \
+	  $(foreach f,$(PROFDIFF),--exclude $(O)/$(f).o --exclude $(PO)/$(f).o) \
+	  $(foreach f,$(STDIFF),--exclude $(O)/$(f).o --exclude $(O)/st/$(f).o) \
+	  -- $(CC) $(LDFLAGS) $(PROFOBJS) -lgcc
+$(PO)/gem.o: $(COMMON)/atari/gem.c $(HDRS) | $(O)
+	@mkdir -p $(PO)
+	$(CC) $(CFLAGS) -DAES_PROFILE=20 -c -o $@ $<
+$(PO)/echat.o: ../ui/echat.c $(HDRS) | $(O)
+	@mkdir -p $(PO)
+	$(CC) $(CFLAGS) -DAES_PROFILE=20 -c -o $@ $<
+
 # ECHAT.PRG: fast load, program and memory in TT RAM where there is some
 $(O)/ECHAT.PRG: $(O)/echat.elf $(COMMON)/tools/elf2tos.py
 	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
@@ -143,4 +171,4 @@ $(O):
 
 clean:
 	rm -rf $(O)
-.PHONY: all clean
+.PHONY: all clean speed
