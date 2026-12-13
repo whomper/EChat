@@ -1,0 +1,253 @@
+From cfd347bcdae1276b16240f8fbc17dda5fd90eb3a Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Sun, 13 Dec 2026 15:54:24 +0000
+Subject: [PATCH 1/2] text.c, aboutbox.c: bold struck twice on a TT's own TOS,
+ not ORed onto itself
+
+text_fx's bold and the About box's text_b make bold by vro_cpyfm S_OR_D of
+the text's box onto itself a pixel to the right. Under TOS 3.06's own VDI on
+a TT that copy goes wrong where the box ends inside a 16-pixel word: the last
+letter comes out as a grey dotted pattern. tests/about shows it with no app
+code on TT:mono and TT:ttlow (the "y" of "Created by"), and tests/text on
+TT:mono had text_fx's bold differ from vst_effects' for "Index" and
+"gem aes" (12 cases, plain, clipped and cut).
+
+There, text_fx and text_b now draw a second strike of the text a pixel to
+the right, transparent (text_bold_strike in text_fx; text_n in MD_TRANS in
+text_b): the same pixels as a right self-OR, clipped by the VDI, and the
+column just left of a clip comes into its first by itself.
+
+The case is told by text_self_or_bad(), new, last in text.c, asked once:
+_MCH's high word 2 (a TT), the OS header's magic not 'ETOS', and no NVDI
+cookie. Why these:
+- the machine, not the TOS version: the fault is the TT's TOS 3.0x VDI
+  (no blitter on a TT, so its software raster copy), and _MCH is how common
+  already tells the TT (snd.c, ym.c); TOS 4.04's VDI, "the same code" as
+  text.c says, draws it right on the Falcon (Falcon-4:16), as TOS 1.04
+  does on an ST (ST:mono);
+- not EmuTOS: EmuTOS 1.4 on TT:mono draws the self-OR right (tests/about,
+  AERA_TOS=emutos), and its VDI is its own; 'ETOS' is how text.c already
+  tells it (bold_unclipped);
+- not NVDI: NVDI draws its own bold and never takes the copy (text.c's
+  fast and text_b already test the 'NVDI' cookie); kept in the test so the
+  function means what its name says.
+
+tests/about/run.py checks it: the new box's bold "Created by" line may have
+no pixel standing alone in a row (an ORed bold has none; the dotted "y" has
+34), found under the rule in each shot at whatever scale the screen has.
+
+Tested: tests/about on TT:mono (ref's line dotted, 34 pixels, new's not;
+the boxes differ by those 31 pixels, nothing else), ST:mono and Falcon-4:16
+(every shot, both builds, the same bytes as before the change);
+tests/text on TT:mono: text_fx's differences from 14 to 2 (the "W_ig|y"
+cut cases, which ends on a word and differed before too).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/tests/about/run.py | 84 ++++++++++++++++++++++++++++++++++++++-
+ common/ui/aboutbox.c      | 11 ++++-
+ common/ui/text.c          | 29 ++++++++++++++
+ common/ui/text.h          |  6 +++
+ 4 files changed, 127 insertions(+), 3 deletions(-)
+
+diff --git a/common/tests/about/run.py b/common/tests/about/run.py
+index 30660e0..cd7ea2e 100644
+--- a/common/tests/about/run.py
++++ b/common/tests/about/run.py
+@@ -5,8 +5,10 @@
+ emulator: ABOUT.PRG (make prg [REF=...] [ICON=...]: build/new and
+ build/ref) on each machine, each build's shots of what the box covers, of
+ the box, and of what it put back. Exit 1 when the two boxes differ by a
+-pixel, when either put back anything but what was there, or when a box
+-didn't open or close.
++pixel, when either put back anything but what was there, when the new
++box's bold "Created by" line has pixels standing alone in a row (a bold
++ORed a pixel to the right has none: its last letter dotted grey, TOS
++3.06's VDI on a TT), or when a box didn't open or close.
+ 
+     run.py WORK [MACHINE...] [--nvdi]
+ 
+@@ -88,6 +90,76 @@ def differ(a, b):
+     return n, box
+ 
+ 
++def bold_dots(box_png, under_png):
++    """black runs a pixel wide in the box's bold "Created by" line (the
++    line under the rule): a bold made by ORing the text a pixel to the right
++    has none; its last letter drawn as a grey dotted pattern, vro_cpyfm's
++    self-OR under TOS 3.06's VDI on a TT where the line ends inside a
++    16-pixel word, has some 34. None when the line wasn't found"""
++    box = Image.open(box_png).convert("L")
++    bb = ImageChops.difference(box, Image.open(under_png).convert("L")).getbbox()
++    if not bb:
++        return None
++    x0, y0, x1, y1 = bb
++    px = box.load()
++    blk = [[px[x, y] < 128 for x in range(x0, x1)] for y in range(y0, y1)]
++    w, h = x1 - x0, y1 - y0
++    # the box's frame: columns black nearly all the way down; inside them
++    frame = [x for x in range(w) if sum(blk[y][x] for y in range(h)) > h * 0.8]
++    left = [x for x in frame if x < w // 2]
++    right = [x for x in frame if x >= w // 2]
++    if not left or not right:
++        return None
++    a, b = max(left) + 1, min(right)
++    # a pixel's width in the shot: the narrowest black run in the box
++    runs = []
++    for row in blk:
++        x = a
++        while x < b:
++            if row[x]:
++                e = x
++                while e < b and row[e]:
++                    e += 1
++                runs.append((x, e - x))
++                x = e
++            else:
++                x += 1
++    if not runs:
++        return None
++    sx = min(n for _, n in runs)
++    bands, band = [], None
++    for y in range(h):
++        xs = [x for x in range(a, b) if blk[y][x]]
++        if xs and band is None:
++            band = [y, y, xs[0], xs[-1]]
++        elif xs:
++            band[1], band[2], band[3] = y, min(band[2], xs[0]), max(band[3], xs[-1])
++        elif band:
++            bands.append(band)
++            band = None
++    if band:
++        bands.append(band)
++    thin = [i for i, bd in enumerate(bands) if bd[1] - bd[0] <= 2 and i + 1 < len(bands) and
++            bd[3] - bd[2] < (b - a) * 9 // 10]   # (not the frame's own lines)
++    if not thin:
++        return None
++    rule = max(thin, key=lambda i: bands[i][3] - bands[i][2])
++    t0, t1 = bands[rule + 1][0], bands[rule + 1][1]
++    n = 0
++    for y in range(t0, t1 + 1):
++        row, x = blk[y], a
++        while x < b:
++            if row[x]:
++                e = x
++                while e < b and row[e]:
++                    e += 1
++                n += e - x <= sx
++                x = e
++            else:
++                x += 1
++    return n
++
++
+ def main(argv):
+     nvdi_all = "--nvdi" in argv
+     a = [x for x in argv if not x.startswith("--")]
+@@ -117,6 +189,14 @@ def main(argv):
+             if n:
+                 line.append("%s put back %s pixels wrong" % (b, n if n > 0 else "a screen of another size:"))
+                 bad = 1
++        dots = {b: bold_dots(got[b][1], got[b][0]) for b in ("ref", "new")}
++        if dots["new"]:
++            bad = 1
++            line.append("new's bold line dotted: %s pixels alone" % dots["new"])
++        elif dots["ref"]:
++            line.append("ref's bold line dotted (%s pixels alone), new's not" % dots["ref"])
++        elif dots["new"] is None:
++            line.append("the bold line not found")
+         n, where_box = differ(got["ref"][1], got["new"][1])
+         if n:
+             bad = 1
+diff --git a/common/ui/aboutbox.c b/common/ui/aboutbox.c
+index 942664f..5c03224 100644
+--- a/common/ui/aboutbox.c
++++ b/common/ui/aboutbox.c
+@@ -736,7 +736,9 @@ static int deep_screen(void)
+ 
+ /* bold as TOS draws it, but plain text and its box ORed onto itself a
+    pixel to the right (common/ui/text.c's text_fx: the same pixels, on an
+-   ST a third of vst_effects' time); NVDI's own bold elsewhere */
++   ST a third of vst_effects' time), or, where that copy dots the last
++   letter (TOS 3.06's VDI on a TT: text_self_or_bad), the text struck
++   again a pixel to the right; NVDI's own bold elsewhere */
+ static void text_b(short x, short y, const char *s, short n, short flags)
+ {
+ 	if (cpu_base && !(x & 7) && text_plain_state() >= 0 && !get_cookie(0x4E564449L)) {
+@@ -757,6 +759,13 @@ static void text_b(short x, short y, const char *s, short n, short flags)
+ 		MFDB scr;
+ 		short p[8];
+ 		text_at(x, y, s, n, n, (flags & ~TX_BOLD) | TX_LTR);
++		if (text_self_or_bad()) {
++			vswr_mode(vdi_h, MD_TRANS);
++			vst_color(vdi_h, 1);
++			vst_effects(vdi_h, 0);
++			text_n(vdi_h, (short)(x + 1), y, s, n);
++			return;
++		}
+ 		memset(&scr, 0, sizeof(scr));
+ 		p[0] = x;
+ 		p[1] = y;
+diff --git a/common/ui/text.c b/common/ui/text.c
+index 1fb5e39..c580ba9 100644
+--- a/common/ui/text.c
++++ b/common/ui/text.c
+@@ -1731,6 +1731,14 @@ int text_fx_fast(short fx, short mode)
+ void text_fx(short h, short x, short y, const char *s, long n, short fx, short colour)
+ {
+ 	short tw = (short)(n * cw);
++	if ((fx & 1) && text_self_or_bad()) {
++		/* where the copy below goes wrong (TOS 3.06's VDI on a TT): the
++		   text struck again a pixel to the right, transparent, the same
++		   pixels, clipped by the VDI (the column just left of the clip
++		   comes into its first by itself) */
++		text_bold_strike(h, x, y, s, n);
++		fx &= ~1;
++	}
+ 	if (fx & 1) {
+ 		/* bold: the text's box ORed onto itself a pixel to the right,
+ 		   cut to the clip by hand (the VDI clips raster copies too, TOS's
+@@ -1784,3 +1792,24 @@ void text_fx(short h, short x, short y, const char *s, long n, short fx, short c
+ 		v_pline(h, 2, p);
+ 	}
+ }
++
++/* vro_cpyfm S_OR_D of a box onto itself a pixel to the right, text_fx's
++   bold, goes wrong under TOS 3.06's own VDI on a TT: where the box ends
++   in the middle of a 16-pixel word its last letter comes out as a grey
++   dotted pattern (tests/about on TT:mono, the "y" of "Created by";
++   tests/text's text_fx "Index"). TOS 1.04 on an ST, TOS 4.04 on a
++   Falcon and EmuTOS on a TT draw it right; NVDI never takes the copy.
++   Known by the machine (_MCH 2, a TT, whose own TOS is 3.0x), not
++   EmuTOS ('ETOS' in the OS header) and no NVDI cookie. Asked once */
++int text_self_or_bad(void)
++{
++	static signed char bad = -1;
++
++	if (bad < 0) {
++		Supexec(sup_os);
++		bad = (signed char)((get_cookie(0x5F4D4348L) >> 16) == 2 &&	/* '_MCH': a TT */
++				    os_magic != 0x45544F53L &&			/* 'ETOS' */
++				    !get_cookie(0x4E564449L));			/* 'NVDI' */
++	}
++	return bad;
++}
+diff --git a/common/ui/text.h b/common/ui/text.h
+index a4f7446..aed81a8 100644
+--- a/common/ui/text.h
++++ b/common/ui/text.h
+@@ -174,4 +174,10 @@ void text_fx(short h, short x, short y, const char *s, long n, short fx, short c
+    writing mode MD_REPLACE */
+ void text_bold_strike(short h, short x, short y, const char *s, long n);
+ 
++/* 1 where vro_cpyfm S_OR_D of a box onto itself a pixel to the right
++   (text_fx's bold) draws a text's last letter dotted when it ends inside
++   a 16-pixel word: TOS 3.06's own VDI on a TT, not EmuTOS, not NVDI.
++   text_fx strikes the text again there instead (text_bold_strike) */
++int text_self_or_bad(void);
++
+ #endif
+-- 
+2.43.0
+

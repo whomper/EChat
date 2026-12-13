@@ -1,0 +1,549 @@
+From f7936d05083977b164898cea5eedad67fb3eda86 Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Sun, 13 Dec 2026 19:07:52 +0000
+Subject: [PATCH 2/2] pic.c: no memset of a JPEG's pixels before it; the rows
+ not reached cleared after
+
+pic_decode cleared px and alpha, w x h x 3 bytes, in one call before
+decoding. libjpeg's builds already skipped it for a JPEG; TJpgDec's (a 68000
+program's, with the DSP's baseline JPEGs under PIC_TJPGD_DSP) still did it,
+and a 572 x 429 photo's first turn was that memset: 105 ms of Hatari's
+Falcon-4 with the DSP, 135 ms on the CPU.
+
+Every JPEG path writes every row of the picture when it ends whole: the
+scaler (TJpgDec, its clear rows after a JPEG cut short, jpegdc's block
+averages for progressive and the rest, the DSP's band through
+sc_row_rgb) and the DSP's own writes at the size shown or shrunk. So a JPEG
+is no longer cleared first, in every build. A stopped or damaged decode
+that fails gives NULL and its picture is freed, so its rows don't matter;
+the one way a picture is kept with rows unwritten is TJpgDec's clear rows
+after a JPEG cut short, stopped by a turn among them. For that, the scaler
+counts the rows it has made from the top (SCALER.made; decode_dsp sets all
+of them when the DSP wrote the picture itself), and pic_decode clears the
+rows past them at the end, in TJpgDec's builds (libjpeg's write rows
+outside the scaler and gave every row before; unchanged).
+
+The same pixels as before: every TJpgDec build (test_pic, test_pic_tjdsp,
+test_pic_ovldsp) with the skipped memset made a fill of 0xAA instead gave
+the same bytes as the build before, at 0x0, 37x23, a third, half again and
+61x37, plain and dithered, for every JPEG and each cut to 15-90% (720
+decodes each), and run.py --same against the build before for all five
+builds (83 pictures). PIC.OVL builds the same bytes as the committed
+pic.ovl (pic_decode isn't in it).
+
+tests/pic: test_pic -C (run.py, make test and testdsp): each JPEG cut at a
+third and at a half, at three sizes, stopped at its last 8 turns and 24
+others; a picture that still comes must be the whole decode's rows and clear
+ones, with AddressSanitizer filling malloc's memory (0xAA) so that a row
+left unwritten shows. Without the clearing at the end it fails 238 of
+them; with the memset before (the old pic.c), and now, none.
+
+tests/pic/hatari: PICSLICE's SLDB and SLDA (run.py --tjdsp), 68000 code
+with TJpgDec and the DSP's JPEGs through atari/dspjpeg.c, a 68000 program's
+way on a Falcon; the slices of B (baseline) too, and each slice's stretch to
+its first turn. Falcon-4:16, TOS 4.04, before and after:
+  B 572x429 by the DSP:   1190 -> 1095 ms; first turn 105 -> 10 ms;
+                          longest 105 (turn 1) -> 15 ms
+  B 286x214 by the DSP:   970 -> 950 ms; first turn 65 -> 45 ms
+  B 572x429 by the 68000: first turn 135 -> 40 ms; longest 135 -> 45 ms
+  P 572x429 (progressive, jpegdc's averages): first turn 110 -> 20 ms; its
+                          longest, 360 ms at turn 122 (jpegdc), unchanged
+  B whole in the stops:   1185 -> 1095 ms
+libjpeg's SLB and SLA (run.py without --tjdsp): unchanged, as expected.
+
+Tested: make test (test_pic 365 checks, test_pic_lj 401) and make testdsp
+(test_pic_dsp 405, test_pic_tjdsp 369, test_pic_ovldsp 370), none failed;
+-C stopped 1620 TJpgDec decodes, 240 pictures kept part way (11 with the
+DSP's builds, where the DSP takes most cut JPEGs; none with libjpeg's), all
+clear past the rows made; the slices (-s) as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/src/pic.c                   |  35 ++++++++--
+ common/tests/pic/hatari/Makefile   |  32 +++++++--
+ common/tests/pic/hatari/picslice.c |  43 ++++++++----
+ common/tests/pic/hatari/run.py     |   8 ++-
+ common/tests/pic/run.py            |  16 ++++-
+ common/tests/pic/test_pic.c        | 103 +++++++++++++++++++++++++++++
+ 6 files changed, 207 insertions(+), 30 deletions(-)
+
+diff --git a/common/src/pic.c b/common/src/pic.c
+index 2c9c5cf..f17820c 100644
+--- a/common/src/pic.c
++++ b/common/src/pic.c
+@@ -203,6 +203,8 @@ typedef struct {
+ 	void (*row)(void *u, long y, const unsigned short *px, const unsigned char *alpha);
+ 	void *ru;
+ 	long next;			/* rows mode: the next row to hand on */
++	long made;			/* the picture's rows made, from the top (what a JPEG
++					   stopped part way leaves to clear: pic_decode) */
+ } SCALER;
+ 
+ /* where row y is in the picture: in rows mode the picture is one row */
+@@ -333,6 +335,8 @@ static void flush_in(SCALER *s, long dy)
+ {
+ 	long x, i = AT(s, dy);
+ 	unsigned long *q = s->sum;
++	if (dy >= s->made)
++		s->made = dy + 1;
+ 	if (recip[2] == 0)
+ 		for (x = 2; x < 258; x++)
+ 			recip[x] = (unsigned short) ((65536L + x / 2) / x);
+@@ -488,6 +492,7 @@ static int sc_row_rgb(SCALER *s, const unsigned char *rgb)
+ 		/* solid, for when clear rows follow (a JPEG cut short) */
+ 		if (s->pic->alpha != NULL)
+ 			memset(s->pic->alpha + at, 255, (size_t) w);
++		s->made = s->y + 1;
+ 		handed(s, s->y);
+ 		s->y++;
+ 		return 1;
+@@ -576,6 +581,7 @@ rgba:
+ 			}
+ 		if (all != 255)
+ 			s->any_alpha = 1;
++		s->made = s->y + 1;
+ 		handed(s, s->y);
+ 		s->y++;
+ 		return 1;
+@@ -651,6 +657,7 @@ static void sc_rows(SCALER *s)
+ 					if (s->pic->alpha != NULL)
+ 						memcpy(s->pic->alpha + dy * w, s->pic->alpha + dy0 * w, (size_t) w);
+ 				}
++			s->made = dy1;
+ 		} else if (s->s16) {
+ 			memset(s->sum16, 0, (size_t) w * 3 * sizeof *s->sum16);
+ 			s->ny = 0;
+@@ -1566,6 +1573,8 @@ static int decode_dsp(DSPJ *dj, PIC *p, SCALER *sc, int *why)
+ 		}
+ 	}
+ 	ok = 1;
++	if (band == NULL && !rows_mode)
++		sc->made = p->h;	/* (each row of the picture from the DSP itself) */
+ out:
+ 	pic_dsp->end(ok && !pic_dsp_failed);
+ 	if (dj->on != NULL)
+@@ -3138,13 +3147,14 @@ PIC *pic_decode(const unsigned char *d, long n, int w, int h, long max_px, int *
+ 	if (p->px == NULL || p->alpha == NULL) {
+ 		*why = PIC_MEMORY;
+ 	} else {
+-#ifdef PIC_LIBJPEG
+-		/* libjpeg gives every row (grey past the end of a JPEG cut
+-		   short), and its pixels are solid: nothing to clear (a 480 x
+-		   320 photo's 460 KB were 4% of its time on a Falcon) */
+-		if (kind != PIC_JPEG)
+-#endif
+-		{
++		/* a JPEG's decode writes every row (libjpeg's grey past the
++		   end of one cut short, TJpgDec's clear rows; the DSP's), its
++		   pixels solid: nothing to clear first (a 480 x 320 photo's 460
++		   KB were 4% of its time on a Falcon with libjpeg; with TJpgDec
++		   and the DSP, a 572 x 429 one's first turn 105 ms of Hatari's
++		   Falcon, 10 without it: tests/pic/hatari --tjdsp). What one
++		   stopped part way didn't reach is cleared after it */
++		if (kind != PIC_JPEG) {
+ 			memset(p->alpha, 0, (size_t) w * h);
+ 			memset(p->px, 0, (size_t) w * h * 2);
+ 		}
+@@ -3167,6 +3177,17 @@ PIC *pic_decode(const unsigned char *d, long n, int w, int h, long max_px, int *
+ 		/* fewer rows came than the header said: the last one made */
+ 		flush(&sc, sc.dy);
+ 	}
++#ifndef PIC_LIBJPEG
++	if (ok && kind == PIC_JPEG && sc.made < h) {
++		/* the rows a JPEG's decode didn't reach (TJpgDec's clear rows
++		   after one cut short, stopped by a turn), clear as they were
++		   before it skipped the memset (libjpeg's builds give every
++		   row: its own writes aren't counted in sc.made) */
++		memset(p->px + sc.made * w, 0, (size_t) (h - sc.made) * w * 2);
++		if (p->alpha != NULL)
++			memset(p->alpha + sc.made * w, 0, (size_t) (h - sc.made) * w);
++	}
++#endif
+ 	if (ok && !sc.any_alpha) {
+ 		free(p->alpha);
+ 		p->alpha = NULL;
+diff --git a/common/tests/pic/hatari/Makefile b/common/tests/pic/hatari/Makefile
+index 9a51b09..d7b99b8 100644
+--- a/common/tests/pic/hatari/Makefile
++++ b/common/tests/pic/hatari/Makefile
+@@ -7,6 +7,9 @@
+ #   SLA, SLB    68030, libjpeg-turbo (-DPIC_LIBJPEG, EWeb's, with PNG; no
+ #               GIF), the DSP's JPEGs through atari/dspjpeg.c
+ #   SL0A, SL0B  68000, TJpgDec and jpegdc (the 68000 programs'), no DSP
++#   SLDA, SLDB  68000, TJpgDec and jpegdc with the DSP's baseline JPEGs
++#               through atari/dspjpeg.c (-DPIC_TJPGD_DSP: a 68000 program's
++#               way on a Falcon, as tests/pic's test_pic_tjdsp; run.py --tjdsp)
+ #   make BEFORE=...; python3 run.py WORK MACHINE
+ CROSS   ?= m68k-linux-gnu-
+ CC      := $(CROSS)gcc
+@@ -23,6 +26,7 @@ BASE    := -Os -fomit-frame-pointer -ffreestanding -fno-builtin -fno-pic -fno-pi
+            -I$(T)/nsgif/include -I$(T)/tjpgd
+ F030    := -m68030 -msoft-float $(BASE) -DPIC_NO_GIF -DPIC_LIBJPEG -DNO_GETENV -DNO_PUTENV -DAERA_NO_FLOAT -I$(LJ)/src -I$(LJ)/config -DPSL_DSP
+ F000    := -m68000 $(BASE) -DPIC_NO_PNG -DPIC_NO_GIF
++FTJD    := -m68000 $(BASE) -DPIC_NO_PNG -DPIC_NO_GIF -DPIC_TJPGD_DSP -DPSL_DSP
+ LDFLAGS := -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(A)/link.ld -Wl,--gc-sections \
+            -Wl,--build-id=none -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments
+ B       := build
+@@ -34,8 +38,10 @@ RT030   := $(B)/030/crt0.o $(B)/030/tos.o $(B)/030/libc.o $(B)/030/nf.o $(B)/030
+            $(B)/030/pic_lj8.o $(B)/030/png.o $(B)/030/inflate.o
+ RT000   := $(B)/000/crt0.o $(B)/000/tos.o $(B)/000/libc.o $(B)/000/nf.o $(B)/000/util.o $(B)/000/jpegdc.o \
+            $(B)/000/tjpgd.o
++RTTJD   := $(B)/tjd/crt0.o $(B)/tjd/tos.o $(B)/tjd/libc.o $(B)/tjd/nf.o $(B)/tjd/util.o $(B)/tjd/jpegdc.o \
++           $(B)/tjd/tjpgd.o $(B)/tjd/dspjpeg.o
+ 
+-all: $(B)/SLA.PRG $(B)/SLB.PRG $(B)/SL0A.PRG $(B)/SL0B.PRG
++all: $(B)/SLA.PRG $(B)/SLB.PRG $(B)/SL0A.PRG $(B)/SL0B.PRG $(B)/SLDA.PRG $(B)/SLDB.PRG
+ $(B)/%.PRG: $(B)/%.elf $(C)/tools/elf2tos.py
+ 	python3 $(C)/tools/elf2tos.py $< $@
+ $(B)/SLA.elf: $(RT030) $(B)/030/sla.o $(B)/030/pic_a.o $(LJ_O)
+@@ -46,6 +52,10 @@ $(B)/SL0A.elf: $(RT000) $(B)/000/sla.o $(B)/000/pic_a.o
+ 	$(CC) -m68000 $(LDFLAGS) -o $@ $^ -lgcc
+ $(B)/SL0B.elf: $(RT000) $(B)/000/slb.o $(B)/000/pic_b.o
+ 	$(CC) -m68000 $(LDFLAGS) -o $@ $^ -lgcc
++$(B)/SLDA.elf: $(RTTJD) $(B)/tjd/sla.o $(B)/tjd/pic_a.o
++	$(CC) -m68000 $(LDFLAGS) -o $@ $^ -lgcc
++$(B)/SLDB.elf: $(RTTJD) $(B)/tjd/slb.o $(B)/tjd/pic_b.o
++	$(CC) -m68000 $(LDFLAGS) -o $@ $^ -lgcc
+ $(B)/030/sla.o: picslice.c $(S)/pic.h | $(B)/030
+ 	$(CC) $(F030) -I$(S) -DPSL_NAME='"after, 68030"' -c -o $@ $<
+ $(B)/030/slb.o: picslice.c $(BEFORE)/pic.h | $(B)/030
+@@ -54,6 +64,20 @@ $(B)/000/sla.o: picslice.c $(S)/pic.h | $(B)/000
+ 	$(CC) $(F000) -I$(S) -DPSL_NAME='"after, 68000"' -c -o $@ $<
+ $(B)/000/slb.o: picslice.c $(BEFORE)/pic.h | $(B)/000
+ 	$(CC) $(F000) -I$(BEFORE) -I$(S) -DPSL_NAME='"before, 68000"' -c -o $@ $<
++$(B)/tjd/sla.o: picslice.c $(S)/pic.h | $(B)/tjd
++	$(CC) $(FTJD) -I$(S) -DPSL_NAME='"after, 68000 with the DSP"' -c -o $@ $<
++$(B)/tjd/slb.o: picslice.c $(BEFORE)/pic.h | $(B)/tjd
++	$(CC) $(FTJD) -I$(BEFORE) -I$(S) -DPSL_NAME='"before, 68000 with the DSP"' -c -o $@ $<
++$(B)/tjd/pic_a.o: $(S)/pic.c $(S)/pic.h | $(B)/tjd
++	$(CC) $(FTJD) -I$(S) -c -o $@ $<
++$(B)/tjd/pic_b.o: $(BEFORE)/pic.c $(BEFORE)/pic.h | $(B)/tjd
++	$(CC) $(FTJD) -I$(BEFORE) -I$(S) -c -o $@ $<
++$(B)/tjd/%.o: $(A)/%.c | $(B)/tjd
++	$(CC) $(FTJD) -I$(S) -c -o $@ $<
++$(B)/tjd/%.o: $(S)/%.c | $(B)/tjd
++	$(CC) $(FTJD) -I$(S) -c -o $@ $<
++$(B)/tjd/tjpgd.o: $(T)/tjpgd/tjpgd.c | $(B)/tjd
++	$(CC) $(FTJD) -fwrapv -c -o $@ $<
+ $(B)/030/pic_a.o: $(S)/pic.c $(S)/pic.h | $(B)/030
+ 	$(CC) $(F030) -I$(S) -c -o $@ $<
+ $(B)/030/pic_b.o: $(BEFORE)/pic.c $(BEFORE)/pic.h | $(B)/030
+@@ -74,13 +98,13 @@ $(B)/000/tjpgd.o: $(T)/tjpgd/tjpgd.c | $(B)/000
+ 	$(CC) $(F000) -fwrapv -c -o $@ $<
+ $(B)/lj/%.o: $(LJ)/src/%.c | $(B)/lj
+ 	$(CC) $(F030) -w -c -o $@ $<
+-$(B)/030/crt0.o $(B)/000/crt0.o: $(A)/crt0.S
++$(B)/030/crt0.o $(B)/000/crt0.o $(B)/tjd/crt0.o: $(A)/crt0.S
+ 	mkdir -p $(dir $@)
+ 	$(CC) -m68000 -c -o $@ $<
+-$(B)/030/nf.o $(B)/000/nf.o: $(A)/nf.S
++$(B)/030/nf.o $(B)/000/nf.o $(B)/tjd/nf.o: $(A)/nf.S
+ 	mkdir -p $(dir $@)
+ 	$(CC) -m68000 -c -o $@ $<
+-$(B)/030 $(B)/000 $(B)/lj:
++$(B)/030 $(B)/000 $(B)/tjd $(B)/lj:
+ 	mkdir -p $@
+ clean:
+ 	rm -rf $(B)
+diff --git a/common/tests/pic/hatari/picslice.c b/common/tests/pic/hatari/picslice.c
+index 9242b50..6bc54ba 100644
+--- a/common/tests/pic/hatari/picslice.c
++++ b/common/tests/pic/hatari/picslice.c
+@@ -2,9 +2,10 @@
+  * Copyright (C) 2026 AERA | Erez Yaary */
+ /*
+  * PICSLICE.PRG (68030: pic.c with libjpeg-turbo, EWeb's build, and the
+- * Falcon's DSP through atari/dspjpeg.c) and PICSLI0.PRG (68000: TJpgDec
+- * and jpegdc, the 68000 programs' build, no DSP), for run.py. C:\P.JPG is
+- * a progressive photo, C:\B.JPG a baseline one.
++ * Falcon's DSP through atari/dspjpeg.c), PICSLI0.PRG (68000: TJpgDec
++ * and jpegdc, the 68000 programs' build, no DSP; with PSL_DSP, the DSP's
++ * baseline JPEGs through atari/dspjpeg.c: a 68000 program on a Falcon),
++ * for run.py. C:\P.JPG is a progressive photo, C:\B.JPG a baseline one.
+  *
+  * With the DSP (PICSLICE on a Falcon), first the stops: B's first decode
+  * (the DSP's check among it) stopped by pic_poll at its second turn, B
+@@ -12,11 +13,12 @@
+  * DSP's state (pic_dsp_state) and pic_dsp_failed. A stop must leave the
+  * DSP in use.
+  *
+- * Then the slices: P decoded at its size and at half of it, on the DSP
+- * where there is one and on the CPU, with a pic_poll that answers 1 and
+- * notes the time since the one before on the 200 Hz clock (5 ms steps):
+- * the decode's time, its turns and the longest stretch between two of
+- * them (from the start and to the end too), and which turn ended it.
++ * Then the slices: P, then B (with the DSP and on the 68030), decoded at
++ * its size and at half of it, on the DSP where there is one and on the
++ * CPU, with a pic_poll that answers 1 and notes the time since the one
++ * before on the 200 Hz clock (5 ms steps): the decode's time, its turns
++ * and the longest stretch between two of them (from the start and to the
++ * end too), which turn ended it, and the stretch to the first turn.
+  * Lines go to the emulator's console as "PSL ...", the last "PSL done".
+  */
+ #include <stdio.h>
+@@ -59,13 +61,16 @@ static unsigned char *load(const char *path, long *n)
+ 	return d;
+ }
+ 
+-/* pic_poll: the stretches, and a stop at turn stop_at (0: never) */
+-static unsigned long last, worst, worst_at, turns, stop_at;
++/* pic_poll: the stretches (first: to the first turn), and a stop at turn
++   stop_at (0: never) */
++static unsigned long last, worst, worst_at, turns, stop_at, first;
+ 
+ static int gap_poll(void)
+ {
+ 	unsigned long t = tos_ms();
+ 	turns++;
++	if (turns == 1)
++		first = t - last;
+ 	if (t - last > worst) {
+ 		worst = t - last;
+ 		worst_at = turns;
+@@ -79,11 +84,13 @@ static PIC *decode(const unsigned char *d, long n, int w, int h, int *why, unsig
+ {
+ 	unsigned long t0;
+ 	PIC *p;
+-	turns = worst = worst_at = 0;
++	turns = worst = worst_at = first = 0;
+ 	pic_poll = gap_poll;
+ 	t0 = last = tos_ms();
+ 	p = pic_decode(d, n, w, h, 3L << 20, why);
+ 	*ms = tos_ms() - t0;
++	if (turns == 0)
++		first = *ms;
+ 	if (*ms - (last - t0) > worst) {
+ 		worst = *ms - (last - t0);	/* (the last turn to the end) */
+ 		worst_at = turns + 1;
+@@ -125,8 +132,8 @@ static void slices(const char *name, const unsigned char *d, long n, const char
+ 		unsigned long ms;
+ 		PIC *p = decode(d, n, w, h, &why, &ms);
+ 		snprintf(line, sizeof(line), "PSL slice %s %dx%d by the %s: %s in %lu ms, %lu turns, longest %lu ms "
+-			 "(to turn %lu)", name, w, h, by, p != NULL ? "decoded" : pic_why_text(why), ms, turns, worst,
+-			 worst_at);
++			 "(to turn %lu), to the first %lu ms", name, w, h, by, p != NULL ? "decoded" : pic_why_text(why), ms,
++			 turns, worst, worst_at, first);
+ 		say(line);
+ 		pic_free(p);
+ 	}
+@@ -144,15 +151,23 @@ int main(void)
+ 		return 1;
+ 	}
+ #ifdef PSL_DSP
++#ifdef PIC_LIBJPEG
++#define PSL_CPU "68030"
++#else
++#define PSL_CPU "68000"
++#endif
+ 	if (dspjpeg_present()) {
+ 		pic_dsp = &dspjpeg_port;
+ 		stops(db, nb);
+ 		slices("P", dp, np, "DSP");
++		slices("B", db, nb, "DSP");
+ 		pic_dsp = NULL;
+ 	}
+-	slices("P", dp, np, "68030");
++	slices("P", dp, np, PSL_CPU);
++	slices("B", db, nb, PSL_CPU);
+ #else
+ 	slices("P", dp, np, "68000");
++	slices("B", db, nb, "68000");
+ #endif
+ 	free(dp);
+ 	free(db);
+diff --git a/common/tests/pic/hatari/run.py b/common/tests/pic/hatari/run.py
+index b83356e..6dc72da 100644
+--- a/common/tests/pic/hatari/run.py
++++ b/common/tests/pic/hatari/run.py
+@@ -4,7 +4,9 @@
+ """PICSLICE's builds (make BEFORE=...), the one before and this tree's,
+ each on a boot of its own of one of the family's machines: SLB and SLA
+ (68030, libjpeg-turbo and the DSP) on a Falcon or TT, SL0B and SL0A (68000,
+-TJpgDec and jpegdc) on an ST. C:\\P.JPG is a 572 x 429 progressive photo,
++TJpgDec and jpegdc) on an ST; with --tjdsp SLDB and SLDA (68000, TJpgDec
++and jpegdc with the DSP's baseline JPEGs: a 68000 program's way on a
++Falcon). C:\\P.JPG is a 572 x 429 progressive photo,
+ C:\\B.JPG the same as a baseline one, made here with Pillow (a photo's
+ detail: testorig.jpg enlarged, with grain).
+ 
+@@ -15,7 +17,7 @@ when this tree's build lost the DSP to a stop, or a program didn't end.
+ Hatari's Falcon isn't the real one: its DSP's timing and the 68030's
+ differ from the hardware's.
+ 
+-    run.py WORK MACHINE
++    run.py WORK MACHINE [--tjdsp]
+ """
+ import os
+ import sys
+@@ -41,7 +43,7 @@ pos = [x for x in sys.argv[1:] if not x.startswith("--")]
+ if len(pos) < 2:
+     sys.exit(__doc__)
+ cpu030 = not pos[1].startswith("ST")
+-names = ("SLB", "SLA") if cpu030 else ("SL0B", "SL0A")
++names = ("SLDB", "SLDA") if "--tjdsp" in sys.argv else ("SLB", "SLA") if cpu030 else ("SL0B", "SL0A")
+ got = {}
+ desc = ""
+ for name in names:
+diff --git a/common/tests/pic/run.py b/common/tests/pic/run.py
+index 16ca024..8483755 100644
+--- a/common/tests/pic/run.py
++++ b/common/tests/pic/run.py
+@@ -19,8 +19,9 @@ WebP's chroma too, from Pillow's libwebp's). WebP only in EWeb's builds
+ (libjpeg-turbo's and the DSP's: -DPIC_LIBWEBP); the others refuse it. Then
+ shrunk to a third and enlarged by half, compared with Pillow's box filter
+ and nearest neighbour, and dithered to 16 colours (the mean colour kept).
+-Last, every file cut short and with bytes changed, under AddressSanitizer
+-and UBSan. Needs Pillow and numpy."""
++A JPEG cut short and stopped by a turn part way, the picture kept: the
++rows it didn't reach clear. Last, every file cut short and with bytes
++changed, under AddressSanitizer and UBSan. Needs Pillow and numpy."""
+ import glob
+ import os
+ import shlex
+@@ -369,6 +370,17 @@ def main():
+     if r.returncode != 0:
+         fails += 1
+         print("FAIL in slices")
++    # a JPEG stopped part way, the picture kept: the rows not reached
++    # clear, with malloc's memory filled so that a row left unwritten shows
++    asan = os.environ.get("ASAN_OPTIONS", "")
++    env = dict(os.environ, ASAN_OPTIONS=(asan + ":" if asan else "") + "malloc_fill_byte=170:max_malloc_fill_size=268435456")
++    r = subprocess.run(shlex.split(cmd) + ["-C"] + [p for p in pictures() if p.endswith(".jpg")],
++                       capture_output=True, text=True, env=env)
++    checks += 1
++    print(r.stdout.strip()[-3000:], r.stderr.strip()[-2000:])
++    if r.returncode != 0:
++        fails += 1
++        print("FAIL stopped part way")
+     # a JPEG a row at a time (pic_jpeg_rows), read in pieces: the same rows
+     r = subprocess.run(shlex.split(cmd) + ["-R"] + pictures(), capture_output=True, text=True)
+     checks += 1
+diff --git a/common/tests/pic/test_pic.c b/common/tests/pic/test_pic.c
+index ab7db34..f981d0a 100644
+--- a/common/tests/pic/test_pic.c
++++ b/common/tests/pic/test_pic.c
+@@ -635,6 +635,7 @@ static int gsame(int argc, char **argv)
+ #ifdef PIC_OVL_BUILD
+ static int steps(int argc, char **argv);
+ #endif
++static int cleared(int argc, char **argv);
+ #ifdef WITH_DSP_SIM
+ static int stop_then(int argc, char **argv);
+ #endif
+@@ -649,6 +650,8 @@ static int run(int argc, char **argv)
+ 		return slices(argc - 2, argv + 2);
+ 	if (argc >= 2 && strcmp(argv[1], "-R") == 0)
+ 		return rows(argc - 2, argv + 2);
++	if (argc >= 2 && strcmp(argv[1], "-C") == 0)
++		return cleared(argc - 2, argv + 2);
+ #ifndef PIC_NO_GIF
+ 	if (argc >= 2 && strcmp(argv[1], "-G") == 0)
+ 		return gsame(argc - 2, argv + 2);
+@@ -884,3 +887,103 @@ static int stop_then(int argc, char **argv)
+ 	return bad != 0;
+ }
+ #endif
++
++/* a JPEG stopped part way, the picture kept: pic_decode clears nothing
++   before a JPEG (its decode writes every row), so what a decode ended part
++   way didn't reach must be cleared after it: TJpgDec's clear rows after a
++   JPEG cut short, stopped by a turn among them. Each JPEG cut at a third
++   and at a half, at its size, 61 x 37 and half as big again, stopped at
++   each of its last 8 turns and at 24 others: each picture that still comes
++   is the whole decode's rows and clear ones (pixel 0, alpha 0 or none),
++   and at most one other (shrunk from rows made and not). run.py has
++   AddressSanitizer fill malloc's memory (ASAN_OPTIONS' malloc_fill_byte),
++   so that a row left as malloc gave it shows */
++static int cleared(int argc, char **argv)
++{
++	long tried = 0, kept = 0, bad = 0;
++	int a, filled;
++	const char *asan = getenv("ASAN_OPTIONS");
++	filled = asan != NULL && strstr(asan, "malloc_fill_byte") != NULL;
++	for (a = 0; a < argc; a++) {
++		long n, c, sw, sh;
++		unsigned char *d = load(argv[a], &n);
++		if (d == NULL || pic_kind(d, n) != PIC_JPEG) {
++			free(d);
++			continue;
++		}
++		for (c = 0; c < 2; c++) {
++			long cut = c ? n / 2 : n / 3;
++			int k;
++			if (!pic_size(d, cut, &sw, &sh))
++				continue;
++			for (k = 0; k < 3; k++) {
++				int w = k == 0 ? 0 : k == 1 ? 61 : (int) (sw * 3 / 2), h = k == 0 ? 0 : k == 1 ? 37 : (int) (sh * 3 / 2);
++				int why;
++				long total, s;
++				PIC *ref, *q;
++				pic_poll = NULL;
++				ref = pic_decode(d, cut, w, h, 16L << 20, &why);
++				if (ref == NULL)
++					continue;
++				polls = 0;
++				stop_at = 0;
++				pic_poll = count_poll;
++				pic_free(pic_decode(d, cut, w, h, 16L << 20, &why));
++				total = polls;
++				for (s = 1; s <= total; s++) {
++					long y, x, other = 0, clear = 0, rw = ref->w;
++					if (s <= total - 8 && s % (total / 24 + 1) != 0)
++						continue;	/* (the last 8 turns, where TJpgDec's clear rows go, and 24 more) */
++					polls = 0;
++					stop_at = s;
++					q = pic_decode(d, cut, w, h, 16L << 20, &why);
++					tried++;
++					if (q == NULL) {
++						if (why != PIC_STOPPED) {
++							printf("FAIL %s cut to %ld, %dx%d, stopped at turn %ld: %s\n", argv[a], cut, w, h,
++							       s, pic_why_text(why));
++							bad++;
++						}
++						continue;
++					}
++					if (q->w != ref->w || q->h != ref->h) {
++						printf("FAIL %s cut to %ld, %dx%d, stopped at turn %ld: %dx%d\n", argv[a], cut, w, h, s,
++						       q->w, q->h);
++						bad++;
++						pic_free(q);
++						continue;
++					}
++					for (y = 0; y < q->h; y++) {
++						const unsigned short *qp = q->px + y * rw, *rp = ref->px + y * rw;
++						int same = 1, zero = 1;
++						for (x = 0; x < rw; x++) {
++							int qa = q->alpha != NULL ? q->alpha[y * rw + x] : 255;
++							int ra = ref->alpha != NULL ? ref->alpha[y * rw + x] : 255;
++							same &= qp[x] == rp[x] && qa == ra;
++							zero &= qp[x] == 0 && (q->alpha == NULL || qa == 0);
++						}
++						if (!same && zero)
++							clear++;
++						else if (!same)
++							other++;
++					}
++					kept++;
++					if (other > 1) {
++						printf("FAIL %s cut to %ld, %dx%d, stopped at turn %ld: %ld rows neither made nor clear\n",
++						       argv[a], cut, w, h, s, other);
++						bad++;
++					}
++					pic_free(q);
++				}
++				pic_poll = NULL;
++				pic_free(ref);
++			}
++		}
++		free(d);
++	}
++	pic_poll = NULL;
++	stop_at = 0;
++	printf("stopped part way: %ld decodes stopped, %ld of them kept with rows not reached, %ld failed%s\n", tried,
++	       kept, bad, filled ? "" : " (ASAN_OPTIONS without malloc_fill_byte: a row left unwritten may not show)");
++	return bad != 0;
++}
+-- 
+2.43.0
+
