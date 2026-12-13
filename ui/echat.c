@@ -744,6 +744,15 @@ static void fill(short x1, short y1, short x2, short y2, short color)
 	vr_recfl(vh, p);
 }
 
+/* fill() inside a redraw (redraw_areas: clip[] is the VDI's clip now),
+   nothing where the box is wholly outside the clip */
+static void fill_in(short x1, short y1, short x2, short y2, short color)
+{
+	if (x2 < clip[0] || x1 > clip[2] || y2 < clip[1] || y1 > clip[3])
+		return;
+	fill(x1, y1, x2, y2, color);
+}
+
 /* a line one pixel wide: across or down where the CPU wins, a box of it
    (scr_fill, the same pixels as v_pline's solid line); else, and
    slanted, v_pline as before. Never in XOR mode (drag_divider's own) */
@@ -764,6 +773,28 @@ static void line(short x1, short y1, short x2, short y2, short color)
 	p[3] = y2;
 	vsl_color(vh, color);
 	v_pline(vh, 2, p);
+}
+
+/* a box's outline one pixel wide, (x1, y1) to (x2, y1), (x2, y2), (x1, y2)
+   and back: four lines where the CPU wins (line's scr_fill), else one
+   polyline of TOS's for the four (each line a call that waits on a
+   Falcon's blitter) */
+static void frame(short x1, short y1, short x2, short y2, short color)
+{
+	short p[10];
+	if ((color == 0 || color == 1) && scr_cpu_wins()) {
+		line(x1, y1, x2, y1, color);
+		line(x2, y1, x2, y2, color);
+		line(x2, y2, x1, y2, color);
+		line(x1, y2, x1, y1, color);
+		return;
+	}
+	p[0] = p[6] = p[8] = x1;
+	p[1] = p[3] = p[9] = y1;
+	p[2] = p[4] = x2;
+	p[5] = p[7] = y2;
+	vsl_color(vh, color);
+	v_pline(vh, 5, p);
 }
 
 /* the Atari character set's Hebrew letters: 0xC2-0xDC */
@@ -847,12 +878,14 @@ static void text(short x, short y, const char *s, short n, short fx, short color
    chat, the status line, a field being typed in): on TOS's own screen the
    characters go straight into it (common text_plain, the guidelines'
    Speed); there a cell written whole is what the VDI's transparent text
-   leaves on white. Everywhere else, and for any other text, it is text() */
+   leaves on white. Bold on it as text() puts it (text_fx, where it can:
+   the list's names, the chat's title, a bold line). Everywhere else, and
+   for any other text, it is text() */
 static void text_white(short x, short y, const char *s, short n, short fx, short color)
 {
 	short st = text_plain_state();
 
-	if (fx || color != 1 || st < 0 || n <= 0 || (x & 7) ||
+	if ((fx && (fx != 1 || !text_fx_fast(1, 1))) || color != 1 || st < 0 || n <= 0 || (x & 7) ||
 	    (heb_mode != HM_MAP && has_heb(s, n))) {
 		text(x, y, s, n, fx, color);
 		return;
@@ -862,16 +895,29 @@ static void text_white(short x, short y, const char *s, short n, short fx, short
 		vst_color(vh, 1);
 	}
 	text_plain(vh, x, y, s, n);
+	if (fx) {
+		/* text_fx draws a character again by the VDI where TOS's bold
+		   smears into the clip's first column: in black, plain, as
+		   text() has them */
+		vst_effects(vh, 0);
+		vst_color(vh, 1);
+		text_fx(vh, x, y, s, n, 1, 1);
+		vswr_mode(vh, 2);	/* as text(): text_fx may leave it replace */
+	}
 }
 
 /* draw a string that may contain Hebrew in visual order; a right-to-left
- * string is right-aligned to `right` when that's given. Returns the x used. */
-static short text_bidi(short x, short y, const char *s, short n, short fx, short color, short right)
+ * string is right-aligned to `right` when that's given. Returns the x used.
+ * white: on a ground just filled white, by text_white */
+static short text_bidi_on(short x, short y, const char *s, short n, short fx, short color, short right, short white)
 {
 	static char vis[BIDI_MAX];
 	short rtl;
 	if (n <= 0 || !bidi_has_rtl(s, n)) {
-		text(x, y, s, n, fx, color);
+		if (white)
+			text_white(x, y, s, n, fx, color);
+		else
+			text(x, y, s, n, fx, color);
 		return x;
 	}
 	if (n > BIDI_MAX)
@@ -880,8 +926,16 @@ static short text_bidi(short x, short y, const char *s, short n, short fx, short
 	bidi_visual(s, n, rtl, vis);
 	if (rtl && right > 0 && right - n * cw > x)
 		x = right - n * cw;
-	text(x, y, vis, n, fx, color);
+	if (white)
+		text_white(x, y, vis, n, fx, color);
+	else
+		text(x, y, vis, n, fx, color);
 	return x;
+}
+
+static short text_bidi(short x, short y, const char *s, short n, short fx, short color, short right)
+{
+	return text_bidi_on(x, y, s, n, fx, color, right, 0);
 }
 
 /* the pens of TOS's standard colours (red 2 to dark grey 9), as the
@@ -1287,7 +1341,7 @@ static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 	k = lmaxc - (wn ? wn + 1 : 0) - (it->pinned ? 2 : 0);
 	if (n > k)
 		n = k > 0 ? k : 0;
-	text_bidi(x, y1, it->label, n, 1, fg, lr - 1 - (wn ? (wn + 1) * cw : 0) - (it->pinned ? 2 * cw : 0));
+	text_bidi_on(x, y1, it->label, n, 1, fg, lr - 1 - (wn ? (wn + 1) * cw : 0) - (it->pinned ? 2 * cw : 0), fg);
 	if (wn) {
 		if (fg)
 			grey_text(lr + 1 - wn * cw, y1, it->when, wn);
@@ -1303,11 +1357,28 @@ static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 		};
 		short cx = lr + 1 - (wn ? wn + 1 : 0) * cw - cw + 3, cy = y1 + ch / 2, j, step = ch < 12 ? 2 : 1;
 		short pen = fg ? accent() : 0;
-		for (j = 0; j < 9; j += step) {
-			short yy = cy + (j - 4) / step;
-			line(cx + star[j][0], yy, cx + star[j][1], yy, pen);
-			if (star[j][3])
-				line(cx + star[j][2], yy, cx + star[j][3], yy, pen);
+		if (scr_cpu_wins()) {
+			for (j = 0; j < 9; j += step) {
+				short yy = cy + (j - 4) / step;
+				line(cx + star[j][0], yy, cx + star[j][1], yy, pen);
+				if (star[j][3])
+					line(cx + star[j][2], yy, cx + star[j][3], yy, pen);
+			}
+		} else {
+			/* the same rows as a bitmap put in transparent, one call of
+			   TOS's for the star's eleven lines (each waits on a
+			   Falcon's blitter) */
+			static unsigned short m[9 * MK_W];
+			short n = 0, d;
+			memset(m, 0, sizeof(m));
+			for (j = 0; j < 9; j += step, n++) {
+				for (d = star[j][0]; d <= star[j][1]; d++)
+					m[n * MK_W] |= (unsigned short)(0x8000u >> (d + 4));
+				if (star[j][3])
+					for (d = star[j][2]; d <= star[j][3]; d++)
+						m[n * MK_W] |= (unsigned short)(0x8000u >> (d + 4));
+			}
+			blit_mask(m, 9, n, cx - 4, cy - 4 / step, 2, pen);
 		}
 	}
 	if (it->unread > 0) {
@@ -1321,7 +1392,7 @@ static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 	k = lmaxc - (un ? un + 1 : 0) - mn;
 	if (n > k)
 		n = k > 0 ? k : 0;
-	text_bidi(x, y2, it->preview, n, it->muted ? 2 : 0, fg, lr - 1 - (un ? (un + 1) * cw : 0) - mn * cw);
+	text_bidi_on(x, y2, it->preview, n, it->muted ? 2 : 0, fg, lr - 1 - (un ? (un + 1) * cw : 0) - mn * cw, fg);
 	if (it->muted) {
 		short mx = lr + 1 - (un ? un + 1 : 0) * cw - 2 * cw;
 		if (fg)
@@ -1329,8 +1400,12 @@ static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 		else
 			text(mx, y2, "\x0a", 1, 0, 0);
 	}
-	if (un)
-		text(lr + 1 - un * cw, y2, u, un, it->muted ? 2 : 1, fg);
+	if (un) {
+		if (fg)
+			text_white(lr + 1 - un * cw, y2, u, un, it->muted ? 2 : 1, fg);
+		else
+			text(lr + 1 - un * cw, y2, u, un, it->muted ? 2 : 1, fg);
+	}
 }
 
 static void draw_sidebar(void)
@@ -1342,11 +1417,15 @@ static void draw_sidebar(void)
 	short x = sx, lr = lbar.r.x - 3, lmaxc = (lr + 1 - x) / cw;	/* the rows' right */
 
 	/* white but under the list's bar, which objc_draw paints whole:
-	   blanked first, the bar flashed as it scrolled */
-	fill(wx, wy, lbar.r.x - 1, wy + wh - 1, 0);
-	fill(lbar.r.x, wy, wx + sb_w - 1, lbar.r.y - 1, 0);
-	fill(lbar.r.x, lbar.r.y + lbar.r.h, wx + sb_w - 1, wy + wh - 1, 0);
-	line(wx + sb_w, wy, wx + sb_w, wy + wh - 1, 1);
+	   blanked first, the bar flashed as it scrolled. What the clip
+	   doesn't touch isn't given to the VDI (a row's redraw: the boxes
+	   beside the bar and the edge's line, each a call of TOS's for
+	   nothing) */
+	fill_in(wx, wy, lbar.r.x - 1, wy + wh - 1, 0);
+	fill_in(lbar.r.x, wy, wx + sb_w - 1, lbar.r.y - 1, 0);
+	fill_in(lbar.r.x, lbar.r.y + lbar.r.h, wx + sb_w - 1, wy + wh - 1, 0);
+	if (clip[0] <= wx + sb_w && clip[2] >= wx + sb_w)
+		line(wx + sb_w, wy, wx + sb_w, wy + wh - 1, 1);
 
 	/* the list's heading, on the title's row, where ClaudeST has its
 	   brand */
@@ -1354,7 +1433,7 @@ static void draw_sidebar(void)
 		short n = strlen(list_title);
 		if (n > lmaxc)
 			n = lmaxc;
-		text(x, wy + (title_h - ch) / 2, list_title, n, 1, 1);
+		text_white(x, wy + (title_h - ch) / 2, list_title, n, 1, 1);
 		line(wx, wy + title_h, wx + sb_w - 1, wy + title_h, 1);
 	}
 
@@ -1389,10 +1468,7 @@ static void draw_sidebar(void)
 			}
 			if (!sel && cur) {
 				/* the open chat, while another item is targeted */
-				line(box[0], box[1], box[2], box[1], 1);
-				line(box[2], box[1], box[2], box[3], 1);
-				line(box[2], box[3], box[0], box[3], 1);
-				line(box[0], box[3], box[0], box[1], 1);
+				frame(box[0], box[1], box[2], box[3], 1);
 			}
 			/* an unread chat: a bar at its left edge (5.1), the
 			   family's blue (theme's selection colour), black in
@@ -1402,10 +1478,7 @@ static void draw_sidebar(void)
 		}
 		if (list_top + i == lcur) {
 			short x1 = wx + 3, x2 = lr + 1, y1 = y - 2, y2 = y + lrow_h - 2;
-			line(x1, y1, x2, y1, 1);
-			line(x2, y1, x2, y2, 1);
-			line(x2, y2, x1, y2, 1);
-			line(x1, y2, x1, y1, 1);
+			frame(x1, y1, x2, y2, 1);
 		}
 	}
 	if (nitems == 0) {
@@ -1448,7 +1521,7 @@ static void draw_title(void)
 	title_xr = xr - badge * cw;
 	if (n > maxc)
 		n = maxc;
-	text_bidi(tx, ty0, chat_title, n, 1, 1, 0);
+	text_bidi_on(tx, ty0, chat_title, n, 1, 1, 0, 1);
 	/* a passing notice, else "group", right-aligned in grey: whole, or
 	   not at all */
 	if (t && tl <= maxc - n - 1)
@@ -1512,6 +1585,10 @@ static short sender_pen(const char *name, short n)
 	return tos_pen[six[h % 6]];
 }
 
+/* the row's ground already filled white with its neighbours' (draw_text):
+   draw_row doesn't fill it again */
+static short row_filled;
+
 /* row r of the chat (line li) at y: from column col on when it only grew,
    else the whole row, its ground first */
 static void draw_row(short r, short li, short y, short col)
@@ -1528,7 +1605,8 @@ static void draw_row(short r, short li, short y, short col)
 		     (l->kind & L_TYPE) == L_GREY ? 2 : 0, (l->kind & L_TYPE) == L_CODE ? code_colour() : 1);
 		return;
 	}
-	fill(px, y, px + pw - 1, y + ch - 1, 0);
+	if (!row_filled)
+		fill(px, y, px + pw - 1, y + ch - 1, 0);
 	if (li >= nlines)
 		return;
 	l = &lines[li];
@@ -1630,13 +1708,76 @@ static void draw_row(short r, short li, short y, short col)
 		line(tx + cw / 2, y, tx + cw / 2, y + ch - 1, 1);
 }
 
+/* how draw_text draws a row: not at all (outside the clip, or as it is
+   on the screen), from a column on, whole, or whole off the screen */
+enum { RW_NONE, RW_COL, RW_WHOLE, RW_AGAIN };
+
 static void draw_text(short from_row)
 {
-	short r, y;
+	static unsigned char how[SHOWN_MAX];
+	static short how_col[SHOWN_MAX];
+	short r, y, band = -1, plan;
 
 	if (from_row < 0)
 		from_row = 0;
-	if (from_row == 0)
+	/* what each row needs, worked out first (it reads only its own row's
+	   shown[]): the grounds of the rows drawn whole, and the gap over the
+	   first, then filled as bands, one fill for each run of them rather
+	   than one a row (on a 68030 each is TOS's fill: the VDI waits on the
+	   blitter). Only with the system font on TOS's own screen, where
+	   nothing a row draws reaches into the next */
+	plan = rows <= SHOWN_MAX && text_plain_state() > 0;
+	for (r = from_row; plan && r < rows; r++) {
+		short li = top_line + r, whole;
+		y = ty + r * ch;
+		how[r] = RW_NONE;
+		how_col[r] = 0;
+		if (!row_visible(y, y + ch))
+			continue;
+		whole = clip[0] <= px && clip[2] >= px + pw - 1 && clip[1] <= y && clip[3] >= y + ch - 1;
+		how[r] = RW_WHOLE;
+		if (text_diff && whole) {
+			short stale = shown[r].stale;
+			if (li >= nlines ? shown[r].off == -2 :
+			    shown[r].off == lines[li].off && shown[r].len == lines[li].len &&
+			    shown[r].kind == lines[li].kind && shown[r].role == lines[li].role &&
+			    (!stale || shown[r].sum == row_sum(lines[li].off, lines[li].len))) {
+				how[r] = RW_NONE;
+				continue;
+			}
+			if (!stale && li < nlines && shown[r].off == lines[li].off && shown[r].kind == lines[li].kind &&
+			    shown[r].role == lines[li].role && grows_plainly(li)) {
+				how_col[r] = shown[r].len < lines[li].len ? shown[r].len : lines[li].len;
+				if (how_col[r])
+					how[r] = RW_COL;
+			}
+			if (!stale && !how_col[r] && li < nlines && shown[r].off == lines[li].off)
+				how[r] = RW_AGAIN;
+		}
+	}
+	if (plan) {
+		short top = from_row == 0 ? wy + title_h + 1 : -1;
+		for (r = from_row; r <= rows; r++) {
+			if (r < rows && how[r] == RW_WHOLE) {
+				if (band < 0)
+					band = r;
+				continue;
+			}
+			if (band >= 0 || (top >= 0 && r == 0)) {
+				short y1 = band >= 0 ? ty + band * ch : ty, y2 = ty + r * ch - 1;
+				if (band == 0 && top >= 0)
+					y1 = top;
+				else if (r == 0 && top >= 0) {	/* the gap alone */
+					y1 = top;
+					y2 = ty - 1;
+				}
+				if (y1 <= y2)
+					fill(px, y1, px + pw - 1, y2, 0);
+				band = -1;
+			}
+			top = -1;
+		}
+	} else if (from_row == 0)
 		fill(px, wy + title_h + 1, px + pw - 1, ty - 1, 0);
 	/* clear and draw row by row so streaming text doesn't flicker */
 	for (r = from_row; r < rows; r++) {
@@ -1646,7 +1787,14 @@ static void draw_text(short from_row)
 			continue;
 		/* the clip takes the whole row: then it shows what is drawn now */
 		whole = clip[0] <= px && clip[2] >= px + pw - 1 && clip[1] <= y && clip[3] >= y + ch - 1;
-		if (text_diff && whole && r < SHOWN_MAX) {
+		if (plan) {
+			if (how[r] == RW_NONE) {
+				shown[r].stale = 0;
+				continue;		/* as it is on the screen */
+			}
+			col = how_col[r];
+			again = how[r] == RW_AGAIN;
+		} else if (text_diff && whole && r < SHOWN_MAX) {
 			short stale = shown[r].stale;
 			if (li >= nlines ? shown[r].off == -2 :
 			    shown[r].off == lines[li].off && shown[r].len == lines[li].len &&
@@ -1686,7 +1834,9 @@ static void draw_text(short from_row)
 				piece[3] = y + ch - 1;
 				text_clip(vh, piece);
 			}
+			row_filled = plan && !col && !again;
 			draw_row(r, li, y, col);
+			row_filled = 0;
 			if (off) {
 				off_end();
 				text_clip(vh, clip);
@@ -1970,10 +2120,7 @@ static void draw_input(void)
 	} else
 		reply_x0 = -1;
 	tyy = y1 + (y2 - y1 - in_rows * ch) / 2 + 1;
-	line(x1, y1, x2, y1, 1);
-	line(x2, y1, x2, y2, 1);
-	line(x2, y2, x1, y2, 1);
-	line(x1, y2, x1, y1, 1);
+	frame(x1, y1, x2, y2, 1);
 	/* the Send button (DESIGN 5.1), the family's framed button, its foot
 	   on the field's */
 	send_x0 = x2 + cw;
@@ -1982,10 +2129,7 @@ static void draw_input(void)
 	send_y0 = y2 - ch - (ch >= 16 ? 6 : 3);
 	if (send_y0 < y1)
 		send_y0 = y1;
-	line(send_x0, send_y0, send_x1, send_y0, 1);
-	line(send_x1, send_y0, send_x1, send_y1, 1);
-	line(send_x1, send_y1, send_x0, send_y1, 1);
-	line(send_x0, send_y1, send_x0, send_y0, 1);
+	frame(send_x0, send_y0, send_x1, send_y1, 1);
 	text(on_byte(send_x0 + (send_x1 - send_x0 + 1 - 4 * cw) / 2, send_x0), send_y0 + (send_y1 - send_y0 + 1 - ch) / 2,
 	     "Send", 4, inlen && cur_id[0] ? 1 : 2, 1);
 	text(tx0, tyy, prompt, pl, 1, 1);
@@ -6193,16 +6337,29 @@ static void list_scrolled(short old)
 	}
 	/* the keyboard cursor's frame ends on the line below its row's: the
 	   rows that come in with that line, and the line at the other end of
-	   what moved, whose frame went or came */
-	if (n > 0) {
-		redraw(D_LIST, wx, y0 + (list_rows - k) * lrow_h, lbar.r.x - wx, k * lrow_h + 1);
-		redraw(D_LIST, wx, y0, lbar.r.x - wx, 1);
-	} else {
-		redraw(D_LIST, wx, y0, lbar.r.x - wx, k * lrow_h + 1);
-		redraw(D_LIST, wx, y0 + list_rows * lrow_h, lbar.r.x - wx, 1);
+	   what moved, whose frame went or came; then the bar's slider. All
+	   three in one redraw (one turn of the AES's, the pointer and the
+	   window's rectangles once) */
+	{
+		short a[3][4];
+		a[0][0] = a[1][0] = wx;
+		a[0][2] = a[1][2] = lbar.r.x - wx;
+		a[0][3] = k * lrow_h + 1;
+		a[1][3] = 1;
+		if (n > 0) {
+			a[0][1] = y0 + (list_rows - k) * lrow_h;
+			a[1][1] = y0;
+		} else {
+			a[0][1] = y0;
+			a[1][1] = y0 + list_rows * lrow_h;
+		}
+		m = pb_moved(&lbar, old);
+		a[2][0] = m.x;
+		a[2][1] = m.y;
+		a[2][2] = m.w;
+		a[2][3] = m.h;
+		redraw_areas(D_LIST, a, 3);
 	}
-	m = pb_moved(&lbar, old);
-	redraw(D_LIST, m.x, m.y, m.w, m.h);
 }
 
 static short current_item(void)
@@ -7725,6 +7882,7 @@ static void ui_turn(unsigned long timer)
 		a.icon256_rgb = icon256_rgb;
 		about_prepare(&a);
 		about_ready = 1;
+		NF_LINE("ECHAT about prepared\n");	/* (the speed rig's About row after it) */
 	}
 	heap_trim();	/* what a dialog or a copy let go, back to GEMDOS */
 	bell_poll();	/* the bell ended: the sound settings back */
