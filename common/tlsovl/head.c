@@ -74,7 +74,8 @@ const TLS_OVL tlsovl = {
 	tlsc_random,
 	(void (*)(void *))tlsc_sha256_begin,
 	(void (*)(void *, const void *, size_t))tlsc_sha256_update,
-	(void (*)(void *, unsigned char *))tlsc_sha256_end
+	(void (*)(void *, unsigned char *))tlsc_sha256_end,
+	tlsc_random_fast
 };
 
 /* ---- the program's, through TLS_HOST ---- */

@@ -12,7 +12,8 @@
  * exchange, a session resumed and forgotten, and the refusals (a wrong
  * name, an authority not loaded, ECDSA to a hello that asks for RSA).
  * Each answer is 40,000 bytes the server made from the request's seed,
- * checked byte for byte.
+ * checked byte for byte. The overlay's own aead, SHA-256 in pieces and (1.32)
+ * random_fast, its stirs counted at the host's pf_entropy.
  *
  *   test_tlsfb TLSFB.OVL CAFILE WORKDIR PORT0 ... PORT7
  *
@@ -173,8 +174,11 @@ int pf_save(const char *path, const void *data, long len)
 }
 int pf_remove(const char *path) { return sys_call4(10, (long)path, 0, 0, 0) ? -1 : 0; }
 
+static unsigned long entropies;	/* the overlay's pf_entropy calls (its stirs) */
+
 static void entropy(unsigned char *buf, int n)
 {
+	entropies++;
 	long fd = sys_open("/dev/urandom", 0, 0);
 	if (fd < 0 || sys_read(fd, buf, n) != n) {
 		out("FAIL  /dev/urandom\n");
@@ -523,6 +527,60 @@ static void sha256_check(void)
 	}
 }
 
+/* TLS.OVL 1.32's random_fast, the overlay's own code (tests/tlscrypto has
+   it against a model of the DRBG, here and as 68030 code): 0, 1, 64 and
+   4096 bytes written whole and not a byte past; its stirs counted at this
+   host's pf_entropy: none in 15 calls of 64 bytes after one that stirs, one
+   at the 16th after it; after a byte past 4 KB drawn, one. Run after the
+   connections, so seed.dat is made as before */
+static void random_fast_check(void)
+{
+	static const unsigned long sizes[4] = { 0, 1, 64, 4096 };
+	static unsigned char a[4096 + 1], b[64];
+	unsigned long i, k, e0, zero;
+	char line[100], s[12];
+	int ok;
+	if (!TLSOVL_HAS(ov, random_fast)) {
+		check(0, "random_fast: the table has it (1.32)");
+		return;
+	}
+	for (k = 0; k < 4; k++) {
+		unsigned long n = sizes[k];
+		memset(a, 0, sizeof(a));
+		a[n] = 0xa5;
+		ok = ov->random_fast(a, n) == 0 && a[n] == 0xa5;
+		for (zero = 0, i = n >= 4 ? n - 4 : 0; i < n; i++)
+			zero += a[i] == 0;
+		line[0] = 0;
+		cat(line, "random_fast: ", sizeof(line));
+		num_str(s, n);
+		cat(line, s, sizeof(line));
+		cat(line, " bytes, written to the end, the guard after them untouched", sizeof(line));
+		check(ok && (n < 4 || zero < 4), line);
+	}
+	/* to the next stir by the count: at most 16 calls of 64 bytes */
+	e0 = entropies;
+	for (k = 0; k < 16 && entropies == e0; k++)
+		ov->random_fast(b, 64);
+	check(entropies == e0 + 1, "random_fast: a stir within 16 calls of 64 bytes");
+	e0 = entropies;
+	for (k = 0; k < 15; k++)
+		ov->random_fast(b, 64);
+	check(entropies == e0, "random_fast: then none in the next 15 calls of 64 bytes");
+	ov->random_fast(b, 64);
+	check(entropies == e0 + 1, "random_fast: and one at the 16th");
+	/* 64 drawn since that stir: 4032 more, then a byte */
+	e0 = entropies;
+	ov->random_fast(a, 4032);
+	check(entropies == e0, "random_fast: 4096 bytes since the stir: none yet");
+	ov->random_fast(a, 1);
+	check(entropies == e0 + 1, "random_fast: a byte past 4 KB: a stir");
+	check(ov->random_fast(a, 32) == 0 && ov->random_fast(a + 32, 32) == 0 && memcmp(a, a + 32, 32) != 0,
+	      "random_fast: two calls differ");
+	e0 = entropies;
+	check(ov->random_bytes(a, 32) == 0 && entropies == e0 + 1, "random_bytes: still a stir at every call");
+}
+
 int main(int argc, char **argv)
 {
 	char err[160], line[200], s[12], seed_path[200], sigs_path[200], roots[200];
@@ -645,6 +703,7 @@ int main(int argc, char **argv)
 	out("== the files TLS.OVL keeps\n");
 	check(pf_size(seed_path) == 32, "seed.dat, 32 bytes");
 	check(pf_size(sigs_path) > 0, "sigs.dat");
+	random_fast_check();
 	ov->free_anchors();
 	ov->forget_sessions();
 	line[0] = 0;

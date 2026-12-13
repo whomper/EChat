@@ -73,4 +73,13 @@ void tlsc_sha256_begin(TLSC_SHA256 *s);
 void tlsc_sha256_update(TLSC_SHA256 *s, const void *d, size_t n);
 void tlsc_sha256_end(TLSC_SHA256 *s, unsigned char out[32]);
 
+/* n cryptographic random bytes into out, faster for many small requests
+   (TLS.OVL 1.32; EChat's MTProto first): tlsc_random's DRBG, the same
+   instance, without the fresh jitter at every call. It is stirred in as
+   tlsc_random stirs every 16th call (the first included) and at least every
+   4 KB drawn, inside a call too; tlscrypto.c decides when, not the caller.
+   Where a call must have fresh jitter, call tlsc_random. 0, or -1 where
+   TLS.OVL is older than 1.32 (nothing written) */
+int tlsc_random_fast(void *out, size_t n);
+
 #endif
