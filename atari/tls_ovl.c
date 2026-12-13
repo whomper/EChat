@@ -411,3 +411,11 @@ void tlsc_sha256_end(TLSC_SHA256 *s, unsigned char out[32])
 	else
 		memset(out, 0, 32);
 }
+
+/* TLS.OVL 1.32's: -1 from an older one (nothing written), as tlsc_random */
+int tlsc_random_fast(void *out, size_t n)
+{
+	if (!tlsc_have() || !TLSOVL_HAS(ov, random_fast))
+		return -1;
+	return ov->random_fast(out, n);
+}

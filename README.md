@@ -279,7 +279,9 @@ AES-256-IGE, a modular exponentiation and PBKDF2-HMAC-SHA512 in steps for EChat,
 ChaCha20-Poly1305 (`tlsc_aead`) for EWeb's saved passwords, and since 1.28 random bytes (`tlsc_random`,
 BearSSL's HMAC-DRBG seeded as TLS's own randomness, fresh jitter stirred in at every call) for EChat, and
 since 1.31 SHA-256 in pieces (`tlsc_sha256_begin`, `_update`, `_end`, the state the caller's `TLSC_SHA256`)
-for EChat's received packets hashed across GEM turns; `tests/tlscrypto` checks the sealing and
+for EChat's received packets hashed across GEM turns, and since 1.32 `tlsc_random_fast`, the same DRBG
+stirred every 16th call and at least every 4 KB drawn (common decides, not the caller), about half
+`tlsc_random`'s time for 64 bytes (19.4 ms against 40.5 on a Falcon-4:16, `tests/tlsbench`); `tests/tlscrypto` checks the sealing and
 the key derivation against RFC 8439 and Python's hashlib, here and as 68030 code, and
 `tests/coldfire`'s `test_tlsfb` the ColdFire's.
 AES-256-IGE (MTProto's, EChat's photos) is T-table AES in 68030 assembly both ways in the 68030 and
