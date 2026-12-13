@@ -11,7 +11,10 @@
  *                 clock that is off from the server's;
  *   files         in the program's folder (echat_dir), kept encrypted with
  *                 common's secret.c (NAME.KEY: G 7.2), as hex text;
- *   settings      a small table the program fills (echat_set).
+ *   settings      a small table the program fills (echat_set), and the
+ *                 user's own api_id and api_hash (DESIGN 4.6, decision 11:
+ *                 typed into Settings, kept encrypted in a .DAT file of
+ *                 their own, never in ECHAT.INF: echat_api_*).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,15 +53,23 @@ void echat_set(const char *name, const char *value)
 	snprintf(set_val[i], sizeof set_val[i], "%s", value);
 }
 
+/* the user's api_id and api_hash, as Settings set them or echat_api_load
+   read them; "" while not set */
+static char api_id[16], api_hash[40];
+
 static const char *h_setting(const char *name)
 {
 	int i;
+	if (!strcmp(name, "api_id") && api_id[0] && api_hash[0])
+		return api_id;
+	if (!strcmp(name, "api_hash") && api_id[0] && api_hash[0])
+		return api_hash;
 	for (i = 0; i < SETS; i++)
 		if (set_name[i][0] && !strcmp(set_name[i], name))
 			return set_val[i];
 #ifdef TG_STANDIN
-	/* the rigs' build (ECHATT.PRG): tests/standin's DC, its key and a made-up api_id it takes;
-	   a released EChat has none of this */
+	/* the rigs' build (ECHATT.PRG): tests/standin's DC, its key and a made-up api_id it takes,
+	   while the user has set none; a released EChat has none of this */
 	if (!strcmp(name, "standin"))
 		return "1";
 	if (!strcmp(name, "api_id"))
@@ -181,6 +192,66 @@ static char *h_load(const char *name, long *len)
 	}
 	free(enc);
 	return (char *)out;
+}
+
+/* ---------------- the user's api_id and api_hash ---------------- */
+
+void echat_api_set(const char *id, const char *hash)
+{
+	snprintf(api_id, sizeof api_id, "%s", id);
+	snprintf(api_hash, sizeof api_hash, "%s", hash);
+}
+
+int echat_api_isset(void)
+{
+	return api_id[0] && api_hash[0];
+}
+
+const char *echat_api_id(void)
+{
+	return api_id;
+}
+
+const char *echat_api_hash(void)
+{
+	return api_hash;
+}
+
+/* kept as "id:hash" in FILE.DAT, encrypted like the networks' files (h_save);
+   both empty: the file goes */
+int echat_api_save(const char *file, const char *id, const char *hash)
+{
+	char t[sizeof api_id + sizeof api_hash + 2], path[200];
+	int r;
+	echat_api_set(id, hash);
+	if (!id[0] && !hash[0]) {
+		file_path(path, sizeof path, file);
+		pf_remove(path);
+		return 0;
+	}
+	snprintf(t, sizeof t, "%s:%s", id, hash);
+	r = h_save(file, t, (long)strlen(t));
+	memset(t, 0, sizeof t);
+	return r;
+}
+
+/* FILE.DAT read into memory: 1 when both are there */
+int echat_api_load(const char *file)
+{
+	long n = 0;
+	char *t = h_load(file, &n), *colon;
+	api_id[0] = api_hash[0] = 0;
+	if (!t)
+		return 0;
+	t[n] = 0;
+	colon = strchr(t, ':');
+	if (colon) {
+		*colon = 0;
+		echat_api_set(t, colon + 1);
+	}
+	memset(t, 0, (size_t)n);
+	free(t);
+	return echat_api_isset();
 }
 
 static void h_log(const char *line)

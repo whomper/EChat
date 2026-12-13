@@ -3085,6 +3085,12 @@ static void render_pane(void)
 /* ---- what the services say ---- */
 
 static void svc_stop(short i);
+static short settings_due;		/* Settings to open at this page + 1, after the turn */
+static void settings_open(void);
+static short sd_first;
+static void secret_ready(void);
+static void svc_keys_load(short i);
+static const char *svc_keys_file(short i);
 
 /* what a service said happened */
 static void net_event(short i, const ECN_EVENT *ev)
@@ -3109,7 +3115,13 @@ static void net_event(short i, const ECN_EVENT *ev)
 		if (qr_open < 0)	/* over a dialog: the window under it is drawn after */
 			flush_dirty();
 		NF_LINE("ECHAT alert %s\n", t);
-		alert(1, "[1][%s][ OK ]", t);	/* wrapped, Hebrew in order */
+		if (svc_keys_file(i) && !echat_host.setting("api_id")[0]) {
+			/* sign-in needs the user's own pair (DESIGN 4.6): Settings at
+			   the service's page, opened after this turn (not in its poll) */
+			if (alert(1, "[1][%s][Settings...| OK ]", t) == 1)
+				settings_due = i + 1;
+		} else
+			alert(1, "[1][%s][ OK ]", t);	/* wrapped, Hebrew in order */
 		break;
 	case ECN_EV_SIGNIN:
 		if (qr_open == i && ev->ask != ECN_ASK_QR)
@@ -3694,6 +3706,52 @@ static short crypto_ready(void)
 	return crypto_ok;
 }
 
+/* ECHAT.KEY loaded or made, once: the networks' files and the user's
+   api pair are encrypted with it (G 7.2) */
+static void secret_ready(void)
+{
+	if (!secret_done) {
+		char path[160];
+		inf_path(path, sizeof(path), "ECHAT.KEY");
+		secret_init(path);
+		strlcpy_(echat_dir, home_dir, sizeof(echat_dir));
+		secret_done = 1;
+	}
+}
+
+/* what a service needs the user to bring (DESIGN 4.6, decision 11):
+   Telegram's api_id and api_hash, typed into its Settings page and kept
+   encrypted in their own file (echat_host.c's echat_api_*). net.h has no
+   way yet for a network to say this itself, so the window keeps the table */
+static const struct {
+	const char *net, *file;
+} svc_keys_tab[] = {
+	{ "telegram", "TGAPI" },
+};
+static short svc_keys_read;		/* the file read once */
+
+static const char *svc_keys_file(short i)
+{
+	unsigned k;
+	for (k = 0; k < sizeof(svc_keys_tab) / sizeof(svc_keys_tab[0]); k++)
+		if (!strcmp(svc[i].net->name, svc_keys_tab[k].net))
+			return svc_keys_tab[k].file;
+	return 0;
+}
+
+/* the kept pair into the host's settings, once; the rig hears only
+   whether it is there */
+static void svc_keys_load(short i)
+{
+	const char *f = svc_keys_file(i);
+	if (!f || svc_keys_read)
+		return;
+	secret_ready();
+	echat_api_load(f);
+	svc_keys_read = 1;
+	NF_LINE("ECHAT api %s\n", echat_api_isset() ? "set" : "not set");
+}
+
 /* service i started: its settings to the host, its account made and
    connected; events follow */
 static void svc_start(short i)
@@ -3705,13 +3763,8 @@ static void svc_start(short i)
 		return;
 	if ((svc[i].net->caps & ECN_CAP_DIRECT) && !svc[i].gateway && !crypto_ready())
 		return;
-	if (!secret_done) {
-		char path[160];
-		inf_path(path, sizeof(path), "ECHAT.KEY");
-		secret_init(path);
-		strlcpy_(echat_dir, home_dir, sizeof(echat_dir));
-		secret_done = 1;
-	}
+	secret_ready();
+	svc_keys_load(i);
 	for (k = 0; k < svc[i].nset; k++) {
 		char low[16];
 		short j;
@@ -3926,7 +3979,7 @@ static void inf_line(const char *l)
 			return;
 		}
 		if (inf_key(l, "API_ID", &v) || inf_key(l, "API_HASH", &v))
-			return;		/* never from a file: the environment's alone (CLAUDE.md) */
+			return;		/* never from the INF: Settings', kept encrypted (DESIGN 4.6) */
 		if (svc[i].nset < SVC_SETS) {
 			const char *eq = strchr(l, '=');
 			short k = svc[i].nset++;
@@ -5689,7 +5742,7 @@ static void move_cursor(short d)
  * with its connection: Direct, or through the Gateway (greyed until phase
  * 1b), and the DSP for the key exchange. OK starts or stops what changed */
 static short sd_on[NSVC], sd_dsp[NSVC], sd_way[NSVC], sd_page;
-static short sd_first;		/* the page Settings opens at (Account...: the service's), then 0 */
+/* the page Settings opens at (Account..., the pair's alert: the service's), then 0 */
 static const char *const sd_ways[2] = { "Direct", "Gateway" };
 
 static void sd_services(SETTINGS *s, short x, short y, void *user)
@@ -5703,6 +5756,13 @@ static void sd_services(SETTINGS *s, short x, short y, void *user)
 }
 
 /* the services' pages, built in their order: sd_page counts them */
+/* the user's own api pair (DESIGN 4.6), on its service's page: masked as
+   the family's passwords are (EMail's account dialog: '*'), never shown in
+   full; checked at OK (sd_check) */
+static char sd_id[16], sd_hash[40];
+static short sd_keys_svc = -1, sd_id_obj, sd_hash_obj;
+static SETTINGS *sd_s;
+
 static void sd_service(SETTINGS *s, short x, short y, void *user)
 {
 	short i = sd_page++, g;
@@ -5714,6 +5774,63 @@ static void sd_service(SETTINGS *s, short x, short y, void *user)
 	if (g)
 		set_radio_enable(s, g, 1, 0);	/* the Gateway: phase 1b */
 	set_tick(s, x, set_y(s, 3), "Use the DSP for the key exchange", &sd_dsp[i]);
+	if (svc_keys_file(i) && sd_keys_svc < 0) {
+		sd_keys_svc = i;
+		sd_s = s;
+		set_text(s, x, set_y(s, 5), "Your own API ID and API hash, from");
+		set_text(s, x, set_y(s, 6), "my.telegram.org > API development tools:");
+		set_text(s, x, set_y(s, 8), "API ID");
+		sd_id_obj = set_long(s, x + 10, set_y(s, 8), sd_id, 12, 15, '*');
+		/* 4 pixels more: the frames clear of each other (EMail's a_gap) */
+		set_text(s, x, set_y(s, 9) + (4 << 8), "API hash");
+		sd_hash_obj = set_long(s, x + 10, set_y(s, 9) + (4 << 8), sd_hash, 24, 32, '*');
+	}
+}
+
+static short all_of(const char *t, const char *set)
+{
+	for (; *t; t++)
+		if (!strchr(set, *t))
+			return 0;
+	return 1;
+}
+
+/* OK: the pair both empty (none), or a positive number and 32 hex
+   characters; else the family's alert, at the field (ClaudeST's sd_check) */
+static int sd_check(SETTINGS *s, void *user)
+{
+	short bad = 0;
+	(void)user;
+	if (sd_keys_svc < 0 || (!sd_id[0] && !sd_hash[0]))
+		return 1;
+	if (!sd_id[0] || !all_of(sd_id, "0123456789") || atol(sd_id) <= 0 || strlen(sd_id) > 10) {
+		alert(1, "[1][The API ID is a number:|the App api_id that|my.telegram.org > API|development tools shows.][ OK ]");
+		bad = sd_id_obj;
+	} else if (strlen(sd_hash) != 32 || !all_of(sd_hash, "0123456789abcdefABCDEF")) {
+		alert(1, "[1][The API hash is 32 characters,|0 to 9 and a to f: the App|api_hash that my.telegram.org|> API development tools shows.][ OK ]");
+		bad = sd_hash_obj;
+	}
+	if (!bad)
+		return 1;
+	set_show(s, sd_keys_svc + 1);
+	set_focus(s, bad);
+	return 0;
+}
+
+/* the rigs: where the pair's fields and their page's tab are, once the
+   dialog is drawn (positions only: never what is in them) */
+static void sd_drawn(OBJECT *tree, short band)
+{
+	short tx, ty, ix, iy, hx, hy, ox, oy;
+	(void)band;
+	if (sd_keys_svc < 0 || !sd_s)
+		return;
+	objc_offset(tree, set_obj_tab(sd_s, sd_keys_svc + 1), &tx, &ty);
+	objc_offset(tree, sd_id_obj, &ix, &iy);
+	objc_offset(tree, sd_hash_obj, &hx, &hy);
+	objc_offset(tree, set_obj_ok(sd_s), &ox, &oy);
+	NF_LINE("ECHAT settings keys tab %d %d id %d %d hash %d %d ok %d %d\n", tx + 8, ty + 4, ix + 8, iy + 4,
+		hx + 8, hy + 4, ox + 8, oy + 4);
 }
 
 static void settings_uncovered(short x, short y, short w, short h)
@@ -5740,16 +5857,30 @@ static void settings_open(void)
 			w = n;		/* the services' own lines on their page */
 	}
 	sd_page = 0;
+	sd_keys_svc = -1;
+	sd_s = 0;
+	for (i = 0; i < nsvc && !svc_keys_file(i); i++)
+		;
+	if (i < nsvc) {
+		svc_keys_load(i);
+		strlcpy_(sd_id, echat_api_id(), sizeof(sd_id));
+		strlcpy_(sd_hash, echat_api_hash(), sizeof(sd_hash));
+	}
 	memset(&d, 0, sizeof(d));
 	d.title = "Settings";
 	d.pages = pages;
 	d.npages = nsvc + 1;
 	d.page_w = w;
 	d.height = nsvc * 3 + 7 > 11 ? nsvc * 3 + 7 : 11;
+	if (i < nsvc && d.height < 19)
+		d.height = 19;		/* the pair's rows under the DSP's, air above OK */
 	d.first = sd_first;
+	d.check = sd_check;
 	sd_first = 0;
 	settings_uncover = settings_uncovered;
+	settings_drawn = sd_drawn;
 	ok = settings_dialog(&d);
+	settings_drawn = 0;
 #ifdef AES_PROFILE
 	{
 		char b[24];
@@ -5757,8 +5888,30 @@ static void settings_open(void)
 		nf_debug(b);
 	}
 #endif
-	if (!ok)
+	if (!ok) {
+		memset(sd_id, 0, sizeof(sd_id));
+		memset(sd_hash, 0, sizeof(sd_hash));
 		return;
+	}
+	if (sd_keys_svc >= 0) {
+		char *c;
+		for (c = sd_hash; *c; c++)
+			if (*c >= 'A' && *c <= 'F')
+				*c += 32;
+		if (strcmp(sd_id, echat_api_id()) || strcmp(sd_hash, echat_api_hash())) {
+			i = sd_keys_svc;
+			secret_ready();
+			if (echat_api_save(svc_keys_file(i), sd_id, sd_hash) < 0)
+				alert(1, "[1][The API ID and hash couldn't be|kept: ECHAT.KEY can't be written.|They are used until EChat quits.][ OK ]");
+			NF_LINE("ECHAT api %s\n", echat_api_isset() ? "set" : "not set");
+			if (svc[i].on && svc[i].acct && sd_on[i]) {
+				svc_stop(i);	/* signing in again with the new pair */
+				svc_start(i);
+			}
+		}
+		memset(sd_id, 0, sizeof(sd_id));
+		memset(sd_hash, 0, sizeof(sd_hash));
+	}
 	for (i = 0; i < nsvc; i++) {
 		svc[i].dsp = sd_dsp[i];
 		svc[i].gateway = sd_way[i];
@@ -6393,6 +6546,11 @@ static void ui_turn(unsigned long timer)
 		resort();
 	if (ask_pending && !waiting())	/* (not during a wait: the service asks again after it) */
 		ask_sign_in();
+	if (settings_due) {
+		sd_first = settings_due;
+		settings_due = 0;
+		settings_open();
+	}
 	if (notice[0] && ticks > notice_until) {
 		notice[0] = 0;
 		dirty |= D_TITLE;

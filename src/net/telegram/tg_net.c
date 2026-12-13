@@ -1970,7 +1970,8 @@ static void session_slices(ECN *n)
 		status(n, "Online");
 		if (!setting(n, "api_id")[0]) {
 			event_text(n, ECN_EV_ERROR,
-				   "Telegram: this EChat has no api_id yet, so it can't sign in. The connection works.");
+				   "Telegram: signing in needs your own API ID and API hash: get them at "
+				   "my.telegram.org > API development tools and type them in Settings > Telegram.");
 		} else if (n->signed_in) {
 			status(n, "Signed in");
 			ask(n, ECN_ASK_NONE, "");

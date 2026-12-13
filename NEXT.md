@@ -104,8 +104,9 @@ The guide (docs/GUIDE.md) describes the program as it is; these bring it to DESI
 - **Words:** "Send it again" against "Send again in 0:59"; two wordings for the password check's
   failure; "Telegram sent a code in Telegram on another device."; "Telegram: Telegram's data centre..."
   (the prefix twice); the QR dialog's default button.
-- **A released ECHAT.PRG has no api_id** (only the rigs' build has one): how a release gets one is a
-  decision for the owner.
+- **The api_id:** each user's own, typed into Settings > Telegram and kept encrypted (DESIGN decision 11,
+  13 Dec): built. Left: net.h has no way for a network to say it needs a user's pair, so the window keeps a
+  one-line table naming Telegram there; a field in ECN_NET would let it name no network.
 
 ## Things to know
 

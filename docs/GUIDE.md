@@ -70,6 +70,27 @@ you untick it. Once the connection is up (the status line says
 Telegram**. Each step answers Telegram's question; Telegram decides
 which comes next.
 
+### Your API ID and API hash (once)
+
+Telegram asks every program that signs in for an API ID and API hash
+of its own, and EChat comes without one: you bring yours. Get them once:
+
+1. On a computer or phone, go to **my.telegram.org**, sign in with your
+   phone number, and choose **API development tools**.
+2. Fill in the form (any app title and short name, such as "EChat") and
+   press **Create application**. The page shows **App api_id** (a
+   number) and **App api_hash** (32 characters, 0 to 9 and a to f).
+3. In EChat, open **Options > Settings...**, choose the **Telegram**
+   page, type them in **API ID** and **API hash**, and press **OK**.
+
+EChat keeps them encrypted in its folder (`TGAPI.DAT`, with
+`ECHAT.KEY`), never in `ECHAT.INF`, and shows them only as stars. Until
+both are set, Telegram connects but can't sign in, and EChat says
+"Telegram: signing in needs your own API ID and API hash: get them at
+my.telegram.org > API development tools and type them in Settings >
+Telegram." **Settings...** in that alert opens the Telegram page. Once
+they are set, EChat asks for the phone number.
+
 ### The phone number
 
 The first dialog shows Telegram's line, "An unofficial client that uses
@@ -376,6 +397,15 @@ A tick for each service, with its own line under it:
   comes later ([The Gateway](#the-gateway)).
 - **Use the DSP for the key exchange**: on a Falcon, the DSP does the
   key's biggest sums. On by default.
+- **API ID** and **API hash**: yours, from my.telegram.org > API
+  development tools ([Your API ID and API hash](#your-api-id-and-api-hash-once)).
+  Both are shown as stars. The API ID is a number and the API hash 32
+  characters, 0 to 9 and a to f; anything else gives an alert ("The API
+  ID is a number: the App api_id that my.telegram.org > API development
+  tools shows." or "The API hash is 32 characters, 0 to 9 and a to f:
+  the App api_hash that my.telegram.org > API development tools
+  shows.") and Settings stays open. Empty both to take them away.
+  Changed, Telegram connects again and signs in with them.
 
 ### The other options
 
@@ -469,6 +499,7 @@ keep, next to `ECHAT.PRG`:
 | `ECHAT.INF` | the settings ([Settings](#settings)) |
 | `ECHAT.KEY` | the key that encrypts the `.DAT` files, made at the first start |
 | `TGKEY1.DAT` ... `TGKEY5.DAT` | Telegram's key for each data centre EChat has used, and whether this Atari is signed in there |
+| `TGAPI.DAT` | your API ID and API hash (Settings > Telegram) |
 | `TGHOME.DAT` | which of Telegram's data centres holds your account |
 | `TGSTATE.DAT` | how far EChat has read Telegram's updates, so that what came while it was away comes in at the next start |
 | `NEAR.DAT` | PIC.OVL's table of the screen's nearest colours |
@@ -518,10 +549,14 @@ try (up to a minute), and goes on where it was, signed in. To try at
 once, untick Telegram in Settings > Services, press OK, then tick it
 again (or start EChat again).
 
-- **"Telegram: this EChat has no api_id yet, so it can't sign in. The
-  connection works."**: this build of EChat has no Telegram api_id (a
-  program's own number with Telegram). It connects and stays "Online",
-  but can't sign in.
+- **"Telegram: signing in needs your own API ID and API hash: get them
+  at my.telegram.org > API development tools and type them in Settings
+  > Telegram."** with **Settings...** and **OK**: see
+  [Your API ID and API hash](#your-api-id-and-api-hash-once). Telegram
+  stays "Online" but can't sign in until they are set.
+- **"The API ID and hash couldn't be kept: ECHAT.KEY can't be written.
+  They are used until EChat quits."**: EChat's folder is write-protected
+  or full; EChat never keeps them unencrypted.
 - **"Telegram: Telegram's data centre doesn't answer."**, **"Telegram:
   the connection closed."**, **"Telegram: Telegram closed the
   connection."** or **"Telegram: Telegram stopped answering."**: check
@@ -559,7 +594,7 @@ While signing in:
 | Telegram: the check took too long: please type the password again | type it again |
 | Telegram: the password couldn't be checked (...). | type it again; if it repeats, report it |
 | Telegram: this account's password uses a method EChat doesn't know. | the account can't be signed in here yet |
-| Telegram: this EChat's api_id isn't accepted. | this build can't sign in |
+| Telegram: this EChat's api_id isn't accepted. | check the API ID and API hash in Settings > Telegram |
 
 ### Other alerts
 

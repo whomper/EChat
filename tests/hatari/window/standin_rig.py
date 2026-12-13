@@ -13,7 +13,9 @@ keyboard as a user would:
   - Ann's chat opened from the list, her messages and ours with the reply
     between them, a reply typed and sent, confirmed, and her answer pushed;
   - Dana's chat opened, her photo asked for as its box is drawn and shown;
-  - a second start finds itself signed in;
+  - the API ID and API hash typed into Settings > Telegram, kept encrypted
+    (TGAPI.DAT, not ECHAT.INF);
+  - a second start finds itself signed in, the pair loaded;
   - then a fresh account by its QR code: "Use a QR code instead", the code
     drawn and read back (zbarimg), the stand-in's "phone" scanning it.
 It reads the window's NatFeats lines (ECHAT status, ask, row, open, msg,
@@ -44,6 +46,8 @@ SCAN.update({c: 0x2c + i for i, c in enumerate("zxcvbnm")})
 SCAN.update({str(d): 0x02 + (d - 1) for d in range(1, 10)})
 SCAN.update({"0": 0x0b, " ": 0x39, ",": 0x33, ".": 0x34, "+": 0x0d})
 RETURN, TAB, DOWN, UP, ESC = 0x1c, 0x0f, 0x50, 0x48, 0x01
+# tests/standin's made-up api pair (not Telegram's): what the rig types into Settings > Telegram
+API_ID, API_HASH = "12345", "0123456789abcdef0123456789abcdef"
 
 INF = """[OPTIONS]\r
 NATFEATS=1\r
@@ -301,13 +305,41 @@ def run(work, spec, transport):
         r.expect(ph and "failed" not in ph, "her photo shown: %s" % ph)
         time.sleep(1)
         r.shot("5b-photo")
+        # 6. the user's own API ID and API hash (DESIGN 4.6) typed into Settings > Telegram:
+        # the stand-in's made-up pair; the window says only "set" or "not set"
+        r.expect(any(l == "ECHAT api not set" for l in r.lines()), "no pair kept at the first start")
+        r.cmd("hatari-event keydown 29")
+        r.key(SCAN[","])
+        r.cmd("hatari-event keyup 29")
+        at = r.wait(lambda l: l.startswith("ECHAT settings keys tab "), 20)
+        r.expect(at, "Settings, with the pair's fields")
+        if at:
+            v = [int(x) for x in at.split()[4:] if x.lstrip("-").isdigit()]
+            png = os.path.join(r.shots, "7a-settings.png")
+            r.shot("7a-settings")
+            r.click(v[0], v[1], png)
+            r.click(v[2], v[3], png)
+            r.type(API_ID)
+            r.click(v[4], v[5], png)
+            r.type(API_HASH)
+            r.shot("7b-settings-keys")
+            r.click(v[6], v[7], png)
+            r.expect(r.wait(lambda l: l == "ECHAT api set", 20), "the pair set")
+            r.expect(r.wait(lambda l: l == "ECHAT status Signed in", 120), "signed in again, with the pair")
     finally:
         r.stop()
+    kept = open(os.path.join(r.hd, "TGAPI.DAT"), "rb").read() if os.path.exists(os.path.join(r.hd, "TGAPI.DAT")) else b""
+    inf = open(os.path.join(r.hd, "ECHAT.INF"), "rb").read()
+    r.expect(kept.startswith(b"{E}") and API_HASH.encode() not in kept and API_ID.encode() not in kept,
+             "the pair kept encrypted in TGAPI.DAT")
+    r.expect(API_HASH.encode() not in inf and b"API_" not in inf, "and not in ECHAT.INF")
     # 5. a second start: signed in with the kept key
     r.start()
+    s0 = r.seen
     try:
         r.expect(r.wait(lambda l: l == "ECHAT status Signed in" or l.startswith("ECHAT ask"), 120) ==
                  "ECHAT status Signed in", "the second start signed in, with no question")
+        r.expect(any(l == "ECHAT api set" for l in r.lines()[s0:]), "the pair loaded at the second start")
         r.expect(r.wait(lambda l: l.startswith("ECHAT row "), 30), "its chat list")
         r.shot("6-again")
     finally:
