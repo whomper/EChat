@@ -607,7 +607,7 @@ class Machine:
         self.with_accs = done
         return done
 
-    def network(self, rate=None, hold_ms=None, block=False, pool=None):
+    def network(self, rate=None, hold_ms=None, block=False, pool=None, udp_drop=0, udp_swap=0):
         """FAKESTNG and its bridge; Hatari's serial arguments. hold_ms (or
         AERA_FAKESTING_HOLDMS): interrupts held off that long a packet.
         pool (or AERA_FAKESTING_POOL): the biggest output buffer TCP_open
@@ -615,7 +615,9 @@ class Machine:
         block: the block transport (fakesting.c, at the top), through two
         files in C:\\AUTO instead of the serial port, for a rig that needs
         a real network card's speed (pace its server to the rate wanted);
-        no serial arguments then"""
+        no serial arguments then. udp_drop=N loses every Nth datagram on
+        its way to the Atari, udp_swap=N sends every Nth after the next
+        (serial_bridge.py's FAKESTING_UDPDROP and FAKESTING_UDPSWAP)"""
         fs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fakesting")
         prg = os.path.join(fs, "FAKESTNG.PRG")
         subprocess.run(["make", "-s", "-C", fs], check=True)     # rebuilt when its source changed
@@ -635,12 +637,17 @@ class Machine:
         for p in blk:
             if os.path.exists(p):
                 os.remove(p)
+        benv = dict(os.environ)
+        if udp_drop:
+            benv["FAKESTING_UDPDROP"] = str(udp_drop)
+        if udp_swap:
+            benv["FAKESTING_UDPSWAP"] = str(udp_swap)
         if block:
             for p in blk:
                 open(p, "wb").close()
             self.bridge = subprocess.Popen([sys.executable, os.path.join(fs, "serial_bridge.py")] + blk +
                                            ["--block"] + (["--rate", str(rate)] if rate else []),
-                                           stderr=open(self.hd.rstrip("/") + ".bridge.log", "w"))
+                                           stderr=open(self.hd.rstrip("/") + ".bridge.log", "w"), env=benv)
             return []
         out, inp = self.hd.rstrip("/") + ".st_out", self.hd.rstrip("/") + ".st_in"
         for p in (out, inp):
@@ -649,7 +656,7 @@ class Machine:
             os.mkfifo(p)
         self.bridge = subprocess.Popen([sys.executable, os.path.join(fs, "serial_bridge.py"), out, inp] +
                                        (["--rate", str(rate)] if rate else []),
-                                       stderr=open(self.hd.rstrip("/") + ".bridge.log", "w"))
+                                       stderr=open(self.hd.rstrip("/") + ".bridge.log", "w"), env=benv)
         return ["--rs232-out", out, "--rs232-in", inp]
 
     def stop(self):

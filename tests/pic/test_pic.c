@@ -415,6 +415,7 @@ static int nsame(int argc, char **argv)
 {
 	long tried = 0, dsp = 0, differ = 0;
 	int a, k;
+	pic_dsp_png_min = 0;	/* the small ones on the DSP too */
 	for (a = 0; a < argc; a++) {
 		long n;
 		unsigned char *d = load(argv[a], &n);

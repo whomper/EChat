@@ -4438,10 +4438,12 @@ static int gif_own(const unsigned char *d, long n, PIC *p, SCALER *sc, long max_
 #ifndef PIC_NO_PNG
 /* ---------------------------------------------------------------- PNG on the DSP */
 int pic_dsp_png = 1;
+long pic_dsp_png_min = 65536L;
 
 #ifdef DPNG_ON
 static int dp_state;			/* 0: not checked yet, 1: checked, -1: the 68030 does it */
 static int dp_off;			/* the check's 68030 decode */
+static int dp_in_check;			/* dp_check's small pictures: the DSP all the same */
 
 
 static int dp_check(void);
@@ -4497,6 +4499,11 @@ static int dp_begin(DPNG *dp)
 	long w = s->pic->w, h = s->pic->h, sw = s->sw, x, nt;
 	unsigned long *t;
 	int got;
+	/* a picture under pic_dsp_png_min pixels the 68030's: the DSP's start and the
+	   check cost more than it saves there (EMail's viewer on a stock
+	   Falcon, 13 Dec 2026: 64 x 48 +31 %, 160 x 120 +13 %, 320 x 240 -11 %) */
+	if ((long) s->sw * s->sh < pic_dsp_png_min && !dp_in_check)
+		return 0;
 	if (dp_state == 0 && !dp_off && pic_dsp != NULL && pic_dsp->put24 != NULL && pic_dsp_png)
 		dp_state = dp_check();
 	if (pic_dsp == NULL || pic_dsp->put24 == NULL || !pic_dsp_png || dp_off || dp_state < 0 || s->row != NULL ||
@@ -4717,6 +4724,7 @@ static int dp_check(void)
 	o += 12;
 	len = o - f;
 	dp_state = 1;		/* (for the DSP's decode) */
+	dp_in_check = 1;
 	for (k = 0; k < 3 && same; k++) {
 		int why;
 		PIC *a, *b;
@@ -4731,6 +4739,7 @@ static int dp_check(void)
 		pic_free(a);
 		pic_free(b);
 	}
+	dp_in_check = 0;
 	free(f);
 	return same ? 1 : -1;
 }
