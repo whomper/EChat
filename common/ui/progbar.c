@@ -319,3 +319,41 @@ void progbar_pens_from(short ground, const short (*palette)[3])
 	progbar_pens(0, ground);	/* (no VDI call: h unused) */
 	given = 0;
 }
+
+/* (last in the file: an app that starts calling it moves nothing else of progbar.o) */
+short progbar_left(char *out, short size, unsigned long secs)
+{
+	char t[24], d[12];
+	const char *unit;
+	unsigned long v;
+	short n = 0, k = 0;
+	if (size <= 0)
+		return 0;
+	if (!secs) {
+		out[0] = 0;
+		return 0;
+	}
+	if (secs >= 3600) {
+		v = (secs + 1800) / 3600;
+		unit = " h left";
+	} else if (secs >= 60) {
+		v = (secs + 30) / 60;
+		unit = " min left";
+	} else {
+		v = secs < 5 ? 5 : (secs + 4) / 5 * 5;
+		unit = " s left";
+	}
+	do
+		d[k++] = (char)('0' + v % 10);
+	while ((v /= 10) && k < (short)sizeof(d));
+	while (k)
+		t[n++] = d[--k];
+	while (*unit)
+		t[n++] = *unit++;
+	if (n > size - 1)
+		n = size - 1;
+	for (k = 0; k < n; k++)
+		out[k] = t[k];
+	out[n] = 0;
+	return n;
+}
