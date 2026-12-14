@@ -84,10 +84,24 @@ static const char *h_setting(const char *name)
 
 /* ---------------- the network ---------------- */
 
+static void h_log(const char *line);
+
+/* a connection opened; why it wasn't, and how long it took, into the log
+   (the stack's own words: STinG's or MiNTnet's error) */
 static int h_open(const char *host, int port)
 {
-	char err[80];
-	return net_open(host, (unsigned short)port, err, sizeof err);
+	char err[80], l[160];
+	unsigned long t0 = pf_ms();
+	int h;
+	err[0] = 0;
+	h = net_open(host, (unsigned short)port, err, sizeof err);
+	if (h < 0)
+		snprintf(l, sizeof l, "the stack couldn't open %s:%d: %s (%lu ms)", host, port,
+			 err[0] ? err : "no reason given", pf_ms() - t0);
+	else
+		snprintf(l, sizeof l, "%s:%d open through %s in %lu ms", host, port, net_stack(), pf_ms() - t0);
+	h_log(l);
+	return h;
 }
 
 static long h_read(int h, void *buf, long max)

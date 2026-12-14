@@ -48,6 +48,8 @@ typedef struct {
 	int expect;			/* TCP: an answer is due (tg_link_expect: a call, a key step) */
 	unsigned long t_expect;		/* TCP: ms since which nothing came while one was due */
 	unsigned long t_open;		/* ms the socket opened */
+	unsigned long n_out, n_in;	/* bytes sent and received on this socket (the log) */
+	int got_any;			/* a byte came on this socket (the log: the first answer) */
 
 	int err;			/* the transport's error code (Telegram's, e.g. -404), or -1 */
 	char why[80];

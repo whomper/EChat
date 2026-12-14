@@ -171,8 +171,8 @@ static const char *server;
 static const char *h_setting(const char *name)
 {
 	const char *v;
-	if (!strcmp(name, "test"))
-		return getenv("MTPLIVE_STANDIN") ? "0" : "1";
+	if (!strcmp(name, "test"))	/* MTPLIVE_MAIN=1: Telegram's own DCs (with MTPLIVE_KEYONLY: no account touched) */
+		return getenv("MTPLIVE_STANDIN") || getenv("MTPLIVE_MAIN") ? "0" : "1";
 	if (!strcmp(name, "transport"))
 		return (v = getenv("MTPLIVE_TRANSPORT")) ? v : "http";
 	if (!strcmp(name, "server"))
@@ -220,6 +220,10 @@ static int run(const char *what, unsigned long limit_ms)
 				printf("  status (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				out_seen += out_asked && !strcmp(ev.text, "Signed out");
 				online |= !strcmp(ev.text, "Online");
+				if (online && getenv("MTPLIVE_KEYONLY")) {	/* the key made and the session up: no more */
+					printf("key only: online, nothing asked of an account\n");
+					exit(0);
+				}
 			} else if (ev.type == ECN_EV_CHAT) {
 				char when[16];
 				time_t tt = (time_t)ev.chat.time;
