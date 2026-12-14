@@ -398,6 +398,7 @@ static const TZONE *zone;
 static short loading_shown;
 
 static void save_config(void);
+static short config_due;	/* ECHAT.INF to be written in an idle turn */
 static char home_dir[128];		/* ECHAT.PRG's own folder (app_dir) */
 
 /* ECHAT.LOG, the family's log (common's conn.c, EMail's way; the
@@ -4043,7 +4044,9 @@ static void send_photo_open(void)
 	dirty |= D_ALL | D_WHOLE;
 	if (!send_path[0] || send_path[strlen(send_path) - 1] == '\\')
 		return;
-	save_config();		/* (its folder kept) */
+	config_due = 1;		/* its folder kept: written in an idle turn, not
+				   in the photo's (the INF's writer, 13 ms of
+				   Falcon-4:256's "a photo sent" under NVDI) */
 	send_photo_file();
 }
 
@@ -8308,6 +8311,9 @@ static void ui_turn(unsigned long timer)
 		about_prepare(&a);
 		about_ready = 1;
 		NF_LINE("ECHAT about prepared\n");	/* (the speed rig's About row after it) */
+	} else if ((ev.which & MU_TIMER) && config_due && !dirty && ticks - last_user > 75) {
+		config_due = 0;	/* the send folder kept (send_photo) */
+		save_config();
 	} else if ((ev.which & MU_TIMER) && about_ready && !pens_found && !dirty && ticks - last_user > 75) {
 		/* the ribbon's pens (common's progbar_pens_step): on 256 colours
 		   every pen asked of the VDI, 30 ms of a stock Falcon's under
@@ -8588,6 +8594,8 @@ int app_main(void)
 	ph_end();		/* the photo in work, if any, ended and its stack freed */
 
 	quit_step("EChat quits");
+	if (config_due)
+		save_config();	/* (what an idle turn hadn't written yet) */
 	{
 		/* the four longest stretches between event calls (common's
 		   gem.c): where a real machine waits (the guidelines' Speed) */
