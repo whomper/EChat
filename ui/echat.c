@@ -33,6 +33,7 @@
 #include "aboutbox.h"
 #include "aboutline.h"
 #include "iconify.h"
+#include "winset.h"
 #include "clip.h"
 #include "dd.h"
 #include "bigbuf.h"
@@ -271,6 +272,7 @@ static short cur_group;			/* a group: senders' names over their runs */
 static char chat_title[ECN_NAME];
 static char status[96] = "Starting...";
 static short online;
+static WINSET wins;			/* the main window and the photo viewer (common's winset.c: ^W) */
 static short win_icon;			/* shown as EChat's icon (WM_ICONIFY) */
 static short norm_x, norm_y, norm_w, norm_h;	/* where it was before */
 
@@ -454,7 +456,7 @@ static char *put_num(char *p, u16 v);
    an item with nothing behind it yet is left out, not shown dead) */
 enum {
 	C_NONE, C_ABOUT, C_QUIT, C_COPY, C_PASTE, C_FONT, C_HELP, C_KEYS, C_SET, C_SIDEBAR, C_LOG,
-	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH
+	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH, C_CLOSE, C_NEXTWIN, C_CUT
 };
 
 /* the menu bar, built by the AERA programs' shared builder
@@ -464,12 +466,16 @@ static const MBAR_ITEM m_desk[] = {
 	{ 0, 0, 0 }
 };
 /* File (DESIGN 5.2): Send photo... greyed while the open chat's service
-   can't send photos, Save photo as... while no photo is in the viewer
-   (file_menu_update); ^U still quits (handle_key) */
+   can't send photos, Save photo as... while no photo is in the viewer;
+   Close window and Next window, as EMail's, since the viewer is a second
+   window (MENUS 1.5), Next window greyed while it isn't open
+   (file_menu_update). Close window on the chat's window quits */
 static const MBAR_ITEM m_file[] = {
 	{ "Send photo...", "^T", C_SENDPH },
 	{ "Save photo as...", "^S", C_SAVEPH },
 	{ "-", 0, 0 },
+	{ "Close window", "^U", C_CLOSE },
+	{ "Next window", "^W", C_NEXTWIN },
 	{ "Quit", "^Q", C_QUIT },
 	{ 0, 0, 0 }
 };
@@ -3701,10 +3707,13 @@ static void ph_ask(void)
    job as the chat's (ph_work, "v:" its id), the chat's own size shown in
    it until then. Left and Right: the chat's photo before or after; Esc,
    ^U or its closer close it; ^S (File > Save photo as...) saves the
-   bytes as they came ---- */
-#define VKIND (NAME | CLOSER | MOVER)
+   bytes as they came; ^W goes round EChat's windows (winset.c). It
+   iconifies where the AES can (common's iconify.c, as EMail's viewer:
+   EChat's icon, no words under it) ---- */
+#define VKIND icon_kind(NAME | CLOSER | MOVER)
 static void set_reply(short m);
 static short v_win = -1;
+static short v_icon;			/* iconified (WM_ICONIFY) */
 static char v_msg[ECN_ID], v_title[ECN_NAME + 24], v_name[16];
 static unsigned char *v_jpg;		/* the photo as it came: what Save writes */
 static void (*v_jpg_free)(void *);	/* v_jpg the service's, handed over (net.h's take_data): its
@@ -3742,9 +3751,11 @@ static void viewer_close(void)
 	if (ph_busy && ph_in.id[0] == 'v')
 		ph_stop = 1;
 	if (v_win >= 0) {
+		winset_remove(&wins, v_win);
 		wind_close(v_win);
 		wind_delete(v_win);
 		v_win = -1;
+		v_icon = 0;
 		NF_LINE("ECHAT viewer closed\n");
 	}
 	if (v_ph.jpg == v_jpg)
@@ -3840,11 +3851,12 @@ static void viewer_open(short m)
 		by = desk_y;
 	v_win = wind_create(VKIND, bx, by, bw, bh);
 	if (v_win < 0) {
-		alert(1, "[1][No window is free for the photo:|close another window first.][ OK ]");
+		winset_no_window("EChat");	/* the family's words (3.2) */
 		ph_drop(&v_ph);
 		v_msg[0] = 0;
 		return;
 	}
+	winset_add(&wins, v_win, &v_win);	/* (no memory for it: ^W passes it by) */
 	viewer_name();
 	wind_open(v_win, bx, by, bw, bh);
 	wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
@@ -4027,6 +4039,8 @@ static void viewer_draw_new(void)
 {
 	short pic[4], old[4], say[4], k, n = (short)strlen("Loading...");
 	v_draw_due = 0;
+	if (v_icon)
+		return;		/* drawn whole as it opens again */
 	if (v_win < 0 || v_ph.st != PH_READY || !v_ph.form) {
 		if (v_win >= 0)
 			form_dial(FMD_FINISH, v_wx, v_wy, v_ww, v_wh);
@@ -4060,17 +4074,46 @@ static short viewer_msg(const short *msg)
 		return 0;
 	switch (msg[0]) {
 	case WM_REDRAW:
-		viewer_redraw(msg[4], msg[5], msg[6], msg[7]);
+		if (v_icon) {
+			GRECT a;
+			a.x = msg[4];
+			a.y = msg[5];
+			a.w = msg[6];
+			a.h = msg[7];
+			icon_redraw(v_win, &a, icon_bits, icon16_px, "");
+		} else
+			viewer_redraw(msg[4], msg[5], msg[6], msg[7]);
 		break;
 	case WM_TOPPED:
 		wind_set(v_win, WF_TOP, 0, 0, 0, 0);
+		winset_topped(&wins, v_win);
+		break;
+	case WM_BOTTOMED:
+		wind_set(v_win, WF_BOTTOM, 0, 0, 0, 0);
+		break;
+	case WM_ICONIFY:
+	case WM_ALLICONIFY:
+		if (v_icon)
+			break;
+		v_icon = 1;
+		wind_set(v_win, WF_ICONIFY, msg[4], msg[5], msg[6], msg[7]);
+		NF_LINE("ECHAT viewer iconified\n");
+		break;
+	case WM_UNICONIFY:
+		if (!v_icon)
+			break;
+		wind_set(v_win, WF_UNICONIFY, msg[4], msg[5], msg[6], msg[7]);
+		v_icon = 0;
+		wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
+		NF_LINE("ECHAT viewer uniconified\n");
 		break;
 	case WM_CLOSED:
 		viewer_close();
 		break;
 	case WM_MOVED:
 		wind_set(v_win, WF_CURRXYWH, msg[4], msg[5], msg[6], msg[7]);
-		wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
+		if (!v_icon)
+			wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
 		break;
 	default:
 		return 0;
@@ -4078,9 +4121,20 @@ static short viewer_msg(const short *msg)
 	return 1;
 }
 
+/* ^W (the guidelines' 3.2): EChat's window longest behind brought to the
+   front, round them all (common's winset.c, as the family's programs); with
+   one window, nothing */
+static void next_window(void)
+{
+	short top, d;
+	winset_next(&wins);
+	wind_get(0, WF_TOP, &top, &d, &d, &d);
+	NF_LINE("ECHAT next window %s\n", top == v_win ? "viewer" : top == win ? "chat" : "other");
+}
+
 /* the viewer on top: 1 when it took the key (Esc, ^U and Undo close it,
-   ^W goes to the chat's window, Left and Right the photo before or after,
-   ^S saves) */
+   ^W goes round EChat's windows, Left and Right the photo before or after,
+   ^S saves; iconified, only the first two) */
 static short viewer_key(short kstate, short kr)
 {
 	short top, d, scan = (kr >> 8) & 0xff, a = kr & 0xff, m, step = 0;
@@ -4095,9 +4149,11 @@ static short viewer_key(short kstate, short kr)
 		return 1;
 	}
 	if (a == 0x17) {
-		wind_set(win, WF_TOP, 0, 0, 0, 0);
+		next_window();
 		return 1;
 	}
+	if (v_icon)
+		return 0;
 	if (a == 0x13 && !key_shift(kstate, kr)) {
 		viewer_save();
 		return 1;
@@ -4228,6 +4284,9 @@ static void file_menu_update(void)
 	o = mbar_object(&mb, C_SAVEPH);
 	if (o >= 0)
 		menu_ienable(mb.tree, o, v_win >= 0);
+	o = mbar_object(&mb, C_NEXTWIN);
+	if (o >= 0)
+		menu_ienable(mb.tree, o, winset_count(&wins) > 1);
 }
 
 /* a photo's box drawn in one piece rather than a row at a time (each
@@ -8171,7 +8230,7 @@ static void handle_key(short kstate, short kr)
 		return;
 	case 0x11: quit = 1; return;		/* ^Q */
 	case 0x15: quit = 1; return;		/* ^U: closes the one window (3.2) */
-	case 0x17: return;			/* ^W: the next window; there is one */
+	case 0x17: next_window(); return;	/* ^W: the next window (3.2) */
 	case 0x0d:				/* Return / Enter */
 		if ((focus_list || inlen == 0) && lcur >= 0 && lcur < nitems) {
 			short i = lcur;
@@ -8373,6 +8432,16 @@ static void handle_msg(short *msg)
 		case C_COPY: reply_clip(CLIP_COPY); break;
 		case C_PASTE: reply_clip(CLIP_PASTE); break;
 		case C_QUIT: quit = 1; break;
+		case C_CLOSE: {		/* the window in front: the viewer, else EChat's last: quit */
+			short top, d;
+			wind_get(0, WF_TOP, &top, &d, &d, &d);
+			if (v_win >= 0 && top == v_win)
+				viewer_close();
+			else
+				quit = 1;
+			break;
+		}
+		case C_NEXTWIN: next_window(); break;
 		case C_REPLY: reply_last(); break;
 		case C_READ: mark_read_open(); break;
 		case C_SENDPH: send_photo_open(); break;
@@ -8430,6 +8499,7 @@ static void handle_msg(short *msg)
 		break;
 	case WM_TOPPED:
 		wind_set(win, WF_TOP, 0, 0, 0, 0);
+		winset_topped(&wins, win);
 		break;
 	case WM_BOTTOMED:
 		wind_set(win, WF_BOTTOM, 0, 0, 0, 0);
@@ -8864,6 +8934,7 @@ int app_main(void)
 		appl_exit();
 		return 1;
 	}
+	winset_add(&wins, win, 0);	/* (^W's; no memory for it: passed by) */
 	set_window_name();
 	/* the slider as the empty pane has it, set while the window is shut:
 	   the AES draws it with the frame, not again a turn later (an 8 MHz

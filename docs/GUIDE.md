@@ -425,7 +425,8 @@ of its own, titled with who sent it and when ("Photo: Dana Cohen,
 until it is ready the window shows the chat's size of it, or
 "Loading...". **Left** and **Right** show the chat's photo before or
 after. **Esc**, **Undo**, ^U or the window's closer close it; ^W goes
-back to the chat's window. Opening another chat closes it.
+round EChat's windows. Where the AES iconifies windows (MagiC, XaAES,
+N.AES), the viewer iconifies too, as EChat's icon. Opening another chat closes it.
 
 **File > Save photo as...** (^S, also in the photo's menu) saves the
 photo as it came, a JPEG, through the family's file dialog, proposing a
