@@ -596,7 +596,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   and the progress bar along its foot where the words give a fraction (G 5.9: "Sending the photo: 12 KB of 30 KB",
   "Checking your password… 40%"). While working it shows G 7.3's three phases ("Sending to the Gateway… 12 KB",
   "Receiving… 30 KB") or Direct's own ("Connecting to Telegram's DC 4…", "Checking your password… 3 min left").
-  ClaudeST's connection dot is not in it.
+  ClaudeST's connection dot is not in it (decided 14 Dec 2026: the family's bar, words only).
 - **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute (ticked while muted), Save photo…,
   Copy text.
 - **Notices** appear in grey at the right of the title bar for a few seconds ("Photo sent"), as in ClaudeST.

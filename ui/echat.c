@@ -1071,48 +1071,8 @@ static short inl_fx(void)
 	return ncolors >= 4 ? 0 : 8;
 }
 
-/* the connection's dot at the status bar's left (ClaudeST's, in its
-   status area): a variant built with -DECHAT_BAR_DOT, while whether it
-   stays is decided; the bar has no dot otherwise (decided 14 Dec 2026) */
-#ifdef ECHAT_BAR_DOT
-/* n / d on the 68000's own divide, for a quotient under 65,536 (a long
- * divide is a library call: ~2 ms a pixel of the usage ring on an ST) */
-static inline unsigned short divu16(unsigned long n, unsigned short d)
-{
-	__asm__("divu.w %2,%0" : "=d"(n) : "0"(n), "dm"(d));
-	return (unsigned short)n;
-}
-
-/* a*b on the 68000's own 16-bit multiply */
-#define MULU16(a, b) ((unsigned long)(unsigned short)(a) * (unsigned short)(b))
-
-/* degrees clockwise from 12 o'clock to the point (x, y), y pointing up;
- * a close integer approximation of atan2, good to about a degree. For
- * the ring's points (|x|, |y| under 64): every product and quotient fits
- * the 68000's 16-bit multiply and divide */
-static short cw_angle(short x, short y)
-{
-	unsigned short ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
-	short a;
-	if (!ax && !ay)
-		return 0;
-	if (ax <= ay)
-		a = divu16(MULU16(45 * ax, ay) + (MULU16(ax, ay - ax) << 4), MULU16(ay, ay));
-	else
-		a = 90 - divu16(MULU16(45 * ay, ax) + (MULU16(ay, ax - ay) << 4), MULU16(ax, ax));
-	if (x >= 0)
-		return y >= 0 ? a : 180 - a;
-	return y < 0 ? 180 + a : 360 - a;
-}
-
-#endif
-
 /* bitmaps for ring(): the filled part and the track, one bit per pixel */
 #define MK_W 4				/* words per row: up to 64 pixels */
-#ifdef ECHAT_BAR_DOT
-#define MK_H 64
-static unsigned short mk_fill[MK_W * MK_H], mk_track[MK_W * MK_H];
-#endif
 
 /* copy a one-bit bitmap to the screen in `color`: mode 1 (replace) also
  * paints its 0 bits white, mode 2 (transparent) leaves them alone */
@@ -1141,89 +1101,6 @@ static void blit_mask(unsigned short *m, short w, short h, short x, short y,
 	vrt_cpyfm(vh, mode, pxy, &src, &dst, colors);
 }
 
-#ifdef ECHAT_BAR_DOT
-/* a ring (or with thick >= rx, a disc) centred on cx,cy, rx pixels wide
- * and ry tall (pixels aren't square in medium resolution). The first pct
- * percent, clockwise from the top, is filled with colour fc; the rest is
- * the track: solid colour tc, or with `outline` a dotted pattern that
- * looks grey, for screens with too few colours for a real grey. It is worked out off screen
- * and copied over in one go; `opaque` also repaints the background of its
- * box white, so it replaces an older ring without first being erased. */
-/* the shapes ring() worked out last, kept: the status line's ring and dot
- * and the list's dots come back the same at every redraw, and working one
- * out is ~130 ms on an 8 MHz ST (the start's first redraw; 13 Nov
- * 2026: the start made faster) */
-enum { RING_KEEP = 4 };
-static struct {
-	short rx, ry, thick, pct, outline, track;	/* rx 0: empty */
-	unsigned short fill[MK_W * MK_H], trk[MK_W * MK_H];
-} ring_kept[RING_KEEP];
-static short ring_next;
-
-static void ring(short cx, short cy, short rx, short ry, short thick, short pct,
-		 short fc, short tc, short outline, short opaque)
-{
-	/* every sum fits 16 bits (rx, ry under 64: x*x + y*y under 8,192),
-	   so the 68000 works them in its own registers; x*x by running sums */
-	short ri = rx - thick;
-	short ro2 = rx * rx + rx, ri2 = ri > 0 ? ri * ri - ri : -1, lim = pct * 36;
-	short dy, x, w = 2 * rx + 1, h = 2 * ry + 1, track = 0, k;
-	if (rx < 1 || ry < 1 || w > MK_W * 16 || h > MK_H)
-		return;
-	for (k = 0; k < RING_KEEP; k++)
-		if (ring_kept[k].rx == rx && ring_kept[k].ry == ry && ring_kept[k].thick == thick &&
-		    ring_kept[k].pct == pct && ring_kept[k].outline == outline)
-			break;
-	if (k < RING_KEEP) {
-		track = ring_kept[k].track;
-		memcpy(mk_fill, ring_kept[k].fill, h * MK_W * 2);
-		memcpy(mk_track, ring_kept[k].trk, h * MK_W * 2);
-		goto drawn;
-	}
-	memset(mk_fill, 0, sizeof(mk_fill));
-	memset(mk_track, 0, sizeof(mk_track));
-	for (dy = -ry; dy <= ry; dy++) {
-		short y = (long)dy * rx / ry;	/* in the units of x */
-		short d2 = rx * rx + y * y;	/* x*x + y*y, x from -rx */
-		unsigned short *rf = mk_fill + (dy + ry) * MK_W;
-		unsigned short *rt = mk_track + (dy + ry) * MK_W;
-		for (x = -rx; x <= rx; d2 += 2 * x + 1, x++) {
-			short bx = x + rx;
-			if (d2 > ro2 || d2 <= ri2)
-				continue;
-			/* a whole ring needs no angle: under 64 pixels every point's
-			   is below 360 (tests: the same masks as the angle gives) */
-			if (pct >= 100 || (pct > 0 && cw_angle(x, -y) * 10 < lim))
-				rf[bx >> 4] |= 0x8000 >> (bx & 15);
-			else if (!outline || ((x + dy) & 1)) {	/* outline: a dotted grey */
-				rt[bx >> 4] |= 0x8000 >> (bx & 15);
-				track = 1;
-			}
-		}
-	}
-	k = ring_next;
-	ring_next = (ring_next + 1) % RING_KEEP;
-	ring_kept[k].rx = rx;
-	ring_kept[k].ry = ry;
-	ring_kept[k].thick = thick;
-	ring_kept[k].pct = pct;
-	ring_kept[k].outline = outline;
-	ring_kept[k].track = track;
-	memcpy(ring_kept[k].fill, mk_fill, h * MK_W * 2);
-	memcpy(ring_kept[k].trk, mk_track, h * MK_W * 2);
-drawn:
-	if (opaque && track) {
-		blit_mask(mk_track, w, h, cx - rx, cy - ry, 1, tc);
-		blit_mask(mk_fill, w, h, cx - rx, cy - ry, 2, fc);
-	} else if (opaque) {
-		blit_mask(mk_fill, w, h, cx - rx, cy - ry, 1, fc);
-	} else {
-		if (track)
-			blit_mask(mk_track, w, h, cx - rx, cy - ry, 2, tc);
-		blit_mask(mk_fill, w, h, cx - rx, cy - ry, 2, fc);
-	}
-}
-#endif
 
 /* the list's own scroll bar (guideline 5.1): AES objects from
    common/ui/panebar.c at the sidebar's right, from the line under the
@@ -1234,11 +1111,7 @@ static PANEBAR lbar;
    redraw, the words and ribbon as they are then */
 static void place_bar(void)
 {
-#ifdef ECHAT_BAR_DOT
-	statbar_place(&sbar, win, wx + 16, status_y, ww - 16);	/* the dot in the first 16 pixels */
-#else
 	statbar_place(&sbar, win, wx, status_y, ww);
-#endif
 }
 
 static void layout(void)
@@ -2297,18 +2170,6 @@ static void redraw_areas(short mask, short (*areas)[4], short na)
 				c.w = clip[2] - clip[0] + 1;
 				c.h = clip[3] - clip[1] + 1;
 				statbar_draw(&sbar, &c);	/* (it leaves the clip as it was) */
-#ifdef ECHAT_BAR_DOT
-				if (clip[0] < wx + 16) {
-					short sq = sys_ch >= 16 ? 1 : 2, drx = sys_ch / 3, dry = drx / sq;
-					short cy = status_y + 2 + sys_ch / 2;
-					fill(wx, status_y, wx + 15, wy + wh - 1, statbar_ground());
-					line(wx, status_y, wx + 15, status_y, 1);
-					if (ncolors >= 4)
-						ring(wx + 8, cy, drx, dry, drx, 100, online ? tos_pen[3] : tos_pen[2], 0, 0, 0);
-					else
-						ring(wx + 8, cy, drx, dry, online ? drx : 2, 100, 1, 0, 0, 0);
-				}
-#endif
 			}
 			if (mask & D_TITLE)
 				draw_title();
@@ -4901,9 +4762,6 @@ static void status_update(void)
 {
 	char t[sizeof(status)];
 	short i, on = 0;
-#ifdef ECHAT_BAR_DOT
-	short was = online;
-#endif
 	for (i = 0; i < nsvc; i++)
 		on += svc[i].on;
 	if (wait_text[0] && (long)(wait_until - tos_ms()) > 0)
@@ -4921,10 +4779,6 @@ static void status_update(void)
 	online = on && last_svc >= 0 && svc[last_svc].on && svc[last_svc].online;
 	if (strcmp(t, status))
 		status_words(t);
-#ifdef ECHAT_BAR_DOT
-	if (online != was)
-		dirty |= D_STATUS;
-#endif
 	/* only the letters that changed drawn again (a photo's "Sending the
 	   photo: 32 KB of 90 KB": statbar_text) */
 	dirty |= D_WORDS;
