@@ -40,7 +40,7 @@ ATARI   := echat_host plat_tos libc tos net_tos sting tls_ovl ovl conn util secr
 OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI)))
 # the window: ClaudeST's common/ui and common/atari objects (its st/Makefile's
 # list; plat_tos.c is EChat's), and charset.c for the network's UTF-8
-UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox iconify clip dd fontsel panebar \
+UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox iconify winset clip dd fontsel panebar \
            text notify aboutline offdraw click hebkey arrowed theme tooltip dlgbuild field eye settings filepick \
            dirlist fsel dirread gem_emu charset tz country qr qrdraw \
            pic jpegdc tjpgd scrfmt scrpens pic_ovl dspjpeg bell progbar
