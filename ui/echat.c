@@ -40,6 +40,7 @@
 #include "dialog.h"
 #include "panebar.h"
 #include "plat.h"
+#include "util.h"
 #include "text.h"
 #include "offdraw.h"
 #include "click.h"
@@ -5679,11 +5680,16 @@ static void net_begin(void)
 
 
 /* the AERA INF format (the guidelines, 6.1): "; notes", [SECTION] lines
- * and NAME=value, names in capitals but read in any case. Lines it
- * doesn't know are kept and written back as they were. */
-#define INF_KEEP 1024
-static char inf_keep[INF_KEEP];
-static short inf_keep_len;
+ * and NAME=value, names in capitals but read in any case. A save starts
+ * from the file's text as read (or last written): its notes and the lines
+ * EChat doesn't know stay where they are, EChat's own lines get their
+ * values, and a setting the file lacks is added, with its note, at the end
+ * of its section. A save whose text comes out the same writes nothing (6.1:
+ * the INF is written only when a setting changed), so no list of the
+ * settings to compare can leave one out (6.5: what the user sets goes to
+ * disk at once). Read and written with futil.c's pf_load and pf_save. */
+static char *inf_old;		/* the file's text (pf_load), or the defaults' */
+static long inf_old_len;
 
 static void inf_path(char *out, short size, const char *name)
 {
@@ -5725,6 +5731,19 @@ static u16 inf_num(const char **v)
 	while (**v >= '0' && **v <= '9')
 		n = n * 10 + (*(*v)++ - '0');
 	return n;
+}
+
+static char *put_num(char *p, u16 v)
+{
+	short d = 10000, started = 0;
+	for (; d; d /= 10) {
+		if (v / d || started || d == 1) {
+			*p++ = '0' + v / d;
+			started = 1;
+		}
+		v %= d;
+	}
+	return p;
 }
 
 /* one NAME=value line of [OPTIONS]: 1 if EChat knows the name */
@@ -5777,9 +5796,6 @@ static short inf_setting(const char *l)
 	return 1;
 }
 
-/* the section being read: [OPTIONS], [SERVICES], a service's ([TELEGRAM]) */
-static char inf_sect[16];
-
 /* a service's name as the INF writes it: in capitals */
 static void svc_upper(short i, char *out, short n)
 {
@@ -5790,20 +5806,255 @@ static void svc_upper(short i, char *out, short n)
 	out[k] = 0;
 }
 
+/* the sections EChat writes: 0 [OPTIONS] (and the lines before any
+   section), 1 [SERVICES], 2 + i service i's ([TELEGRAM]; [NETWORK], 0.1's
+   working copy, is the first service's); -1 another's */
+#define INF_SECTS (2 + NSVC)
+static short inf_sect_of(const char *l)
+{
+	char up[16], s[16];
+	short n, i;
+	if (*l != '[')
+		return 0;
+	for (n = 0, l++; *l && *l != ']' && n < (short)sizeof(s) - 1; l++)
+		s[n++] = *l >= 'a' && *l <= 'z' ? *l - 32 : *l;
+	s[n] = 0;
+	if (!strcmp(s, "OPTIONS"))
+		return 0;
+	if (!strcmp(s, "SERVICES"))
+		return 1;
+	for (i = 0; i < nsvc; i++) {
+		svc_upper(i, up, sizeof(up));
+		if (!strcmp(s, up) || (i == 0 && !strcmp(s, "NETWORK")))
+			return 2 + i;
+	}
+	return -1;
+}
+
+static const char *const inf_opts[] = {
+	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS"
+};
+#define INF_OPTS (short)(sizeof(inf_opts) / sizeof(inf_opts[0]))
+
+/* setting k of section sect, its name in name: 0 when there are no more */
+static short inf_name(short sect, short k, char *name)
+{
+	if (sect == 0) {
+		if (k >= INF_OPTS)
+			return 0;
+		strcpy(name, inf_opts[k]);
+	} else if (sect == 1) {
+		if (k >= nsvc)
+			return 0;
+		svc_upper(k, name, 16);
+	} else {
+		if (k)
+			return 0;
+		strcpy(name, "DSP");
+	}
+	return 1;
+}
+
+/* setting k of section sect as it is now: its value in v, its note in
+   note; 1 when a file without it gets it */
+static short inf_value(short sect, short k, char *v, short vn, char *note, short nn)
+{
+	short add = 1;
+	const char *s = 0;
+	u16 n = 0;
+	if (sect == 1) {
+		snprintf(note, nn, "%s: 1 on, 0 off (Settings > Services)", svc[k].net->title);
+		snprintf(v, vn, "%d", svc[k].on);
+		return 1;
+	}
+	if (sect >= 2) {
+		strlcpy_(note, "the DSP for the key exchange: 1 on, 0 off (Settings > its page)", nn);
+		snprintf(v, vn, "%d", svc[sect - 2].dsp);
+		return 1;
+	}
+	switch (k) {
+	case 0:
+		snprintf(v, vn, "%s,%u", font_id != 1 && font_name[0] ? font_name : "System font", font_pt);
+		s = "text font: its name (System font, or a GDOS font's), size in points (system font: 0, 8 small, 16 large)";
+		break;
+	case 1: n = log_on; s = "write ECHAT.LOG as things happen: 1 on, 0 off (Options > Write a log)"; break;
+	case 2: n = opt_bell; s = "ring a bell for a new message (Settings > Notices)"; break;
+	case 3: n = opt_notify; s = "show a notification through BGEM.NG, where it runs (Settings > Notices)"; break;
+	case 4: n = opt_muted; s = "notices for muted chats too (Settings > Notices)"; break;
+	case 5: n = sb_user; s = "the chat list's width in pixels, 0 = EChat's choice (drag its edge)"; break;
+	case 6:
+		strlcpy_(v, send_dir, vn);
+		s = "the folder File > Send photo... opens at (the last one sent from)";
+		add = send_dir[0] != 0;
+		break;
+	case 7:
+		snprintf(v, vn, "%u,%u,%u,%u", (u16)place_x, (u16)place_y, (u16)place_w, (u16)place_h);
+		s = "the window's place and size: x,y,w,h (moved or sized, kept at the quit)";
+		add = place_w != 0;
+		break;
+	case 8:
+		strlcpy_(v, tz_name, vn);
+		s = "the time zone, as Europe/London; empty = the system's TZ, else UTC";
+		break;
+	default:
+		n = (u16)nf_on;
+		s = "the emulator's console, for the test rigs (1 on)";
+		add = nf_read;
+		break;
+	}
+	if ((k >= 1 && k <= 5) || k == 9)
+		snprintf(v, vn, "%u", n);	/* a number */
+	strlcpy_(note, s, nn);
+	return add;
+}
+
+/* a line of the file: its section's setting it is (into *k), else -1; -2
+   for a line never written back (a service's API_ID and API_HASH: kept
+   encrypted, from Settings, DESIGN 4.6) */
+static short inf_which(short sect, const char *l, short *k)
+{
+	char name[16];
+	const char *v;
+	if (sect < 0)
+		return -1;
+	if (sect >= 2 && (inf_key(l, "API_ID", &v) || inf_key(l, "API_HASH", &v)))
+		return -2;
+	for (*k = 0; inf_name(sect, *k, name); (*k)++)
+		if (inf_key(l, name, &v))
+			return 0;
+	return -1;
+}
+
+/* [NETWORK] */
+static short inf_is_network(const char *l)
+{
+	const char *w = "NETWORK";
+	for (l++; *w; ) {
+		char c = *l++;
+		if (c >= 'a' && c <= 'z')
+			c -= 32;
+		if (c != *w++)
+			return 0;
+	}
+	return *l == ']';
+}
+
+/* the text so far ends with an empty line (or is empty) */
+static short inf_para_end(const SBUF *b)
+{
+	const char *e = b->s + b->len;
+	return !b->len || (b->len >= 2 && e[-1] == '\n' && e[-2] == '\n') ||
+	       (b->len >= 3 && e[-1] == '\n' && e[-2] == '\r' && e[-3] == '\n');
+}
+
+/* the settings section sect has that the file didn't (seen: those it had) */
+static void inf_add(SBUF *b, short sect, u32 seen)
+{
+	char name[16], v[80], note[128];
+	short k;
+	for (k = 0; inf_name(sect, k, name); k++) {
+		if (seen & (1UL << k) || !inf_value(sect, k, v, sizeof(v), note, sizeof(note)))
+			continue;
+		if (b->len && b->s[b->len - 1] != '\n')
+			sb_adds(b, "\r\n");
+		sb_printf(b, "; %s\r\n%s=%s\r\n\r\n", note, name, v);
+	}
+}
+
+/* the INF's whole text for the settings as they are now, made from old */
+static void config_text(SBUF *b, const char *old, long len)
+{
+	char name[16], v[80], note[128], line[256];
+	u32 seen[INF_SECTS];
+	short sect = 0, k, i, had = 0, pre = 1;	/* the lines before a section: [OPTIONS]'s */
+	const char *p = old, *end = old + len;
+	memset(seen, 0, sizeof(seen));
+	if (!old)
+		sb_adds(b, "; EChat settings, written by ECHAT.PRG. Lines starting with ; are notes.\r\n"
+			   "; Most of these are set in Options > Settings; see the guide.\r\n"
+			   "; 1 means on, 0 means off.\r\n\r\n");
+	while (p && p < end) {
+		const char *e = p, *t;
+		short n;
+		while (e < end && *e != '\n')
+			e++;
+		n = e - p;
+		if (n && p[n - 1] == '\r')
+			n--;
+		t = p;
+		while (t < p + n && (*t == ' ' || *t == '\t'))
+			t++;
+		k = n - (t - p);
+		if (k > (short)sizeof(line) - 1)
+			k = sizeof(line) - 1;
+		memcpy(line, t, k);
+		line[k] = 0;
+		if (e < end)
+			e++;		/* the line's end, as the file has it */
+		if (line[0] == '[') {
+			if (sect >= 0 && !pre)
+				inf_add(b, sect, seen[sect]);
+			pre = 0;
+			sect = inf_sect_of(line);
+			if (sect >= 0) {
+				had |= 1 << sect;
+				if (sect == 2 && inf_is_network(line)) {
+					/* [NETWORK]: the first service's, by its name now */
+					svc_upper(0, name, sizeof(name));
+					sb_printf(b, "[%s]%.*s", name, (int)(e - (p + n)), p + n);
+					p = e;
+					continue;
+				}
+			}
+		} else if (line[0] != ';' && (i = inf_which(sect, line, &k)) != -1) {
+			if (i == -2 || seen[sect] & (1UL << k)) {
+				p = e;		/* never written back, or twice */
+				continue;
+			}
+			seen[sect] |= 1UL << k;
+			inf_name(sect, k, name);
+			inf_value(sect, k, v, sizeof(v), note, sizeof(note));
+			sb_printf(b, "%s=%s%.*s", name, v, (int)(e - (p + n)), p + n);
+			p = e;
+			continue;
+		}
+		sb_add(b, p, e - p);	/* a note, an empty line, another's: as it was */
+		p = e;
+	}
+	if (sect >= 0 && !pre)
+		inf_add(b, sect, seen[sect]);
+	for (i = 0; i < 2 + nsvc; i++) {
+		if (had & (1 << i))
+			continue;
+		if (b->len && b->s[b->len - 1] != '\n')
+			sb_adds(b, "\r\n");
+		if (!inf_para_end(b))
+			sb_adds(b, "\r\n");	/* an empty line before a section */
+		if (i == 0)
+			strcpy(name, "OPTIONS");
+		else if (i == 1)
+			strcpy(name, "SERVICES");
+		else
+			svc_upper(i - 2, name, sizeof(name));
+		sb_printf(b, "[%s]\r\n\r\n", name);
+		inf_add(b, i, seen[i]);
+	}
+}
+
+/* a line as read: the section it opens, or a setting of the section */
+static short inf_sect = 0;
 static void inf_line(const char *l)
 {
 	const char *v;
-	char up[16];
 	short n, i;
 	if (*l == ';')
-		return;			/* notes are written afresh */
-	if (*l == '[') {		/* a section: its name in capitals */
-		for (n = 0, l++; *l && *l != ']' && n < (short)sizeof(inf_sect) - 1; l++)
-			inf_sect[n++] = *l >= 'a' && *l <= 'z' ? *l - 32 : *l;
-		inf_sect[n] = 0;
+		return;
+	if (*l == '[') {
+		inf_sect = inf_sect_of(l);
 		return;
 	}
-	if (!strcmp(inf_sect, "SERVICES")) {	/* NAME=1: switched on */
+	if (inf_sect == 1) {			/* NAME=1: switched on */
+		char up[16];
 		for (i = 0; i < nsvc; i++) {
 			svc_upper(i, up, sizeof(up));
 			if (inf_key(l, up, &v)) {
@@ -5811,14 +6062,8 @@ static void inf_line(const char *l)
 				return;
 			}
 		}
-	}
-	for (i = 0; i < nsvc; i++) {
-		svc_upper(i, up, sizeof(up));
-		/* [NETWORK], 0.1's working copy, is the first service's */
-		if (!strcmp(inf_sect, up) || (i == 0 && !strcmp(inf_sect, "NETWORK")))
-			break;
-	}
-	if (i < nsvc && strchr(l, '=')) {	/* a service's own setting */
+	} else if (inf_sect >= 2 && strchr(l, '=')) {	/* a service's own setting */
+		i = inf_sect - 2;
 		if (inf_key(l, "DSP", &v)) {
 			svc[i].dsp = inf_num(&v) != 0;
 			return;
@@ -5835,251 +6080,59 @@ static void inf_line(const char *l)
 				;
 			strlcpy_(svc[i].val[k], eq, sizeof(svc[i].val[k]));
 		}
-		return;
-	}
-	if (inf_setting(l))
-		return;
-	if (strchr(l, '=')) {		/* someone else's setting: keep it */
-		n = strlen(l);
-		if (inf_keep_len + n + 2 < INF_KEEP) {
-			memcpy(inf_keep + inf_keep_len, l, n);
-			inf_keep_len += n;
-			inf_keep[inf_keep_len++] = '\r';
-			inf_keep[inf_keep_len++] = '\n';
-		}
-	}
+	} else if (inf_sect == 0)
+		inf_setting(l);
 }
 
-static long inf_open(void)
-{
-	char path[160];
-	long fd;
-	inf_path(path, sizeof(path), "echat.inf");
-	fd = Fopen(path, 0);
-	if (fd < 0) {			/* a save cut short after the old file went */
-		inf_path(path, sizeof(path), "echat.in$");
-		fd = Fopen(path, 0);
-	}
-	return fd;
-}
-
+/* ECHAT.INF read, and its text kept for the saves; without one, the text
+   the settings as they are would have, so a save of the same writes
+   nothing */
 static void load_config(void)
 {
-	char buf[2048], *p, *l;
-	long fd = inf_open();
-	long n;
-	if (fd < 0)
-		return;
-	n = Fread((short)fd, sizeof(buf) - 1, buf);
-	Fclose((short)fd);
-	if (n <= 0)
-		return;
-	buf[n] = 0;
-	inf_keep_len = 0;
-	for (l = p = buf; ; p++) {
-		if (*p == '\r' || *p == '\n' || *p == 0) {
-			char end = *p;
-			*p = 0;
-			while (*l == ' ' || *l == '\t')
-				l++;
-			if (*l)
-				inf_line(l);
-			if (!end)
-				break;
-			l = p + 1;
-		}
+	char path[160], line[256];
+	const char *p, *end;
+	inf_path(path, sizeof(path), "echat.inf");
+	inf_old = pf_load(path, &inf_old_len);	/* (an echat.in$ a reset left, too) */
+	for (p = inf_old, end = p + inf_old_len; p && p < end; ) {
+		const char *e = p;
+		short n;
+		while (e < end && *e != '\r' && *e != '\n')
+			e++;
+		while (p < e && (*p == ' ' || *p == '\t'))
+			p++;
+		n = e - p < (long)sizeof(line) ? e - p : (short)sizeof(line) - 1;
+		memcpy(line, p, n);
+		line[n] = 0;
+		if (n)
+			inf_line(line);
+		p = e + 1;
 	}
-}
-
-static char *put_num(char *p, u16 v)
-{
-	short d = 10000, started = 0;
-	for (; d; d /= 10) {
-		if (v / d || started || d == 1) {
-			*p++ = '0' + v / d;
-			started = 1;
-		}
-		v %= d;
+	if (!inf_old) {
+		SBUF b;
+		sb_init(&b);
+		config_text(&b, 0, 0);
+		inf_old_len = b.len;
+		inf_old = sb_steal(&b);
 	}
-	return p;
-}
-
-static char *inf_put(char *p, const char *note, const char *name, const char *val)
-{
-	strcpy(p, "; ");
-	strcat(p, note);
-	strcat(p, "\r\n");
-	strcat(p, name);
-	strcat(p, "=");
-	strcat(p, val);
-	strcat(p, "\r\n\r\n");
-	return p + strlen(p);
-}
-
-static char *inf_put_num(char *p, const char *note, const char *name, u16 v)
-{
-	char n[8];
-	*put_num(n, v) = 0;
-	return inf_put(p, note, name, n);
-}
-
-/* name (next to the program) in one write: NAME.IN$ first, then renamed,
-   so a reset in between never leaves half a file (the guidelines, 2.3) */
-static void safe_save(const char *name, const char *tmpname, const char *data, long len)
-{
-	char path[160], tmp[160];
-	long fd;
-	inf_path(path, sizeof(path), name);
-	inf_path(tmp, sizeof(tmp), tmpname);
-	fd = Fcreate(tmp, 0);
-	if (fd >= 0) {
-		long n = Fwrite((short)fd, len, data);
-		Fclose((short)fd);
-		if (n == len) {
-			Fdelete(path);
-			if (Frename(tmp, path) == 0)
-				return;
-		}
-		Fdelete(tmp);
-	}
-	fd = Fcreate(path, 0);		/* no room for both: as before */
-	if (fd >= 0) {
-		Fwrite((short)fd, len, data);
-		Fclose((short)fd);
-	}
-}
-
-static char inf_text[2048 + INF_KEEP + NSVC * SVC_SETS * 84];
-
-/* the INF's whole text for the settings as they are now */
-static short config_text(void)
-{
-	char v[72], up[16], *p = inf_text, *text = inf_text;
-	short i, k;
-
-	strcpy(p, "; EChat settings, written by ECHAT.PRG. Lines starting with ; are notes.\r\n"
-		  "; Most of these are set in Options > Settings; see the guide.\r\n"
-		  "; 1 means on, 0 means off.\r\n\r\n[OPTIONS]\r\n\r\n");
-	p += strlen(p);
-	{
-		char *q = v;
-		strcpy(q, font_id != 1 && font_name[0] ? font_name : "System font");
-		q += strlen(q);
-		*q++ = ',';
-		*put_num(q, font_pt) = 0;
-	}
-	p = inf_put(p, "text font: its name (System font, or a GDOS font's), size in points (system font: 0, 8 small, 16 large)",
-		    "FONT", v);
-	p = inf_put_num(p, "write ECHAT.LOG at the quit: 1 on, 0 off (Options > Write a log)", "LOG", log_on);
-	p = inf_put_num(p, "ring a bell for a new message (Settings > Notices)", "BELL", opt_bell);
-	p = inf_put_num(p, "show a notification through BGEM.NG, where it runs (Settings > Notices)", "NOTIFY", opt_notify);
-	p = inf_put_num(p, "notices for muted chats too (Settings > Notices)", "NOTIFY_MUTED", opt_muted);
-	p = inf_put_num(p, "the chat list's width in pixels, 0 = EChat's choice (drag its edge)", "PANES", sb_user);
-	if (send_dir[0])
-		p = inf_put(p, "the folder File > Send photo... opens at (the last one sent from)", "PHOTO_DIR", send_dir);
-	if (place_w) {
-		char *q = v;
-		q = put_num(q, place_x);
-		*q++ = ',';
-		q = put_num(q, place_y);
-		*q++ = ',';
-		q = put_num(q, place_w);
-		*q++ = ',';
-		*put_num(q, place_h) = 0;
-		p = inf_put(p, "the window's place and size: x,y,w,h (moved or sized, kept at the quit)", "WINDOW", v);
-	}
-	p = inf_put(p, "the time zone, as Europe/London; empty = the system's TZ, else UTC", "TZ", tz_name);
-	if (nf_read)
-		p = inf_put_num(p, "the emulator's console, for the test rigs (1 on)", "NATFEATS", (u16)nf_on);
-	strcpy(p, "[SERVICES]\r\n\r\n");
-	p += strlen(p);
-	for (i = 0; i < nsvc; i++) {
-		snprintf(v, sizeof(v), "%s: 1 on, 0 off (Settings > Services)", svc[i].net->title);
-		svc_upper(i, up, sizeof(up));
-		p = inf_put_num(p, v, up, svc[i].on);
-	}
-	for (i = 0; i < nsvc; i++) {
-		svc_upper(i, up, sizeof(up));
-		p += strlen(strcat(strcat(strcpy(p, "["), up), "]\r\n\r\n"));
-		p = inf_put_num(p, "the DSP for the key exchange: 1 on, 0 off (Settings > its page)", "DSP", svc[i].dsp);
-		for (k = 0; k < svc[i].nset; k++) {
-			strcpy(p, svc[i].key[k]);
-			strcat(p, "=");
-			strcat(p, svc[i].val[k]);
-			strcat(p, "\r\n");
-			p += strlen(p);
-		}
-		if (svc[i].nset) {
-			strcpy(p, "\r\n");
-			p += 2;
-		}
-	}
-	if (inf_keep_len) {
-		strcpy(p, "; settings this version of EChat doesn't use, kept as they were\r\n");
-		p += strlen(p);
-		memcpy(p, inf_keep, inf_keep_len);
-		p += inf_keep_len;
-	}
-	*p = 0;
-	return p - text;
-}
-
-/* the values ECHAT.INF's text is made from, as read at the start or last
-   written: a save with the same values writes nothing (the guidelines,
-   6.1: the INF is written only when a setting changed) */
-typedef struct {
-	long nf;
-	u16 pt, sys, log, panes, nf_read;
-	short px, py, pw, ph;
-	char font[sizeof(font_name)], tz[sizeof(tz_name)];
-	short on[NSVC], dsp[NSVC];
-} INF_VALUES;
-static INF_VALUES inf_was;
-static short inf_was_set;	/* 0: write at the next save */
-
-static void config_values(INF_VALUES *c)
-{
-	short i;
-	memset(c, 0, sizeof(*c));
-	c->sys = font_id == 1 || !font_name[0];
-	if (!c->sys)
-		strcpy(c->font, font_name);
-	c->pt = font_pt;
-	c->log = log_on;
-	c->panes = sb_user;
-	c->nf_read = nf_read;
-	c->nf = nf_read ? nf_on : 0;
-	strcpy(c->tz, tz_name);
-	for (i = 0; i < nsvc; i++) {
-		c->on[i] = svc[i].on;
-		c->dsp[i] = svc[i].dsp;
-	}
-	if (place_w) {
-		c->px = place_x;
-		c->py = place_y;
-		c->pw = place_w;
-		c->ph = place_h;
-	}
-}
-
-/* the settings as read are the file's: a save of the same writes nothing */
-static void config_read(void)
-{
-	config_values(&inf_was);
-	inf_was_set = 1;
 }
 
 static void save_config(void)
 {
-	INF_VALUES now;
-	short n;
-	config_values(&now);
-	if (inf_was_set && !memcmp(&now, &inf_was, sizeof(now)))
+	char path[160];
+	SBUF b;
+	sb_init(&b);
+	config_text(&b, inf_old, inf_old_len);
+	if (!b.s || (b.len == inf_old_len && inf_old && !memcmp(b.s, inf_old, b.len))) {
+		sb_free(&b);
 		return;		/* nothing changed: no open, no write */
-	n = config_text();
-	safe_save("echat.inf", "echat.in$", inf_text, n);
-	inf_was = now;
-	inf_was_set = 1;
+	}
+	inf_path(path, sizeof(path), "echat.inf");
+	if (pf_save(path, b.s, b.len) == 0) {
+		free(inf_old);
+		inf_old_len = b.len;
+		inf_old = sb_steal(&b);
+	}
+	sb_free(&b);
 }
 
 /* ------------------------------------------------------------------ */
@@ -8721,8 +8774,7 @@ int app_main(void)
 	strlcpy_(home_dir, app_dir(), sizeof(home_dir));
 	pf_size_open = pf_handle_size;	/* futil.c's pf_load: open, then ask */
 	svc_init();		/* the services this build has, before the INF names them */
-	load_config();
-	config_read();		/* the settings as the file has them */
+	load_config();		/* (its text kept: a save of the same writes nothing) */
 	crash_install(home_dir, "EChat", APP_VERSION);
 	crash_cleanup = crash_quit;
 	crash_report = conn_log_append;	/* the report in ECHAT.LOG too */
