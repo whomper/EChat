@@ -20,6 +20,8 @@
 #define HTTP_GZIP  1	/* ask for the answer packed (an API's JSON) */
 #define HTTP_OCTET 2	/* Accept: application/octet-stream (a release's file) */
 #define HTTP_ANY   4	/* Accept: any (a podcast's feed, a picture); neither: application/json */
+#define HTTP_UPLOAD 8	/* uploads follow on this connection: a new one is opened with http_upload_buf's output buffer, as a
+			   big POST's, so the first upload after this request doesn't open it again (EBackup's manifest and begin) */
 
 typedef struct {
 	int status;		/* 200, 404 ... */

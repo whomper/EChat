@@ -367,6 +367,21 @@ static void t_eplay(void)
 		sb_reset(&b);
 		check(http_request(&qb, &b, 1000, &rs, err, sizeof(err)) && opened_buf[0] == 4096,
 		      "a POST of under 4 KB: no more than the 4 KB");
+		/* HTTP_UPLOAD: a GET that uploads follow opens with the upload's buffer, and the upload takes its
+		   connection as it is, not opened again */
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok\001HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nat 16384\n",
+		       -1);
+		qg.flags = HTTP_UPLOAD;
+		qb.post_len = sizeof(big);
+		sb_reset(&b);
+		check(http_request(&qg, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200 && nconn == 1 &&
+		      opened_buf[0] == 16384 && net_sendbuf == 4096,
+		      "HTTP_UPLOAD: a GET opened with the 16 KB output buffer, the default as it was");
+		sb_reset(&b);
+		check(http_request(&qb, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200 && nconn == 1,
+		      "HTTP_UPLOAD: the upload after it on the same connection, none opened again");
+		qg.flags = 0;
 	}
 
 	/* pipelining (http_send, http_recv): two pieces sent before either answer is read, the answers read in
