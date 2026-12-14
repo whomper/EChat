@@ -7,7 +7,7 @@
  * A single GEM window, ClaudeST's (its st/claudest.c, copied: the family's
  * window, never drawn from words; decided 9 Nov 2026): the chat list on the
  * left, the open chat on the right with the reply line underneath, the
- * status area at the bottom left. Its menus, About box, Font dialog,
+ * family's status bar across the foot (common's statbar.c). Its menus, About box, Font dialog,
  * Settings, Hebrew, help, iconify and keys are ClaudeST's and common's.
  * ClaudeST's bridge (its line protocol to the Gateway) is replaced by
  * EChat's services: the window knows only src/net/net.h. It runs every
@@ -23,6 +23,7 @@
 #include "gem.h"
 #include "bidi.h"
 #include "crash.h"
+#include "conn.h"
 #include "help.h"
 #include "av.h"
 #include "alert.h"
@@ -46,6 +47,7 @@
 #include "notify.h"
 #include "filepick.h"
 #include "progbar.h"
+#include "statbar.h"
 #include "bell.h"
 
 /* a line for the rigs on the emulator's console (NATFEATS=1 in ECHAT.INF;
@@ -142,8 +144,8 @@ static short gdos_fonts = -1;		/* GDOS fonts loaded; -1 not yet */
 /* Hebrew in the system and bitmap fonts is the Atari character set's:
    the "Hebrew in fonts" setting went in 2.11 (17 Nov 2026; HEBFONT=
    read once and dropped) */
-/* Write a log (Options and Settings, LOG= in ECHAT.INF): CLAUDEST.LOG
-   at the quit, only when on; off until the user ticks it (the guidelines,
+/* Write a log (Options, LOG= in ECHAT.INF): ECHAT.LOG (set_logging),
+   only when on; off until the user ticks it (the guidelines,
    6.5: no log without its switch; 14 Nov 2026) */
 static short log_on;
 /* how the current font gets Hebrew: */
@@ -186,7 +188,11 @@ static short on_byte(short x, short floor)
 }
 static short rows, cols;
 static short list_y, list_rows;		/* the chat list: its first row, the rows shown */
+/* the family's status bar across the window's foot, under both panes
+   (common's statbar.c; decided 14 Dec 2026): status_y its top line, where
+   the panes end */
 static short status_y;
+static STATBAR sbar;
 
 /* conversation text: paragraphs separated by '\n'.
  * "\x10R" starts a message header line (R = role: 'U' yours, 'A' theirs,
@@ -322,15 +328,15 @@ static short send_x0 = -1, send_y0, send_x1, send_y1;	/* the Send button, as dra
 #define D_TITLE   2
 #define D_TEXT    4
 #define D_INPUT   8
-#define D_STATUS  16
+#define D_STATUS  16		/* the status bar, all of it */
 #define D_LIST    32		/* the list only, not the heading above it */
-#define D_WORDS   64		/* the status line's words only */
+#define D_WORDS   64		/* the status bar's words and ribbon: what changed (statbar_text) */
 /* the whole window, its frame, header and status too: uncovered, resized
-   or new. D_ALL alone is its four parts, each in its own area: a new chat
+   or new. D_ALL alone is its five parts, each in its own area: a new chat
    or another area of the sidebar (F2: an ST's 320 ms whole, the status
    and header unchanged; the guidelines' Speed, 300 ms) */
 #define D_WHOLE   128
-#define D_ALL     15
+#define D_ALL     31
 static short dirty;
 static short text_dirty_row = 0x7fff;	/* first text row needing redraw */
 /* what each row of the text pane shows (draw_text keeps it, blit_scroll
@@ -367,6 +373,7 @@ static struct {
 	short gateway;			/* through the Gateway (phase 1b): 0 for now */
 	short online, signed_in;
 	char status[64];		/* its own words, Atari characters */
+	char why[64];			/* its last error, until it is online (Account...) */
 	short nset;
 	char key[SVC_SETS][16], val[SVC_SETS][64];	/* its INF section, as read */
 } svc[NSVC];
@@ -390,38 +397,55 @@ static short loading_shown;
 static void save_config(void);
 static char home_dir[128];		/* ECHAT.PRG's own folder (app_dir) */
 
-/* each step of the quit in ECHAT.LOG beside the program, written and
-   closed at once, so a quit that bombs leaves the last step it reached
-   (the hub, 10 Nov 2026: EFTP and EMail bombed at quit, a program that
-   hooked a vector over the crash catcher; EFTP's quit_step). 0 starts the
-   file afresh; EChat keeps no other log of its own yet */
+/* ECHAT.LOG, the family's log (common's conn.c, EMail's way; the
+   guidelines' 6.5): written as it happens, its file closed within a
+   second (conn_log_idle, from gem.c's event wait), capped at 256 KB and
+   rolled over to ECHAT.OLD; only with Write a log on. What it holds:
+   EChat's start, the quit's steps, the longest waits, job times, and the
+   services' own lines (connections, DCs, waits, errors): never a
+   message, a name, a phone number, a code, a key or a path (tests/log) */
+static void elog(const char *s)
+{
+	conn_log("EChat", " -- ", s, (long)strlen(s));
+}
+
+/* Write a log switched (or read from ECHAT.INF): the log's file named or
+   not, and its first lines */
+static void set_logging(void)
+{
+	conn_log_flush();
+	if (log_on) {
+		char t[160];
+		short v = aes_version(), a = -1, b = -1, c = -1, d = -1;
+		strlcpy_(conn_logfile, home_dir, sizeof(conn_logfile));
+		strlcpy_(conn_logfile + strlen(conn_logfile), "ECHAT.LOG", sizeof(conn_logfile) - strlen(conn_logfile));
+		snprintf(t, sizeof(t), "EChat %s", APP_VERSION);
+		conn_log_start(t);
+		if ((v >= 0x0400 || get_cookie(0x3F414749L)) && !appl_getinfo(13, &a, &b, &c, &d))
+			a = b = c = d = -1;	/* (asked only where it exists: ?AGI or AES 4) */
+		snprintf(t, sizeof(t), "AES %04x, appl_getinfo(13) %d %d %d %d, %d planes, %d colours, NVDI %s",
+			 (unsigned)v, a, b, c, d, planes, ncolors, get_cookie(0x4E564449L) ? "yes" : "no");
+		elog(t);
+	} else
+		conn_logfile[0] = 0;
+}
+
+/* each step of the quit into the log at once, so a quit that bombs
+   leaves the last step it reached (the hub, 10 Nov 2026: EFTP and EMail
+   bombed at quit, a program that hooked a vector over the crash
+   catcher; EMail's quit_step) */
 static void quit_step(const char *what)
 {
-	char path[160];
-	long fh;
+	char l[160];
 	/* the emulator's console too, only with NATFEATS=1 (a rig's INF): row
 	   5's ARAnyM rig takes "QUITSTEP out of the AES" as the clean quit
 	   (--expect, common 915b6cd7; a bus error under MiNT shows only as an
 	   XaAES alert) */
-	strlcpy_(path, "QUITSTEP ", sizeof(path));
-	strlcpy_(path + 9, what ? what : "EChat quits", sizeof(path) - 10);
-	strcat(path, "\n");
-	nf_debug(path);
-	if (!log_on)
-		return;
-	strlcpy_(path, home_dir, sizeof(path));
-	strlcpy_(path + strlen(path), "ECHAT.LOG", sizeof(path) - strlen(path));
-	fh = what ? Fopen(path, 1) : -1;
-	if (fh < 0)
-		fh = Fcreate(path, 0);
-	if (fh < 0)
-		return;
-	if (!what)
-		what = "EChat quits";
-	Fseek(0, (short)fh, 2);
-	Fwrite((short)fh, strlen(what), what);
-	Fwrite((short)fh, 2, "\r\n");
-	Fclose((short)fh);
+	strlcpy_(l, "QUITSTEP ", sizeof(l));
+	strlcpy_(l + 9, what, sizeof(l) - 10);
+	strcat(l, "\n");
+	nf_debug(l);
+	conn_log("EChat", " -- quit: ", what, (long)strlen(what));
 }
 static void say_notice(const char *s);
 static char *put_num(char *p, u16 v);
@@ -527,6 +551,7 @@ static void log_menu(void)
    them where several are on; a pause asked for, while it lasts; none on,
    where to switch one on */
 static void status_update(void);
+static void status_bar(void);
 
 static void status_words(const char *s)
 {
@@ -541,7 +566,7 @@ static void status_words(const char *s)
 static void set_status(const char *s)
 {
 	status_words(s);
-	dirty |= D_STATUS;
+	dirty |= D_WORDS;
 }
 
 
@@ -863,9 +888,37 @@ static void heb_runs(short x, short y, const char *s, short n)
    bold the fast way, the plain text ORed a pixel to the right (text_fx);
    other bold the plain text struck again a pixel to the right
    (text_bold_strike); the guidelines' Speed, text */
+/* what was the VDI's light effect (fx 2: greyed, dim, muted) is the
+   family's grey: theme.c's P_DIM where the screen has 16 colours or
+   more; with fewer, the text thinned to a dark grey as ClaudeST's
+   (d4edac0d9): drawn, then the VDI's fill pattern 2 over its cells in
+   white, transparent. Never the VDI's dotted light text, which is hard
+   to read (decided 14 Dec 2026) */
 static void text(short x, short y, const char *s, short n, short fx, short color)
 {
-	short fast = color == 1 && text_fx_fast(fx, 1), bold = fx & 1;
+	short fast, bold;
+	if (fx & 2) {
+		fx &= ~2;
+		if (color == 1 && ncolors >= 16)
+			color = pen[P_DIM];
+		else if (color == 1 && n > 0) {
+			short p[4];
+			text(x, y, s, n, fx, color);
+			p[0] = x;
+			p[1] = y;
+			p[2] = x + n * cw - 1;
+			p[3] = y + ch - 1;
+			vswr_mode(vh, 2);
+			vsf_interior(vh, 2);	/* FIS_PATTERN */
+			vsf_style(vh, 2);
+			vsf_color(vh, 0);
+			vr_recfl(vh, p);
+			vsf_interior(vh, 1);
+			return;
+		}
+	}
+	fast = color == 1 && text_fx_fast(fx, 1);
+	bold = fx & 1;
 	vst_effects(vh, fx & ~1);
 	vst_color(vh, color);
 	if (n > 0 && heb_mode != HM_MAP && has_heb(s, n)) {
@@ -1009,6 +1062,10 @@ static short inl_fx(void)
 	return ncolors >= 4 ? 0 : 8;
 }
 
+/* the connection's dot at the status bar's left (ClaudeST's, in its
+   status area): a variant built with -DECHAT_BAR_DOT, while whether it
+   stays is decided; the bar has no dot otherwise (decided 14 Dec 2026) */
+#ifdef ECHAT_BAR_DOT
 /* n / d on the 68000's own divide, for a quotient under 65,536 (a long
  * divide is a library call: ~2 ms a pixel of the usage ring on an ST) */
 static inline unsigned short divu16(unsigned long n, unsigned short d)
@@ -1039,10 +1096,14 @@ static short cw_angle(short x, short y)
 	return y < 0 ? 180 + a : 360 - a;
 }
 
+#endif
+
 /* bitmaps for ring(): the filled part and the track, one bit per pixel */
 #define MK_W 4				/* words per row: up to 64 pixels */
+#ifdef ECHAT_BAR_DOT
 #define MK_H 64
 static unsigned short mk_fill[MK_W * MK_H], mk_track[MK_W * MK_H];
+#endif
 
 /* copy a one-bit bitmap to the screen in `color`: mode 1 (replace) also
  * paints its 0 bits white, mode 2 (transparent) leaves them alone */
@@ -1071,6 +1132,7 @@ static void blit_mask(unsigned short *m, short w, short h, short x, short y,
 	vrt_cpyfm(vh, mode, pxy, &src, &dst, colors);
 }
 
+#ifdef ECHAT_BAR_DOT
 /* a ring (or with thick >= rx, a disc) centred on cx,cy, rx pixels wide
  * and ry tall (pixels aren't square in medium resolution). The first pct
  * percent, clockwise from the top, is filled with colour fc; the rest is
@@ -1152,11 +1214,23 @@ drawn:
 		blit_mask(mk_fill, w, h, cx - rx, cy - ry, 2, fc);
 	}
 }
+#endif
 
 /* the list's own scroll bar (guideline 5.1): AES objects from
    common/ui/panebar.c at the sidebar's right, from the line under the
    list's heading down to the status lines; the rows end left of it */
 static PANEBAR lbar;
+
+/* the status bar placed at the window's foot: drawn whole by the next
+   redraw, the words and ribbon as they are then */
+static void place_bar(void)
+{
+#ifdef ECHAT_BAR_DOT
+	statbar_place(&sbar, win, wx + 16, status_y, ww - 16);	/* the dot in the first 16 pixels */
+#else
+	statbar_place(&sbar, win, wx, status_y, ww);
+#endif
+}
 
 static void layout(void)
 {
@@ -1195,7 +1269,9 @@ static void layout(void)
 	tw = px + pw - cw - tx;
 	sx = on_byte(wx + cw, wx);
 	ty = wy + title_h + 2;
-	th = wh - title_h - input_h - 4;
+	status_y = wy + wh - statbar_height();	/* the status bar's top line */
+	place_bar();
+	th = status_y - wy - title_h - input_h - 4;
 	cols = tw / cw;
 	rows = th / ch;
 	if (cols < 10)
@@ -1207,17 +1283,16 @@ static void layout(void)
 	   lines each (DESIGN 5.1) */
 	lrow_h = 2 * ch + (ch >= 16 ? 6 : 3);
 	list_y = wy + title_h + 3;
-	status_y = wy + wh - 2 * row_h;	/* two lines, as ClaudeST's status area */
-	list_rows = (status_y - 2 - list_y) / lrow_h;
+	list_rows = (status_y - list_y) / lrow_h;
 	if (list_rows < 1)
 		list_rows = 1;
 	/* the bar's own frame is the lines the list meets: the sidebar's
-	   edge, the line over the list and the one over the status (the
+	   edge, the line over the list and the status bar's top line (the
 	   guidelines, 5.7: one line, never two side by side) */
 	lbar.r.w = pb_width();
 	lbar.r.x = wx + sb_w + 1 - lbar.r.w;
 	lbar.r.y = wy + title_h;
-	lbar.r.h = status_y - 2 - lbar.r.y + 1;
+	lbar.r.h = status_y - lbar.r.y + 1;
 #ifdef AES_PROFILE
 	{
 		/* where the list's bar is, for the speed rig's clicks */
@@ -1236,101 +1311,12 @@ static PANEBAR *list_bar(void)
 	return &lbar;
 }
 
-/* The status area at the bottom of the sidebar (ClaudeST's): a dot for
- * the connection (green or red; filled or hollow in monochrome) and the
- * network's words ("Online"). With `full` the area has just been cleared;
- * otherwise it is updated in place, without erasing it first: the dot is
- * copied over its old picture, the text written in replace mode, padded
- * to its full width, and only the strips between them filled. The second
- * line is empty for now (ClaudeST's usage bar went with Claude.ai). */
-static short st_dtx = -1, st_wend = -1;	/* where the status line's words start and end */
-
-/* the status line's words alone, in replace mode, padded to their end */
-static void draw_status_words(void)
-{
-	char t[80];
-	short n, k;
-	if (sb_hidden || st_dtx < 0)
-		return;
-	n = (st_wend - st_dtx) / cw;
-	if (n > (short)sizeof(t) - 1)
-		n = sizeof(t) - 1;
-	if (n <= 0)
-		return;
-	k = strlen(status);
-	if (k > n)
-		k = n;
-	memcpy(t, status, k);
-	memset(t + k, ' ', n - k);
-	vswr_mode(vh, 1);
-	text_white(st_dtx, status_y + (row_h - ch) / 2, t, n, 0, 1);
-	vswr_mode(vh, 2);
-}
-
-static void draw_status(short full)
-{
-	if (sb_hidden)		/* it is in the sidebar */
-		return;
-	static short last_sb = -1;
-	short x = sx, right = wx + sb_w - 4, n, k, dtx, y2 = status_y + row_h;
-	short bottom = wy + wh - 1, edge = wx + sb_w - 1;
-	/* pixels are twice as tall as wide where the system font is 8x8 */
-	short sq = sys_ch >= 16 ? 1 : 2;
-	short dry = ch / 3 / sq, drx = ch / 3;
-	char t[80];
-
-	if (dry < 1)
-		dry = 1;
-	dtx = on_byte(x + 2 * drx + cw / 2, x + 2 * drx);	/* the connection's words */
-	st_dtx = dtx;
-	st_wend = right;
-	if (st_wend < dtx)
-		st_wend = dtx;
-	if (!full && sb_w != last_sb)	/* the layout moved */
-		fill(wx, status_y - 1, edge, bottom, 0);
-	else if (!full) {
-		/* the strips the drawing below doesn't paint */
-		short wend = dtx + (st_wend - dtx) / cw * cw;
-		if (x > wx + 1)
-			fill(wx + 1, status_y - 1, x - 1, bottom, 0);
-		fill(x, status_y - 1, edge, status_y - 1, 0);
-		fill(x, status_y, dtx - 1, y2 - 1, 0);		/* round the dot */
-		if (wend <= edge)
-			fill(wend, status_y, edge, y2 - 1, 0);
-		fill(x, y2, edge, bottom, 0);
-	}
-	last_sb = sb_w;
-	if (ncolors >= 4)
-		ring(x + drx, status_y + row_h / 2, drx, dry, drx, 100,
-		     online ? tos_pen[3] : tos_pen[2], 0, 0, 1);
-	else
-		ring(x + drx, status_y + row_h / 2, drx, dry, online ? drx : 2, 100,
-		     1, 0, 0, 1);
-
-	vswr_mode(vh, 1);		/* replace: each character paints its cell */
-	n = (st_wend - dtx) / cw;
-	if (n > (short)sizeof(t) - 1)
-		n = sizeof(t) - 1;
-	if (n > 0) {
-		k = strlen(status);
-		if (k > n)
-			k = n;
-		memcpy(t, status, k);
-		memset(t + k, ' ', n - k);
-		text_white(dtx, status_y + (row_h - ch) / 2, t, n, 0, 1);
-	}
-	vswr_mode(vh, 2);
-}
-
-/* grey words (DESIGN 5.1: times, service lines, the muted mark): TOS's
-   dark grey where the screen has it, else the light effect, as ClaudeST's
-   grey lines */
+/* grey words (DESIGN 5.1: times, service lines, the muted mark): the
+   family's P_DIM where the screen has 16 colours or more, else thinned
+   to a dark grey (text()'s fx 2) */
 static void grey_text(short x, short y, const char *s, short n)
 {
-	if (ncolors >= 16)
-		text(x, y, s, n, 0, tos_pen[9]);
-	else
-		text(x, y, s, n, 2, 1);
+	text(x, y, s, n, 2, 1);
 }
 
 /* a chat-list row's words, in its two lines (DESIGN 5.1): the name in
@@ -1438,11 +1424,11 @@ static void draw_sidebar(void)
 	   doesn't touch isn't given to the VDI (a row's redraw: the boxes
 	   beside the bar and the edge's line, each a call of TOS's for
 	   nothing) */
-	fill_in(wx, wy, lbar.r.x - 1, wy + wh - 1, 0);
+	fill_in(wx, wy, lbar.r.x - 1, status_y - 1, 0);
 	fill_in(lbar.r.x, wy, wx + sb_w - 1, lbar.r.y - 1, 0);
-	fill_in(lbar.r.x, lbar.r.y + lbar.r.h, wx + sb_w - 1, wy + wh - 1, 0);
+	fill_in(lbar.r.x, lbar.r.y + lbar.r.h, wx + sb_w - 1, status_y - 1, 0);
 	if (clip[0] <= wx + sb_w && clip[2] >= wx + sb_w)
-		line(wx + sb_w, wy, wx + sb_w, wy + wh - 1, 1);
+		line(wx + sb_w, wy, wx + sb_w, status_y - 1, 1);
 
 	/* the list's heading, on the title's row, where ClaudeST has its
 	   brand */
@@ -1508,8 +1494,8 @@ static void draw_sidebar(void)
 		text(x, y + (row_h - ch) / 2 - 1, e, n, 2, 1);
 	}
 
-	/* what of the bar and the status the clip holds: a row drawn alone
-	   (a scroll's, the cursor's) draws neither */
+	/* what of the bar the clip holds: a row drawn alone (a scroll's,
+	   the cursor's) draws none of it */
 	if (clip[2] >= lbar.r.x && row_visible(lbar.r.y, lbar.r.y + lbar.r.h - 1)) {
 		GRECT c;
 		c.x = clip[0];
@@ -1517,10 +1503,6 @@ static void draw_sidebar(void)
 		c.w = clip[2] - clip[0] + 1;
 		c.h = clip[3] - clip[1] + 1;
 		pb_draw(list_bar(), &c);
-	}
-	if (row_visible(status_y - 2, wy + wh - 1)) {
-		line(wx, status_y - 2, wx + sb_w - 1, status_y - 2, 1);
-		draw_status(1);
 	}
 }
 
@@ -1900,8 +1882,8 @@ static void draw_text(short from_row)
 	}
 	ph_flush();
 	y = ty + rows * ch;
-	if (row_visible(y, wy + wh - input_h - 1))
-		fill(px, y, px + pw - 1, wy + wh - input_h - 1, 0);
+	if (row_visible(y, status_y - input_h - 1))
+		fill(px, y, px + pw - 1, status_y - input_h - 1, 0);
 }
 
 /* move the text area up by n lines on screen (down for n < 0), if the
@@ -2148,9 +2130,9 @@ static void in_fit(void)
 
 static void draw_input(void)
 {
-	short y = wy + wh - input_h;
+	short y = status_y - input_h;
 	short x1 = px + cw / 2, x2 = px + pw - cw / 2 - 1 - 7 * cw;
-	short y1 = y + 2, y2 = wy + wh - 3;
+	short y1 = y + 2, y2 = status_y - 3;
 	const char *prompt = "> ";
 	short ry = y;
 	short pl = strlen(prompt);
@@ -2158,7 +2140,7 @@ static void draw_input(void)
 	short tyy, k, cr;
 	short tx0 = on_byte(x1 + cw / 2, x1);
 
-	fill(px, y, px + pw - 1, wy + wh - 1, 0);
+	fill(px, y, px + pw - 1, status_y - 1, 0);
 	line(px, y, px + pw - 1, y, 1);
 	if (reply_id[0]) {
 		/* "Reply to Dana x" over the field (5.1): a click on the x, or
@@ -2299,19 +2281,25 @@ static void redraw_areas(short mask, short (*areas)[4], short na)
 			text_clip(vh, clip);
 			if (mask & (D_SIDEBAR | D_LIST))
 				draw_sidebar();
-			else if (mask & D_WORDS)
-				draw_status_words();
-			else if (mask & D_STATUS) {
-				/* the status drawn again in place (its ring, the
-				   connection's words): off the screen and shown at
-				   once (common offdraw), else on it as before */
-				short off = clip[3] - clip[1] < OFF_ROWS &&
-					    off_begin(vh, clip[0], clip[1], clip[2] - clip[0] + 1, clip[3] - clip[1] + 1);
-				draw_status(0);
-				if (off) {
-					off_end();
-					text_clip(vh, clip);
+			if ((mask & D_STATUS) && clip[3] >= status_y) {
+				GRECT c;
+				c.x = clip[0];
+				c.y = clip[1];
+				c.w = clip[2] - clip[0] + 1;
+				c.h = clip[3] - clip[1] + 1;
+				statbar_draw(&sbar, &c);	/* (it leaves the clip as it was) */
+#ifdef ECHAT_BAR_DOT
+				if (clip[0] < wx + 16) {
+					short sq = sys_ch >= 16 ? 1 : 2, drx = sys_ch / 3, dry = drx / sq;
+					short cy = status_y + 2 + sys_ch / 2;
+					fill(wx, status_y, wx + 15, wy + wh - 1, statbar_ground());
+					line(wx, status_y, wx + 15, status_y, 1);
+					if (ncolors >= 4)
+						ring(wx + 8, cy, drx, dry, drx, 100, online ? tos_pen[3] : tos_pen[2], 0, 0, 0);
+					else
+						ring(wx + 8, cy, drx, dry, online ? drx : 2, 100, 1, 0, 0, 0);
 				}
+#endif
 			}
 			if (mask & D_TITLE)
 				draw_title();
@@ -2380,32 +2368,37 @@ static void flush_dirty(void)
 		in_fit();	/* the reply line's rows, before anything is drawn */
 	if (!dirty)
 		return;
+	/* the status bar's words and ribbon first, the letters that changed
+	   and the ribbon's new part (common's statbar_text, statbar_progress):
+	   what is drawn whole below draws them as they are now */
+	if (dirty & D_WORDS) {
+		if (dirty & (D_WHOLE | D_STATUS))
+			place_bar();	/* (drawn whole below: the words only kept) */
+		status_bar();
+	}
 	if (dirty & D_WHOLE) {
 		text_dirty_row = 0;
 		redraw(D_ALL, wx, wy, ww, wh);
 	} else {
-		/* the list only: the status area has its own update below */
 		if (sb_hidden)
-			dirty &= ~(D_SIDEBAR | D_LIST | D_STATUS | D_WORDS);
+			dirty &= ~(D_SIDEBAR | D_LIST);
 		if (dirty & D_SIDEBAR)
-			redraw(D_SIDEBAR, wx, wy, sb_w, status_y - 2 - wy);
+			redraw(D_SIDEBAR, wx, wy, sb_w, status_y - wy);
 		else if (dirty & D_LIST)
-			redraw(D_LIST, wx, list_y - 2, sb_w, status_y - list_y);
+			redraw(D_LIST, wx, list_y - 2, sb_w, status_y - list_y + 2);
 		if (dirty & D_STATUS)
-			redraw(D_STATUS, wx, status_y - 1, sb_w, wy + wh - status_y + 1);
-		else if ((dirty & D_WORDS) && st_dtx >= 0)
-			redraw(D_WORDS, st_dtx, status_y, st_wend - st_dtx, row_h);
+			redraw(D_STATUS, wx, status_y, ww, wy + wh - status_y);
 		if (dirty & D_TITLE)
 			redraw(D_TITLE, px, wy, pw, title_h + 1);
 		if (dirty & D_TEXT) {
 			short r0 = text_dirty_row < rows ? text_dirty_row : rows;
 			short y0 = ty + r0 * ch;
 			text_diff = 1;
-			redraw(D_TEXT, px, y0, pw, wy + wh - input_h - y0);
+			redraw(D_TEXT, px, y0, pw, status_y - input_h - y0);
 			text_diff = 0;
 		}
 		if (dirty & D_INPUT)
-			redraw(D_INPUT, px, wy + wh - input_h, pw, input_h);
+			redraw(D_INPUT, px, status_y - input_h, pw, input_h);
 	}
 	if (dirty & D_TEXT)
 		slider_due = 1;
@@ -4685,7 +4678,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 		   way ("Sending the photo: 12 KB of 30 KB", "Photo sent",
 		   "Checking your password...") leave it as it was */
 		if (!strncmp(svc[i].status, "Online", 6) || !strncmp(svc[i].status, "Signed in", 9))
-			svc[i].online = 1;
+			svc[i].online = 1, svc[i].why[0] = 0;
 		else if (!strncmp(svc[i].status, "Offline", 7) || !strncmp(svc[i].status, "Connecting", 10) ||
 			 !strncmp(svc[i].status, "Starting", 8) || !strncmp(svc[i].status, "Loading", 7) ||
 			 !strncmp(svc[i].status, "Making", 6) || !strncmp(svc[i].status, "Moving", 6))
@@ -4703,7 +4696,11 @@ static void net_event(short i, const ECN_EVENT *ev)
 			icon_window(0);
 		break;
 	case ECN_EV_ERROR:		/* the family's alert */
+		/* its whole words in the log: the status bar cuts long ones, an
+		   alert's lines may be cut too */
+		conn_log("EChat", " !! ", ev->text, (long)strlen(ev->text));
 		to_atari(ev->text, t, sizeof(t), 0);
+		strlcpy_(svc[i].why, t, sizeof(svc[i].why));
 		if (qr_open < 0 && pw_open < 0)	/* over a dialog: the window under it is drawn after */
 			flush_dirty();
 		NF_LINE("ECHAT alert %s\n", t);
@@ -4792,7 +4789,10 @@ static short waiting(void)
 static void status_update(void)
 {
 	char t[sizeof(status)];
-	short i, on = 0, was = online;
+	short i, on = 0;
+#ifdef ECHAT_BAR_DOT
+	short was = online;
+#endif
 	for (i = 0; i < nsvc; i++)
 		on += svc[i].on;
 	if (wait_text[0] && (long)(wait_until - tos_ms()) > 0)
@@ -4810,9 +4810,40 @@ static void status_update(void)
 	online = on && last_svc >= 0 && svc[last_svc].on && svc[last_svc].online;
 	if (strcmp(t, status))
 		status_words(t);
-	/* the dot as it was: only the words drawn again (a photo's "Sending
-	   the photo: 32 KB of 90 KB", the whole status 18 ms on a Falcon) */
-	dirty |= online == was && st_dtx >= 0 ? D_WORDS : D_STATUS;
+#ifdef ECHAT_BAR_DOT
+	if (online != was)
+		dirty |= D_STATUS;
+#endif
+	/* only the letters that changed drawn again (a photo's "Sending the
+	   photo: 32 KB of 90 KB": statbar_text) */
+	dirty |= D_WORDS;
+}
+
+/* the status bar brought to the status words (the letters that changed)
+   and, where they say how far a job has come ("Sending the photo: 12 KB
+   of 30 KB", "Checking your password... 40%"), its ribbon (the guidelines
+   5.9: its new part); none otherwise ("Making this Atari's key with
+   Telegram (once)..." says no fraction). Both in one pass (statbar_show) */
+static void status_bar(void)
+{
+	long done = -1, whole = 0;
+	const char *p = strstr(status, " KB of "), *q;
+	if (p) {
+		for (q = p; q > status && q[-1] >= '0' && q[-1] <= '9'; q--)
+			;
+		if (q < p)
+			done = atol(q);
+		if (p[7] >= '0' && p[7] <= '9')
+			whole = atol(p + 7);
+	} else if ((p = strchr(status, '%')) != 0) {
+		for (q = p; q > status && q[-1] >= '0' && q[-1] <= '9'; q--)
+			;
+		if (q < p) {
+			done = atol(q);
+			whole = 100;
+		}
+	}
+	statbar_show(&sbar, status, done, done >= 0 ? whole : 0);
 }
 
 /* ---- signing in (DESIGN 5.4): common's builder and dialog loop, as its
@@ -5185,7 +5216,6 @@ static void pw_dialog(short i)
 	pw_tree = b.tree;
 	pw_open = i;
 	pw_end = pw_poked = 0;
-	progbar_pens(vh, 0);
 	dlg_name(title);
 	dlg_band(b.band);
 	flush_dirty();
@@ -6821,6 +6851,8 @@ void ec_ui_font_sys_push(void)
 	sys_saved_pt = cur_font_pt;
 	sys_saved_cw = cw;
 	sys_saved_ch = ch;
+	if (cur_font_id == 1 && cw == sys_cw && ch == sys_ch)
+		return;		/* the system font at the AES's size already (statbar.c's every step) */
 	use_sys();
 }
 
@@ -6828,6 +6860,8 @@ void ec_ui_font_sys_pop(void)
 {
 	if (!sys_depth || --sys_depth)
 		return;
+	if (cur_font_id == sys_saved_id && cur_font_pt == sys_saved_pt && cw == sys_saved_cw && ch == sys_saved_ch)
+		return;		/* (push changed nothing) */
 	set_font(sys_saved_id, sys_saved_pt);
 	cw = sys_saved_cw;
 	ch = sys_saved_ch;
@@ -7127,7 +7161,7 @@ static void chat_set_open(short what)
 static short list_hit(short mx, short my)
 {
 	short r;
-	if (mx < wx || mx >= lbar.r.x || my < list_y || my >= status_y - 2)
+	if (mx < wx || mx >= lbar.r.x || my < list_y || my >= status_y)
 		return -1;
 	r = (my - list_y) / lrow_h;
 	if (r >= list_rows || list_top + r >= nitems || items[list_top + r].heading)
@@ -7384,7 +7418,7 @@ static void set_divider_watch(void)
 	if (sb_hidden)		/* no divider: a box no pointer reaches */
 		evnt_set_m1(0, -8, -8, 1, 1);
 	else
-		evnt_set_m1(over_divider, divider_x() - 2, wy, 5, wh);
+		evnt_set_m1(over_divider, divider_x() - 2, wy, 5, status_y - wy);
 }
 
 /* the divider's two columns turned over (common scr_xor: by the CPU on
@@ -7396,7 +7430,7 @@ static void xor_divider(short x)
 	p[0] = x;
 	p[1] = wy;
 	p[2] = x + 1;
-	p[3] = wy + wh - 1;
+	p[3] = status_y - 1;
 	scr_xor(vh, p);
 }
 
@@ -7518,7 +7552,7 @@ static void handle_click(short mx, short my)
 		return;
 	}
 	if (mx < wx + sb_w) {
-		if (my >= list_y && my < status_y - 2) {
+		if (my >= list_y && my < status_y) {
 			short r = (my - list_y) / lrow_h;
 			i = list_top + r;
 			if (i < nitems && r < list_rows && !items[i].heading) {
@@ -7539,8 +7573,8 @@ static void handle_click(short mx, short my)
 		}
 		return;
 	}
-	if (reply_x0 >= 0 && mx >= reply_x0 && mx < reply_x0 + cw && my >= wy + wh - input_h &&
-	    my < wy + wh - input_h + ch + 4) {
+	if (reply_x0 >= 0 && mx >= reply_x0 && mx < reply_x0 + cw && my >= status_y - input_h &&
+	    my < status_y - input_h + ch + 4) {
 		set_reply(-1);		/* the reply bar's x */
 		return;
 	}
@@ -7895,7 +7929,8 @@ static void svc_sign_out(short i)
 
 /* Options > Account... (DESIGN 5.2, 5.4): signed out, the first service on
    that is connected asks again (the phone number's dialog); signed in,
-   Sign out (asked first); else Settings at the service's page */
+   Sign out (asked first); a service on but not connected yet, an alert
+   saying so and why; else Settings at the service's page */
 static void account_open(void)
 {
 	short i;
@@ -7913,6 +7948,16 @@ static void account_open(void)
 		svc_sign_out(i);
 		return;
 	}
+	for (i = 0; i < nsvc; i++)
+		if (svc[i].on && svc[i].acct && !svc[i].online) {
+			/* not connected yet: said so, with why where it failed, not
+			   Settings (decided 14 Dec 2026: the two looked the same) */
+			char a[200];
+			snprintf(a, sizeof(a), "[1][%s isn't connected yet.|Account opens once it is.%s%s][ OK ]",
+				 svc[i].net->title, svc[i].why[0] ? "|" : "", svc[i].why);
+			alert(1, "%s", a);
+			return;
+		}
 	sd_first = i < nsvc ? i + 1 : 0;
 	settings_open();
 }
@@ -8244,7 +8289,7 @@ static void handle_msg(short *msg)
 		case C_HELP: help(); break;
 		case C_KEYS: keys_dialog(); break;
 		case C_SET: settings_open(); break;
-		case C_LOG: log_on = !log_on; log_menu(); save_config(); break;
+		case C_LOG: log_on = !log_on; log_menu(); save_config(); set_logging(); break;
 		case C_COPY: reply_clip(CLIP_COPY); break;
 		case C_PASTE: reply_clip(CLIP_PASTE); break;
 		case C_QUIT: quit = 1; break;
@@ -8354,7 +8399,7 @@ static void handle_msg(short *msg)
 			panes[0].r.x = wx;
 			panes[0].r.y = list_y;
 			panes[0].r.w = sb_w;
-			panes[0].r.h = status_y - 2 - list_y;
+			panes[0].r.h = status_y - list_y;
 			panes[0].id = 1;
 			n = 1;
 		}
@@ -8654,6 +8699,8 @@ int app_main(void)
 	config_read();		/* the settings as the file has them */
 	crash_install(home_dir, "EChat", APP_VERSION);
 	crash_cleanup = crash_quit;
+	crash_report = conn_log_append;	/* the report in ECHAT.LOG too */
+	conn_log_size = pf_handle_size;	/* the log's cap from the open handle (6.5) */
 	help_init();			/* memory the help viewer may read */
 	av_init("ECHAT");		/* the desktop's AV server, if there is one */
 	vh = v_opnvwk_(phys, work_out);
@@ -8709,6 +8756,8 @@ int app_main(void)
 	pb_vdi(vh);		/* the list's bar: its slider's move by the VDI (common's fast way) */
 	planes = work_out[4];
 	theme_init(ncolors >= 16, 0, 0);	/* the family's selection colour (D42): after planes */
+	progbar_pens(vh, statbar_ground());	/* the ribbon's, on the status bar's ground (5.9) */
+	set_logging();		/* (after planes: its first lines name them) */
 	win = wind_create(icon_kind(WKIND), dx, dy, dw, dh);
 	/* the place kept in WINDOW=, if it is on this screen and not under
 	   the smallest size; else the whole desk (D39, D43) */
@@ -8782,10 +8831,17 @@ int app_main(void)
 	}
 	ph_end();		/* the photo in work, if any, ended and its stack freed */
 
-	quit_step(0);
-	/* the four longest stretches between event calls (common's gem.c):
-	   where a real machine waits (the guidelines' Speed) */
-	quit_step(aes_slowest());
+	quit_step("EChat quits");
+	{
+		/* the four longest stretches between event calls (common's
+		   gem.c): where a real machine waits (the guidelines' Speed) */
+		char t[200];
+		const char *sl = aes_slowest();
+		if (*sl) {
+			snprintf(t, sizeof(t), "the longest waits this session: %s", sl);
+			elog(t);
+		}
+	}
 	{
 		short i;
 		for (i = 0; i < nsvc; i++)
@@ -8841,5 +8897,6 @@ int app_main(void)
 	}
 	appl_exit();
 	quit_step("out of the AES");
+	conn_log_flush();
 	return 0;
 }

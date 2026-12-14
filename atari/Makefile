@@ -43,7 +43,7 @@ OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI
 UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox iconify clip dd fontsel panebar \
            text notify aboutline offdraw click hebkey arrowed theme tooltip dlgbuild field eye settings filepick \
            dirlist fsel dirread gem_emu charset tz country qr qrdraw \
-           pic jpegdc tjpgd scrfmt scrpens pic_ovl dspjpeg bell progbar
+           pic jpegdc tjpgd scrfmt scrpens pic_ovl dspjpeg bell progbar statbar
 PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version.o \
            $(addsuffix .o,$(NET) $(ATARI) $(UI)) coro_s.o bell_snd.o)
 HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \

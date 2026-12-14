@@ -589,9 +589,12 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 - **The reply line** sits at the bottom, with the family's long text field (G 5.4). It grows to 4 lines and Return
   sends. Shift+Return makes a new line, which is a setting. "Reply to Dana ✕" shows over it while replying; a click
   on ✕ or Esc on an empty field drops the reply.
-- **The status area** is bottom left, ClaudeST's: a dot (green online, red offline, filled or hollow in mono) and
-  the connection's words. While working it shows G 7.3's three phases ("Sending to the Gateway… 12 KB",
+- **The status bar** runs across the window's foot, under both panes: the family's, common's `statbar.c` (decided
+  14 Dec 2026), one line of the connection's words, cut with "…" when too long (an error's whole words go to the log),
+  and the progress bar along its foot where the words give a fraction (G 5.9: "Sending the photo: 12 KB of 30 KB",
+  "Checking your password… 40%"). While working it shows G 7.3's three phases ("Sending to the Gateway… 12 KB",
   "Receiving… 30 KB") or Direct's own ("Connecting to Telegram's DC 4…", "Checking your password… 3 min left").
+  ClaudeST's connection dot is not in it.
 - **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute or Unmute, Save photo…,
   Copy text.
 - **Notices** appear in grey at the right of the title bar for a few seconds ("Photo sent"), as in ClaudeST.
