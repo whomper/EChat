@@ -455,9 +455,9 @@ on the left, Cancel and OK at the bottom right. Nothing changes until OK.
 
 ### Services
 
-A tick for each service, with its own line under it:
+A tick for each service:
 
-- **Telegram** — "An unofficial client that uses Telegram's API."
+- **Telegram**: an unofficial client that uses Telegram's API.
   Ticked, EChat connects to Telegram and signs in; unticked (and OK),
   EChat closes the connection and its chats leave the list.
 
@@ -468,8 +468,8 @@ A tick for each service, with its own line under it:
   comes later ([The Gateway](#the-gateway)).
 - **Use the DSP for the key exchange**: on a Falcon, the DSP does the
   key's biggest sums. On by default.
-- **API ID** and **API hash**: yours, from my.telegram.org > API
-  development tools ([Your API ID and API hash](#your-api-id-and-api-hash-once)).
+- **API ID** and **API hash**: your own, from **my.telegram.org > API
+  development tools** ([Your API ID and API hash](#your-api-id-and-api-hash-once)).
   Both are shown as stars. The API ID is a number and the API hash 32
   characters, 0 to 9 and a to f; anything else gives an alert ("The API
   ID is a number: the App api_id that my.telegram.org > API development
@@ -481,7 +481,8 @@ A tick for each service, with its own line under it:
 ### Notices
 
 - **Ring a bell for a new message**: the family's bell. On by default.
-- **Show a notification (BGEM.NG, where it runs)**: on by default.
+- **Show a notification**: a notice through BGEM.NG, where it runs
+  (without it, nothing shows). On by default.
 - **Also for muted chats**: off by default; ticked, muted chats ring,
   notify and count in the window's title too.
 
