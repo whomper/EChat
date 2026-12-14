@@ -30,9 +30,12 @@ static short pal[256][3];
 static short cur_color, row[2048], drawn[2048];
 static int fails, checks;
 
+static int nq;	/* vq_color calls */
+
 void vq_color(short h, short index, short *rgb)
 {
 	(void) h;
+	nq++;
 	memcpy(rgb, pal[index & 255], sizeof pal[0]);
 }
 static short cur_interior, cur_style, cur_mode, cur_perim;
@@ -185,6 +188,32 @@ int main(void)
 		check(lum(progbar_pen(0)) < 150000L, "256: its left end dark");
 		check(lum(progbar_pen(progbar_npens() - 1)) > 600000L, "256: its right end light");
 		fills(608, what);
+		/* a few pens at a time (an app's idle turns): the same pens, each
+		   pen asked once, none in the search's last steps */
+		{
+			short was[PB_SHADES], nw = progbar_npens(), k = 0, j;
+			for (j = 0; j < nw; j++)
+				was[j] = progbar_pen(j);
+			nq = 0;
+			while (!progbar_pens_step(0, ground, 16) && k < 1000)
+				k++;
+			ok = k >= 15 && nq == 257 && progbar_npens() == nw;
+			for (j = 0; j < nw && ok; j++)
+				ok = progbar_pen(j) == was[j];
+			check(ok, "256: progbar_pens_step, 16 pens a call: the same pens, the palette asked once");
+			nq = 0;
+			k = 0;
+			while (!progbar_pens_step(0, ground, 256) && k < 1000)
+				k++;
+			ok = k <= 1 && nq == 257 && progbar_npens() == nw;
+			check(ok, "256: progbar_pens_step, all at once: asked again from the start");
+			nq = 0;
+			progbar_pens_from(ground, (const short (*)[3]) pal);
+			ok = nq == 0 && progbar_npens() == nw;
+			for (j = 0; j < nw && ok; j++)
+				ok = progbar_pen(j) == was[j];
+			check(ok, "256: progbar_pens_from the app's palette: the same pens, no vq_color");
+		}
 	}
 	/* 256 colours, EWeb's own (src/gfx/pagecol.c): 6 reds and greens, 5
 	   blues, then greys. Its equal reds and greens (#333380, #6666bf,
