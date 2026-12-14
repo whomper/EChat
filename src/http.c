@@ -50,6 +50,8 @@ typedef struct {
 
 /* ---------------- addresses ---------------- */
 
+static long want_buf(const HTTPREQ *q, int post);
+
 static int host_char(int c)
 {
 	return isalnum(c) || c == '.' || c == '-';
@@ -775,7 +777,7 @@ static int get(GETW *w, const HTTPREQ *q, SBUF *body, long max, HTTPRESP *rs, ch
 		   address, and its chain is checked in full, not from
 		   SIGS.DAT). Not when stopped, nor for a certificate refused */
 		for (tries = 0; tries < 2; tries++) {
-			k = take(p, &reused, post && q->post_len > CONN_PIECE ? http_upload_buf : 0, 0, err, errlen);
+			k = take(p, &reused, want_buf(q, post), 0, err, errlen);
 			if (k < 0) {
 				if (tries || conn_stop || strstr(err, "certificate"))
 					return 0;
@@ -857,7 +859,7 @@ int http_send(const HTTPREQ *q, char *err, int errlen)
 		snprintf(err, (size_t)errlen, "not an address %s can fetch", app());
 	else if ((k = pipe_kept(&w->p)) >= 0 && http_kept[k].more > 0)
 		str_copy(err, "the last request's body isn't all sent", errlen);
-	else if ((k = take(&w->p, &reused, post && q->post_len > CONN_PIECE ? http_upload_buf : 0, 1, err, errlen)) >= 0) {
+	else if ((k = take(&w->p, &reused, want_buf(q, post), 1, err, errlen)) >= 0) {
 		send_parts = 1;
 		ok = send_request(k, &w->p, q, post, 0, 0, &again, err, errlen);
 		if (ok) {
@@ -931,4 +933,11 @@ int http_get(const char *url, int flags, const char *auth, const char *auth_host
 	q.auth = auth;
 	q.auth_host = auth_host;
 	return http_request(&q, body, max, rs, err, errlen);
+}
+
+/* the output buffer a request's connection is opened with: http_upload_buf for a big POST or when uploads follow
+   (HTTP_UPLOAD), else 0 (the stack's own). Last in the file, as a new function in common goes (90b1bbd) */
+static long want_buf(const HTTPREQ *q, int post)
+{
+	return (post && q->post_len > CONN_PIECE) || (q->flags & HTTP_UPLOAD) ? http_upload_buf : 0;
 }
