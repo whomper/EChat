@@ -8568,10 +8568,16 @@ static void crash_quit(const char *what)
 	form_alert(1, a);
 	if (pic_dsp_give_back)
 		pic_dsp_give_back();	/* a photo's decode held the DSP: back for the programs after */
+	if (v_win > 0) {		/* the photo viewer (EMail's crash_quit: every window) */
+		wind_close(v_win);
+		wind_delete(v_win);
+	}
 	if (win > 0) {
 		wind_close(win);
 		wind_delete(win);
 	}
+	theme_exit();
+	bell_free();		/* a bell still ringing stopped, the settings back */
 	if (mb.tree)
 		menu_bar(mb.tree, 0);
 	v_clsvwk(vh);
