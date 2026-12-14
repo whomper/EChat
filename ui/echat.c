@@ -1708,7 +1708,12 @@ static void draw_text(short from_row)
 			h = how[r];
 			col = how_col[r];
 		} else if (text_diff && whole && r < SHOWN_MAX)
-			h = row_how(r, li, &col, 0);
+			/* (the system font's rows don't reach into each other,
+			   under NVDI too: a row that showed nothing is white, its
+			   ground not filled again; a chat's messages come after
+			   "Loading..." were 60 ms of a stock Falcon's in 256
+			   colours under NVDI with each row's ground filled) */
+			h = row_how(r, li, &col, cur_font_id == 1);
 		if (h == RW_NONE || h == RW_PIC) {
 			if (h == RW_PIC) {	/* its picture came: the box's inside, nothing else */
 				ph_defer = 1;
@@ -1773,22 +1778,38 @@ static void draw_text(short from_row)
    window is fully visible */
 static short blit_scroll(short n)
 {
-	short r[4], pxy[8], k = n < 0 ? -n : n;
+	short r[4], pxy[8], k = n < 0 ? -n : n, moved;
 
 	if (n == 0 || k >= rows)
 		return 0;
+	/* the rows moved: where each row is compared after the scroll
+	   (scroll_diff: a message come), not those that showed nothing at
+	   the end it moves from, whose places are drawn anyway, over what
+	   they show (a fill is half a move's time: a photo sent's rows were
+	   70 ms of a stock Falcon's in 16 colours, its scroll 21 of them) */
+	moved = rows - k;
+	if (scroll_diff && rows <= SHOWN_MAX) {
+		if (n > 0)
+			while (moved > 0 && shown[k + moved - 1].off == -2)
+				moved--;
+		else
+			while (moved > 0 && shown[rows - k - moved].off == -2)
+				moved--;
+	}
 	wind_get(win, WF_FIRSTXYWH, &r[0], &r[1], &r[2], &r[3]);
 	if (r[0] != wx || r[1] != wy || r[2] != ww || r[3] != wh ||
 	    wx < 0 || wy < 0 || wx + ww > scr_w || wy + wh > scr_h)
 		return 0;
+	if (!moved)
+		return 1;	/* (the rows it leaves show what they did: shown[] as it is) */
 	pxy[0] = px;
-	pxy[1] = ty + (n > 0 ? k * ch : 0);
+	pxy[1] = ty + (n > 0 ? k : rows - k - moved) * ch;
 	pxy[2] = px + pw - 1;
-	pxy[3] = pxy[1] + (rows - k) * ch - 1;
+	pxy[3] = pxy[1] + moved * ch - 1;
 	pxy[4] = px;
-	pxy[5] = ty + (n > 0 ? 0 : k * ch);
+	pxy[5] = ty + (n > 0 ? 0 : rows - moved) * ch;
 	pxy[6] = px + pw - 1;
-	pxy[7] = pxy[5] + (rows - k) * ch - 1;
+	pxy[7] = pxy[5] + moved * ch - 1;
 	wind_update(BEG_UPDATE);
 	graf_mouse(M_OFF, 0);
 	text_noclip(vh);
@@ -1797,20 +1818,20 @@ static short blit_scroll(short n)
 	wind_update(END_UPDATE);
 	{
 		/* what the rows show moved with them; the rows left behind
-		   show what they did, which is no line's now */
+		   aren't written: they show what they did, and keep it (a
+		   row that showed nothing is drawn over its white: row_how's
+		   RW_WHITE, no ground filled first). A row moved from one
+		   past SHOWN_MAX shows what isn't known */
 		short r, m = rows < SHOWN_MAX ? rows : SHOWN_MAX;
 		if (n > 0) {
-			for (r = 0; r < m; r++)
+			for (r = 0; r < m && r < moved; r++)
 				if (r + k < m)
 					shown[r] = shown[r + k];
 				else
 					shown[r].off = -1;
 		} else {
-			for (r = m - 1; r >= 0; r--)
-				if (r - k >= 0)
-					shown[r] = shown[r - k];
-				else
-					shown[r].off = -1;
+			for (r = m - 1; r >= rows - moved; r--)
+				shown[r] = shown[r - k];
 		}
 	}
 	return 1;
@@ -3069,8 +3090,10 @@ static struct {
 static short ph_dsp_job;
 static short ph_net_long;	/* this turn's service step was long: the next one waits (net_turn) */
 static short ph_hold;		/* and this turn's photo slice (or a photo's start: its first
-				   slice is coro_start's) waits for the next turn */
+				   slice is coro_start's) waits for the next turn; 2 even
+				   after a turn that waited (the slider's) */
 static short ph_held;		/* the last turn's did */
+static short ph_drew;		/* this turn drew the pane: no photo started in it (ph_work) */
 
 static void ph_gap_now(void)
 {
@@ -3143,19 +3166,19 @@ static short ph_pal_ready(void)
 	short i;
 	if (ph_pal_made)
 		return 1;
-	if (planes >= 8) {	/* (16 pens or fewer: a few ms, at once) */
-		ph_quiet = 1;	/* (the next turn's step without the services' before it) */
-		if (stage == 0 || svc_ms >= 5) {
-			stage = stage ? stage : 1;	/* (this turn stepped them: nothing more in it) */
-			return 0;
-		}
-		if (stage == 1) {
-			n = (short)scr_pens(vh, planes, rgb);
-			stage = 2;
-			return 0;
-		}
-	} else
+	/* (16 pens or fewer too: the palette's table of nearest pens cleared,
+	   32 KB, and a call sealed by the services in the same turn were
+	   55 ms of a stock Falcon's in 16 colours) */
+	ph_quiet = 1;	/* (the next turn's step without the services' before it) */
+	if (stage == 0 || svc_ms >= 5) {
+		stage = stage ? stage : 1;	/* (this turn stepped them: nothing more in it) */
+		return 0;
+	}
+	if (stage == 1) {
 		n = (short)scr_pens(vh, planes, rgb);
+		stage = 2;
+		return 0;
+	}
 	pic_pal_init(&ph_pal, n > 1 ? n : 2, (const unsigned char (*)[3])rgb);
 	ph_pal_made = 1;
 	for (ph_key = 0, i = 0; i < ph_pal.n; i++)	/* the palette's sum: its table's key */
@@ -3424,6 +3447,8 @@ static void ph_work(void)
 		ph_resume();
 		return;
 	}
+	if (ph_drew)
+		return;		/* (a job's start, its stack's set-up, not after the pane's drawing) */
 	if (v_ph.st == PH_GOT)
 		e = &v_ph;		/* the viewer's first */
 	else
@@ -3520,6 +3545,16 @@ static long v_jlen;
 static short v_wx, v_wy, v_ww, v_wh;	/* its work area */
 static short v_save_due;		/* Save asked before the bytes came */
 static short v_draw_due;		/* its picture made: drawn in the next turn (viewer_draw_new) */
+/* the AES's first WM_REDRAW for the viewer as it opened, all of it drawn
+   in the open's own turn since (viewer_open): left, as EMail's
+   win_skip_open_redraw. The whole window filled white in a turn of its
+   own was 65 ms of a stock Falcon's in 16 colours with a service's step
+   after it, 80 in 256 under NVDI. TOS's AES sends it a turn or two after
+   the open: it is left until a key or a click comes (what could show
+   something over the viewer) or half a second has gone (ui_turn) */
+static short v_skip_redraw;
+static unsigned long v_skip_at;
+static void viewer_redraw(short ax, short ay, short aw, short ah);
 static void file_menu_update(void);
 static void viewer_save(void);
 
@@ -3568,6 +3603,7 @@ static void viewer_close(void)
 	v_jlen = 0;
 	v_save_due = 0;
 	v_draw_due = 0;
+	v_skip_redraw = 0;
 	v_msg[0] = 0;
 	file_menu_update();
 }
@@ -3658,6 +3694,9 @@ static void viewer_open(short m)
 	viewer_name();
 	wind_open(v_win, bx, by, bw, bh);
 	wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
+	viewer_redraw(v_wx, v_wy, v_ww, v_wh);	/* (with the open: v_skip_redraw) */
+	v_skip_redraw = 1;
+	v_skip_at = pf_ms();
 	NF_LINE("ECHAT viewer open %s %dx%d\n", g->id, w, h);
 	file_menu_update();
 }
@@ -3872,6 +3911,11 @@ static short viewer_msg(const short *msg)
 		return 0;
 	switch (msg[0]) {
 	case WM_REDRAW:
+		if (v_skip_redraw && !v_icon && msg[4] <= v_wx && msg[5] <= v_wy && msg[4] + msg[6] >= v_wx + v_ww &&
+		    msg[5] + msg[7] >= v_wy + v_wh) {
+			v_skip_redraw = 0;	/* (drawn as it opened) */
+			break;
+		}
 		if (v_icon) {
 			GRECT a;
 			a.x = msg[4];
@@ -8297,6 +8341,8 @@ static void ui_turn(unsigned long timer)
 	ticks++;
 	if (ev.which & (MU_KEYBD | MU_BUTTON | MU_MESAG))
 		last_user = ticks;
+	if (v_skip_redraw && ((ev.which & (MU_KEYBD | MU_BUTTON)) || pf_ms() - v_skip_at > 500))
+		v_skip_redraw = 0;	/* (the viewer's open's redraw drawn after all) */
 	if ((ev.which & MU_TIMER) && !about_ready && net_started && !dirty && ticks - last_user > 75) {
 		/* the About box's 256-colour icon map, made while idle
 		   (common a769b86): its first opening finds it made. Not
@@ -8406,8 +8452,9 @@ static void ui_turn(unsigned long timer)
 		hide_tip();	/* keep the tip from being drawn over */
 	{
 		short drew = dirty || pending_scroll;
+		ph_drew = 0;
 		if (dirty & (D_TEXT | D_WHOLE))
-			ph_hold = 1;	/* the pane drawn: the photo's work in the next turn */
+			ph_hold = ph_drew = 1;	/* the pane drawn: the photo's work in the next turn */
 		flush_dirty();
 		/* the AES redraws the slider (45 ms on an ST): not in the
 		   pass that scrolled or drew, nor while a key is in; nor after
@@ -8422,7 +8469,10 @@ static void ui_turn(unsigned long timer)
 			} else {
 				slider_due = slider_quiet = 0;
 				update_slider();
-				ph_hold = 1;
+				/* (never with a photo's slice, held the last turn
+				   or not: the two were 65 ms of a stock Falcon's in
+				   256 colours under NVDI as a sent photo's came) */
+				ph_hold = 2;
 			}
 		}
 	}
@@ -8583,9 +8633,9 @@ int app_main(void)
 
 	while (!quit) {
 		ui_turn(ph_busy ? 0 : 40);	/* (no wait while a photo is in work) */
-		if (ph_hold && !ph_held) {
+		if (ph_hold && (!ph_held || ph_hold > 1)) {
 			ph_hold = 0;	/* (the turn went on the services or the drawing) */
-			ph_held = 1;	/* (never two turns in a row) */
+			ph_held = 1;	/* (never two turns in a row, but after the slider's) */
 		} else if (!quit) {
 			ph_hold = ph_held = 0;
 			ph_work();	/* a photo whose bytes came: decoded in turns */
