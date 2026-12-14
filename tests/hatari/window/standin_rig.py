@@ -52,9 +52,13 @@ RETURN, TAB, DOWN, UP, ESC = 0x1c, 0x0f, 0x50, 0x48, 0x01
 # tests/standin's made-up api pair (not Telegram's): what the rig types into Settings > Telegram
 API_ID, API_HASH = "12345", "0123456789abcdef0123456789abcdef"
 
-INF = """[OPTIONS]\r
+# a note of the user's and a line EChat doesn't know: kept where they are when EChat writes the file
+# (the guidelines, 6.1)
+INF = """; the rig's own note\r
+[OPTIONS]\r
 NATFEATS=1\r
 LOG=1\r
+RIG_UNKNOWN=kept\r
 TZ=Europe/London\r
 PHOTO_DIR=C:\\SEND\\\r
 [SERVICES]\r
@@ -88,9 +92,9 @@ class Rig:
         os.makedirs(self.hd, exist_ok=True)
         os.makedirs(self.shots, exist_ok=True)
         shutil.copy(os.path.join(ROOT, "build", "atari", "ECHATT.PRG"), os.path.join(self.hd, "ECHAT.PRG"))
-        shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "TLS.OVL"))
+        shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "tls.ovl"))
         # PIC.OVL beside it: the photos' dither on the DSP, its table of pens kept
-        shutil.copy(os.path.join(COMMON, "picovl", "pic.ovl"), os.path.join(self.hd, "PIC.OVL"))
+        shutil.copy(os.path.join(COMMON, "picovl", "pic.ovl"), os.path.join(self.hd, "pic.ovl"))
         # a photo to send, alone in its folder (File > Send photo... opens there: PHOTO_DIR):
         # a pattern of our own, made here (Pillow writes no EXIF)
         os.makedirs(os.path.join(self.hd, "SEND"), exist_ok=True)
@@ -98,7 +102,7 @@ class Rig:
         im = Image.new("RGB", (64, 48))
         im.putdata([((x * 4) & 255, (y * 5) & 255, 128) for y in range(48) for x in range(64)])
         im.save(os.path.join(self.hd, "SEND", "PHOTO.JPG"), "JPEG", quality=80)
-        with open(os.path.join(self.hd, "ECHAT.INF"), "w", newline="") as f:
+        with open(os.path.join(self.hd, "echat.inf"), "w", newline="") as f:
             f.write(INF % (transport, port))
         self.m = machines.Machine(spec, self.hd)
 
@@ -298,15 +302,28 @@ def run(work, spec, transport):
         # scrolled up to the start (Clr/Home): the older messages asked for, before her first
         r.key(0x47)
         r.expect(r.wait(lambda l: l.startswith("ECHAT older u2001 9"), 20), "older messages asked for, before 9")
-        # Esc empties the reply line (DESIGN 5.2)
+        # Esc never empties the reply line (D46, WINDOWS 2.2; DESIGN 5.2): Shift+Delete does
         r.type("never sent")
         r.key(RETURN, shift=True)       # Shift+Return: a new line, the field two rows high (5.1)
         r.type("two lines")
         r.expect(r.wait(lambda l: l == "ECHAT reply rows 2", 20), "Shift+Return: the reply line two rows high")
         r.shot("4b-two-rows")
         r.key(ESC)
-        r.expect(r.wait(lambda l: l == "ECHAT esc line", 20), "Esc emptied the reply line")
+        got = r.wait(lambda l: l.startswith("ECHAT esc line kept "), 20)
+        r.expect(got and got != "ECHAT esc line kept 0", "Esc kept the reply line: %s" % got)
+        r.key(0x53, shift=True)
+        r.expect(r.wait(lambda l: l == "ECHAT line cleared", 20), "Shift+Delete emptied it")
         r.expect(r.wait(lambda l: l == "ECHAT reply rows 1", 20), "and it is one row again")
+        # ^S with no photo open: nothing, the family's Save (3.2); Shift+^S hides and shows the list (D45)
+        r.cmd("hatari-event keydown 29")
+        r.key(SCAN["s"])
+        r.cmd("hatari-event keyup 29")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT list "), 4) is None, "^S with no photo: the list stays")
+        for want in ("hidden", "shown"):
+            r.cmd("hatari-event keydown 29")
+            r.key(SCAN["s"], shift=True)
+            r.cmd("hatari-event keyup 29")
+            r.expect(r.wait(lambda l: l == "ECHAT list " + want, 20), "Shift+^S: the list " + want)
         # Mute from the chat's menu (Tab, Insert; DESIGN 5.2), when the service can
         r.key(TAB)
         r.key(0x52)
@@ -383,6 +400,12 @@ def run(work, spec, transport):
             r.expect(vs and "shown" in vs, "the big photo shown: %s" % vs)
             time.sleep(1)
             r.shot("5c-viewer")
+            # ^W goes round EChat's windows (common's winset.c, 3.2)
+            for want in ("chat", "viewer"):
+                r.cmd("hatari-event keydown 29")
+                r.key(SCAN["w"])
+                r.cmd("hatari-event keyup 29")
+                r.expect(r.wait(lambda l: l == "ECHAT next window " + want, 20), "^W: the %s's window in front" % want)
             r.key(ESC)
             r.expect(r.wait(lambda l: l == "ECHAT viewer closed", 20), "Esc closed the viewer")
         # 6. the user's own API ID and API hash (DESIGN 4.6) typed into Settings > Telegram:
@@ -403,6 +426,14 @@ def run(work, spec, transport):
             r.click(v[4], v[5], png)
             r.type(API_HASH)
             r.shot("7b-settings-keys")
+            # Settings > Notices: the bell unticked, alone of its settings changed (6.5: saved at once)
+            nt = [l for l in r.lines() if l.startswith("ECHAT settings notices tab ")]
+            r.expect(nt, "Notices' tab and its bell")
+            if nt:
+                n = [int(x) for x in nt[-1].split()[4:] if x.isdigit()]
+                r.click(n[0], n[1], png)
+                r.click(n[2], n[3], png)
+                r.shot("7b2-notices")
             r.click(v[6], v[7], png)
             r.expect(r.wait(lambda l: l == "ECHAT api set", 20), "the pair set")
             r.expect(r.wait(lambda l: l == "ECHAT status Signed in", 120), "signed in again, with the pair")
@@ -427,11 +458,18 @@ def run(work, spec, transport):
         r.expect(am, "the Account item's place")
     finally:
         r.stop()
-    kept = open(os.path.join(r.hd, "TGAPI.DAT"), "rb").read() if os.path.exists(os.path.join(r.hd, "TGAPI.DAT")) else b""
-    inf = open(os.path.join(r.hd, "ECHAT.INF"), "rb").read()
+    # (the names as EChat writes them, in lower case: the guidelines, 6.6)
+    api = machines.ci_path(r.hd, "tgapi.dat")
+    kept = open(api, "rb").read() if os.path.exists(api) else b""
+    inf = open(machines.ci_path(r.hd, "echat.inf"), "rb").read()
     r.expect(kept.startswith(b"{E}") and API_HASH.encode() not in kept and API_ID.encode() not in kept,
              "the pair kept encrypted in TGAPI.DAT")
     r.expect(API_HASH.encode() not in inf and b"API_" not in inf, "and not in ECHAT.INF")
+    # ECHAT.INF written at once for Notices' bell, the rig's note and unknown line where they were (6.1, 6.5)
+    opts = inf.split(b"[SERVICES]")[0]
+    r.expect(b"\nBELL=0\r\n" in opts, "Notices' bell unticked: BELL=0 in [OPTIONS] at once")
+    r.expect(inf.startswith(b"; the rig's own note\r\n[OPTIONS]\r\n"), "the INF's own note kept, first")
+    r.expect(b"LOG=1\r\nRIG_UNKNOWN=kept\r\nTZ=Europe/London\r\n" in inf, "a line EChat doesn't know kept in its place")
     # 5. a second start: signed in with the kept key
     r.start()
     s0 = r.seen
@@ -548,7 +586,7 @@ def log_ok(work, spec):
     out = os.path.join(work, spec.replace(":", "-") + "-ECHAT.LOG")
     with open(out, "wb") as f:
         for kind in ("standin", "standin-qr", "standin-pw"):
-            p = os.path.join(work, spec.replace(":", "-") + "-" + kind, "hd", "ECHAT.LOG")
+            p = machines.ci_path(os.path.join(work, spec.replace(":", "-") + "-" + kind, "hd"), "echat.log")
             if os.path.exists(p):
                 f.write(open(p, "rb").read())
     ok = check_log.check(out)

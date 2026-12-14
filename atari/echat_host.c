@@ -137,9 +137,17 @@ static int64_t h_now(void)
 
 /* ---------------- files, encrypted ---------------- */
 
+/* NAME.DAT beside ECHAT.PRG, its name in lower case as every file the
+   family names (the guidelines, 6.6): "tgkey1.dat" */
 static void file_path(char *out, int n, const char *name)
 {
-	snprintf(out, (size_t)n, "%s%s.DAT", echat_dir, name);
+	char *p;
+	snprintf(out, (size_t)n, "%s", echat_dir);
+	p = out + strlen(out);
+	snprintf(p, (size_t)(n - (p - out)), "%s.dat", name);
+	for (; *p; p++)
+		if (*p >= 'A' && *p <= 'Z')
+			*p += 32;
 }
 
 static const char hexd[] = "0123456789abcdef";

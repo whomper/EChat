@@ -57,8 +57,8 @@ def run(work, spec, server, transport):
     os.makedirs(hd)
     os.makedirs(shots)
     shutil.copy(os.path.join(ROOT, "build", "atari", "ECHAT.PRG"), hd)
-    shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(hd, "TLS.OVL"))
-    with open(os.path.join(hd, "ECHAT.INF"), "w", newline="") as f:
+    shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(hd, "tls.ovl"))
+    with open(os.path.join(hd, "echat.inf"), "w", newline="") as f:
         f.write("[OPTIONS]\r\nNATFEATS=1\r\n[NETWORK]\r\nTRANSPORT=%s\r\nTEST=1\r\nSERVER=%s\r\n" % (transport, server))
     m = machines.Machine(spec, hd)
     net = m.network()

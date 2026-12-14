@@ -33,6 +33,7 @@
 #include "aboutbox.h"
 #include "aboutline.h"
 #include "iconify.h"
+#include "winset.h"
 #include "clip.h"
 #include "dd.h"
 #include "bigbuf.h"
@@ -40,6 +41,7 @@
 #include "dialog.h"
 #include "panebar.h"
 #include "plat.h"
+#include "util.h"
 #include "text.h"
 #include "offdraw.h"
 #include "click.h"
@@ -270,6 +272,7 @@ static short cur_group;			/* a group: senders' names over their runs */
 static char chat_title[ECN_NAME];
 static char status[96] = "Starting...";
 static short online;
+static WINSET wins;			/* the main window and the photo viewer (common's winset.c: ^W) */
 static short win_icon;			/* shown as EChat's icon (WM_ICONIFY) */
 static short norm_x, norm_y, norm_w, norm_h;	/* where it was before */
 
@@ -413,7 +416,7 @@ static void set_logging(void)
 		char t[160];
 		short v = aes_version(), a = -1, b = -1, c = -1, d = -1;
 		strlcpy_(conn_logfile, home_dir, sizeof(conn_logfile));
-		strlcpy_(conn_logfile + strlen(conn_logfile), "ECHAT.LOG", sizeof(conn_logfile) - strlen(conn_logfile));
+		strlcpy_(conn_logfile + strlen(conn_logfile), "echat.log", sizeof(conn_logfile) - strlen(conn_logfile));
 		snprintf(t, sizeof(t), "EChat %s", APP_VERSION);
 		conn_log_start(t);
 		if ((v >= 0x0400 || get_cookie(0x3F414749L)) && !appl_getinfo(13, &a, &b, &c, &d))
@@ -453,7 +456,7 @@ static char *put_num(char *p, u16 v);
    an item with nothing behind it yet is left out, not shown dead) */
 enum {
 	C_NONE, C_ABOUT, C_QUIT, C_COPY, C_PASTE, C_FONT, C_HELP, C_KEYS, C_SET, C_SIDEBAR, C_LOG,
-	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH
+	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH, C_CLOSE, C_NEXTWIN, C_CUT
 };
 
 /* the menu bar, built by the AERA programs' shared builder
@@ -463,16 +466,22 @@ static const MBAR_ITEM m_desk[] = {
 	{ 0, 0, 0 }
 };
 /* File (DESIGN 5.2): Send photo... greyed while the open chat's service
-   can't send photos, Save photo as... while no photo is in the viewer
-   (file_menu_update); ^U still quits (handle_key) */
+   can't send photos, Save photo as... while no photo is in the viewer;
+   Close window and Next window, as EMail's, since the viewer is a second
+   window (MENUS 1.5), Next window greyed while it isn't open
+   (file_menu_update). Close window on the chat's window quits */
 static const MBAR_ITEM m_file[] = {
 	{ "Send photo...", "^T", C_SENDPH },
 	{ "Save photo as...", "^S", C_SAVEPH },
 	{ "-", 0, 0 },
+	{ "Close window", "^U", C_CLOSE },
+	{ "Next window", "^W", C_NEXTWIN },
 	{ "Quit", "^Q", C_QUIT },
 	{ 0, 0, 0 }
 };
+/* Edit: the reply line's (MENUS 1.5), ^X as the keys have it */
 static const MBAR_ITEM m_edit[] = {
+	{ "Cut", "^X", C_CUT },
 	{ "Copy", "^C", C_COPY },
 	{ "Paste", "^V", C_PASTE },
 	{ 0, 0, 0 }
@@ -3355,7 +3364,7 @@ static short ph_pal_ready(void)
 	ph_pal_made = 1;
 	for (ph_key = 0, i = 0; i < ph_pal.n; i++)	/* the palette's sum: its table's key */
 		ph_key = ph_key * 31 + ((long)ph_pal.rgb[i][0] << 16 | ph_pal.rgb[i][1] << 8 | ph_pal.rgb[i][2]);
-	inf_path(ph_near, sizeof(ph_near), "NEAR.DAT");
+	inf_path(ph_near, sizeof(ph_near), "near.dat");
 	return 1;
 }
 
@@ -3700,11 +3709,14 @@ static void ph_ask(void)
    job as the chat's (ph_work, "v:" its id), the chat's own size shown in
    it until then. Left and Right: the chat's photo before or after; Esc,
    ^U or its closer close it; ^S (File > Save photo as...) saves the
-   bytes as they came ---- */
-#define VKIND (NAME | CLOSER | MOVER)
+   bytes as they came; ^W goes round EChat's windows (winset.c). It
+   iconifies where the AES can (common's iconify.c, as EMail's viewer:
+   EChat's icon, no words under it) ---- */
+#define VKIND icon_kind(NAME | CLOSER | MOVER)
 static void set_reply(short m);
 static short v_win = -1;
-static char v_msg[ECN_ID], v_title[ECN_NAME + 24], v_name[16];
+static short v_icon;			/* iconified (WM_ICONIFY) */
+static char v_msg[ECN_ID], v_title[ECN_NAME + 32], v_name[16];
 static unsigned char *v_jpg;		/* the photo as it came: what Save writes */
 static void (*v_jpg_free)(void *);	/* v_jpg the service's, handed over (net.h's take_data): its
 					   free_data; else 0, our own malloc */
@@ -3718,7 +3730,7 @@ static void viewer_save(void);
 /* the viewer's title: v_title, and while a Save waits for the photo to
    come, that it will be saved then (decided 13 Dec 2026: in the title,
    which the viewer doesn't cover as it covers the chat's header and its
-   notices on a 640 x 480 screen): " Photo: Dana Cohen, 09:53 (saved when
+   notices on a 640 x 480 screen): " EChat - Photo: Dana Cohen, 09:53 (saved when
    it has come) " */
 static void viewer_name(void)
 {
@@ -3741,9 +3753,11 @@ static void viewer_close(void)
 	if (ph_busy && ph_in.id[0] == 'v')
 		ph_stop = 1;
 	if (v_win >= 0) {
+		winset_remove(&wins, v_win);
 		wind_close(v_win);
 		wind_delete(v_win);
 		v_win = -1;
+		v_icon = 0;
 		NF_LINE("ECHAT viewer closed\n");
 	}
 	if (v_ph.jpg == v_jpg)
@@ -3815,19 +3829,20 @@ static void viewer_open(short m)
 	v_ph.h = h;
 	v_ph.st = PH_ASKED;
 	/* its name and the file's proposal: the sender and the time
-	   ("Photo: Dana Cohen, 09:53", DANA0953.JPG) */
+	   (" EChat - Photo: Dana Cohen, 09:53 ", dana0953.jpg: a name EChat gives, in
+	   lower case, the guidelines' 6.6) */
 	when_text(g->time, t, sizeof(t), 1);
-	snprintf(v_title, sizeof(v_title), " Photo: %s, %s ", g->from[0] ? g->from : "You", t);
+	snprintf(v_title, sizeof(v_title), " EChat - Photo: %s, %s ", g->from[0] ? g->from : "You", t);
 	{
-		const char *f = g->from[0] ? g->from : "MINE";
+		const char *f = g->from[0] ? g->from : "mine";
 		short k, n = 0;
 		for (k = 0; f[k] && n < 4; k++)
 			if ((f[k] >= 'A' && f[k] <= 'Z') || (f[k] >= 'a' && f[k] <= 'z') || (f[k] >= '0' && f[k] <= '9'))
-				v_name[n++] = f[k] >= 'a' && f[k] <= 'z' ? f[k] - 32 : f[k];
+				v_name[n++] = f[k] >= 'A' && f[k] <= 'Z' ? f[k] + 32 : f[k];
 		for (k = 0; t[k] && n < 8; k++)
 			if (t[k] >= '0' && t[k] <= '9')
 				v_name[n++] = t[k];
-		strcpy(v_name + n, ".JPG");
+		strcpy(v_name + n, ".jpg");
 	}
 	x = desk_x + (desk_w - w) / 2;
 	y = desk_y + (desk_h - h) / 2;
@@ -3838,11 +3853,12 @@ static void viewer_open(short m)
 		by = desk_y;
 	v_win = wind_create(VKIND, bx, by, bw, bh);
 	if (v_win < 0) {
-		alert(1, "[1][No window is free for the photo:|close another window first.][ OK ]");
+		winset_no_window("EChat");	/* the family's words (3.2) */
 		ph_drop(&v_ph);
 		v_msg[0] = 0;
 		return;
 	}
+	winset_add(&wins, v_win, &v_win);	/* (no memory for it: ^W passes it by) */
 	viewer_name();
 	wind_open(v_win, bx, by, bw, bh);
 	wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
@@ -4025,6 +4041,8 @@ static void viewer_draw_new(void)
 {
 	short pic[4], old[4], say[4], k, n = (short)strlen("Loading...");
 	v_draw_due = 0;
+	if (v_icon)
+		return;		/* drawn whole as it opens again */
 	if (v_win < 0 || v_ph.st != PH_READY || !v_ph.form) {
 		if (v_win >= 0)
 			form_dial(FMD_FINISH, v_wx, v_wy, v_ww, v_wh);
@@ -4058,17 +4076,46 @@ static short viewer_msg(const short *msg)
 		return 0;
 	switch (msg[0]) {
 	case WM_REDRAW:
-		viewer_redraw(msg[4], msg[5], msg[6], msg[7]);
+		if (v_icon) {
+			GRECT a;
+			a.x = msg[4];
+			a.y = msg[5];
+			a.w = msg[6];
+			a.h = msg[7];
+			icon_redraw(v_win, &a, icon_bits, icon16_px, "");
+		} else
+			viewer_redraw(msg[4], msg[5], msg[6], msg[7]);
 		break;
 	case WM_TOPPED:
 		wind_set(v_win, WF_TOP, 0, 0, 0, 0);
+		winset_topped(&wins, v_win);
+		break;
+	case WM_BOTTOMED:
+		wind_set(v_win, WF_BOTTOM, 0, 0, 0, 0);
+		break;
+	case WM_ICONIFY:
+	case WM_ALLICONIFY:
+		if (v_icon)
+			break;
+		v_icon = 1;
+		wind_set(v_win, WF_ICONIFY, msg[4], msg[5], msg[6], msg[7]);
+		NF_LINE("ECHAT viewer iconified\n");
+		break;
+	case WM_UNICONIFY:
+		if (!v_icon)
+			break;
+		wind_set(v_win, WF_UNICONIFY, msg[4], msg[5], msg[6], msg[7]);
+		v_icon = 0;
+		wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
+		NF_LINE("ECHAT viewer uniconified\n");
 		break;
 	case WM_CLOSED:
 		viewer_close();
 		break;
 	case WM_MOVED:
 		wind_set(v_win, WF_CURRXYWH, msg[4], msg[5], msg[6], msg[7]);
-		wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
+		if (!v_icon)
+			wind_get(v_win, WF_WORKXYWH, &v_wx, &v_wy, &v_ww, &v_wh);
 		break;
 	default:
 		return 0;
@@ -4076,9 +4123,20 @@ static short viewer_msg(const short *msg)
 	return 1;
 }
 
+/* ^W (the guidelines' 3.2): EChat's window longest behind brought to the
+   front, round them all (common's winset.c, as the family's programs); with
+   one window, nothing */
+static void next_window(void)
+{
+	short top, d;
+	winset_next(&wins);
+	wind_get(0, WF_TOP, &top, &d, &d, &d);
+	NF_LINE("ECHAT next window %s\n", top == v_win ? "viewer" : top == win ? "chat" : "other");
+}
+
 /* the viewer on top: 1 when it took the key (Esc, ^U and Undo close it,
-   ^W goes to the chat's window, Left and Right the photo before or after,
-   ^S saves) */
+   ^W goes round EChat's windows, Left and Right the photo before or after,
+   ^S saves; iconified, only the first two) */
 static short viewer_key(short kstate, short kr)
 {
 	short top, d, scan = (kr >> 8) & 0xff, a = kr & 0xff, m, step = 0;
@@ -4093,9 +4151,11 @@ static short viewer_key(short kstate, short kr)
 		return 1;
 	}
 	if (a == 0x17) {
-		wind_set(win, WF_TOP, 0, 0, 0, 0);
+		next_window();
 		return 1;
 	}
+	if (v_icon)
+		return 0;
 	if (a == 0x13 && !key_shift(kstate, kr)) {
 		viewer_save();
 		return 1;
@@ -4173,14 +4233,12 @@ static void send_take(const char *path)
 		strlcpy_(send_path, path, sizeof(send_path));	/* the first file chosen */
 }
 
+static void send_photo_file(void);
+
 static void send_photo_open(void)
 {
 	static const DL_TYPE types[] = { { "Photos", "JPG JPEG PNG" } };
 	static const FP_SPEC spec = { "Send photo", "Send", "No photo sent yet", "ECHAT", types, 1 };
-	long size;
-	char *u = 0;
-	long n = 0;
-	int r;
 	if (!can_send_photo())
 		return;
 	fp_start_dir(send_dir);
@@ -4190,16 +4248,65 @@ static void send_photo_open(void)
 	dirty |= D_ALL | D_WHOLE;
 	if (!send_path[0] || send_path[strlen(send_path) - 1] == '\\')
 		return;
+	save_config();		/* (its folder kept) */
+	send_photo_file();
+}
+
+/* a name Send photo... takes: .JPG, .JPEG or .PNG, in any case (its
+   dialog's types) */
+static short photo_file(const char *path)
+{
+	const char *e = strrchr(path, '.');
+	char x[6];
+	short k;
+	if (!e || strchr(e, '\\') || strlen(e + 1) > 4)
+		return 0;
+	for (k = 0; e[k + 1]; k++)
+		x[k] = e[k + 1] >= 'a' && e[k + 1] <= 'z' ? e[k + 1] - 32 : e[k + 1];
+	x[k] = 0;
+	return !strcmp(x, "JPG") || !strcmp(x, "JPEG") || !strcmp(x, "PNG");
+}
+
+/* files handed over by VA_START or dropped on the window (guidelines 4.1,
+   4.2; ClaudeST's av_start): a photo goes to the open chat as Send
+   photo... sends it; any other file gets the family's answer, a stop
+   alert saying what EChat takes (EPDF's "can't read this file as a PDF") */
+static void take_files(const char *s)
+{
+	char path[200];
+	const char *p = s, *name;
+	while ((p = av_arg(p, path, sizeof(path))) != 0) {
+		name = strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path;
+		if (!photo_file(path)) {
+			NF_LINE("ECHAT took file refused\n");
+			alert(1, "[3][EChat can't send %.24s:|it sends photos, JPEG|and PNG files, only.][ OK ]", name);
+			continue;
+		}
+		if (!can_send_photo()) {
+			alert(1, "[1][Open a chat first: the photo|goes to the chat that is open.][ OK ]");
+			return;
+		}
+		strlcpy_(send_path, path, sizeof(send_path));
+		send_photo_file();
+	}
+}
+
+/* send_path to the open chat, with the reply line as its caption */
+static void send_photo_file(void)
+{
+	long size;
+	char *u = 0;
+	long n = 0;
+	int r;
 	size = pf_size(send_path);
 	if (size <= 0) {
-		alert(1, "[1][That file can't be read.][ OK ]");
+		alert(1, "[3][EChat can't read that file.|Check the disk, or pick|another photo.][ OK ]");
 		return;
 	}
 	if (size > 10L * 1024 * 1024) {
 		alert(1, "[1][That photo is over 10 MB:|EChat sends photos of up to|10 MB. Pick a smaller one.][ OK ]");
 		return;
 	}
-	save_config();		/* (its folder kept) */
 	input[inlen] = 0;
 	if (inlen)
 		u = atari_to_utf8(input, inlen, &n);
@@ -4226,6 +4333,9 @@ static void file_menu_update(void)
 	o = mbar_object(&mb, C_SAVEPH);
 	if (o >= 0)
 		menu_ienable(mb.tree, o, v_win >= 0);
+	o = mbar_object(&mb, C_NEXTWIN);
+	if (o >= 0)
+		menu_ienable(mb.tree, o, winset_count(&wins) > 1);
 }
 
 /* a photo's box drawn in one piece rather than a row at a time (each
@@ -4772,8 +4882,9 @@ static void net_event(short i, const ECN_EVENT *ev)
 			   the service's page, opened after this turn (not in its poll) */
 			if (alert(1, "[1][%s][Settings...| OK ]", t) == 1)
 				settings_due = i + 1;
-		} else
-			alert(1, "[1][%s][ OK ]", t);	/* wrapped, Hebrew in order */
+		} else	/* (a stop alert: the service's step failed, 6.2; the one
+			   above offers Settings, and a stop alert has OK alone) */
+			alert(1, "[3][%s][ OK ]", t);	/* wrapped, Hebrew in order */
 		break;
 	case ECN_EV_SIGNIN:
 		if (qr_open == i && ev->ask != ECN_ASK_QR)
@@ -5152,10 +5263,13 @@ static void pw_line_make(void)
 		strcpy(pw_line, "Checking your password...");
 	else if (!left)
 		snprintf(pw_line, sizeof(pw_line), "Checking your password... %d%%", pw_pct);
+	else if (left >= 3600)		/* D35's "2 min left", said roughly as EPDF's eta_words */
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu h left", (left + 1800) / 3600);
 	else if (left >= 60)
-		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu min %lu s left", left / 60, left % 60);
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu min left", (left + 30) / 60);
 	else
-		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu s left", left);
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu s left",
+			 left < 5 ? 5UL : (left + 4) / 5 * 5);
 	{
 		/* 46 characters always: a shorter line leaves no tail of the last */
 		size_t n = strlen(pw_line);
@@ -5528,7 +5642,7 @@ static short crypto_ready(void)
 	done = 1;
 	set_status("Loading TLS.OVL...");
 	flush_dirty();
-	inf_path(tls_ovl_path, sizeof(tls_ovl_path), "TLS.OVL");
+	inf_path(tls_ovl_path, sizeof(tls_ovl_path), "tls.ovl");
 	err[0] = 0;
 	graf_mouse(BUSYBEE, 0);
 	crypto_ok = tls_ovl_load(err, sizeof(err)) && echat_crypto_ready();
@@ -5537,9 +5651,9 @@ static short crypto_ready(void)
 		set_status("Offline");
 		flush_dirty();
 		if (err[0] && !strstr(err, "missing"))
-			alert(1, "[1][%s][ OK ]", err);
+			alert(1, "[3][%s][ OK ]", err);
 		else
-			alert(1, "[1][EChat needs TLS.OVL 1.28 or later|beside ECHAT.PRG: copy it from|EChat's release.][ OK ]");
+			alert(1, "[3][EChat needs TLS.OVL 1.28 or later|beside ECHAT.PRG: copy it from|EChat's release.][ OK ]");
 	}
 	return crypto_ok;
 }
@@ -5550,7 +5664,7 @@ static void secret_ready(void)
 {
 	if (!secret_done) {
 		char path[160];
-		inf_path(path, sizeof(path), "ECHAT.KEY");
+		inf_path(path, sizeof(path), "echat.key");
 		secret_init(path);
 		strlcpy_(echat_dir, home_dir, sizeof(echat_dir));
 		secret_done = 1;
@@ -5679,11 +5793,16 @@ static void net_begin(void)
 
 
 /* the AERA INF format (the guidelines, 6.1): "; notes", [SECTION] lines
- * and NAME=value, names in capitals but read in any case. Lines it
- * doesn't know are kept and written back as they were. */
-#define INF_KEEP 1024
-static char inf_keep[INF_KEEP];
-static short inf_keep_len;
+ * and NAME=value, names in capitals but read in any case. A save starts
+ * from the file's text as read (or last written): its notes and the lines
+ * EChat doesn't know stay where they are, EChat's own lines get their
+ * values, and a setting the file lacks is added, with its note, at the end
+ * of its section. A save whose text comes out the same writes nothing (6.1:
+ * the INF is written only when a setting changed), so no list of the
+ * settings to compare can leave one out (6.5: what the user sets goes to
+ * disk at once). Read and written with futil.c's pf_load and pf_save. */
+static char *inf_old;		/* the file's text (pf_load), or the defaults' */
+static long inf_old_len;
 
 static void inf_path(char *out, short size, const char *name)
 {
@@ -5725,6 +5844,19 @@ static u16 inf_num(const char **v)
 	while (**v >= '0' && **v <= '9')
 		n = n * 10 + (*(*v)++ - '0');
 	return n;
+}
+
+static char *put_num(char *p, u16 v)
+{
+	short d = 10000, started = 0;
+	for (; d; d /= 10) {
+		if (v / d || started || d == 1) {
+			*p++ = '0' + v / d;
+			started = 1;
+		}
+		v %= d;
+	}
+	return p;
 }
 
 /* one NAME=value line of [OPTIONS]: 1 if EChat knows the name */
@@ -5777,9 +5909,6 @@ static short inf_setting(const char *l)
 	return 1;
 }
 
-/* the section being read: [OPTIONS], [SERVICES], a service's ([TELEGRAM]) */
-static char inf_sect[16];
-
 /* a service's name as the INF writes it: in capitals */
 static void svc_upper(short i, char *out, short n)
 {
@@ -5790,20 +5919,255 @@ static void svc_upper(short i, char *out, short n)
 	out[k] = 0;
 }
 
+/* the sections EChat writes: 0 [OPTIONS] (and the lines before any
+   section), 1 [SERVICES], 2 + i service i's ([TELEGRAM]; [NETWORK], 0.1's
+   working copy, is the first service's); -1 another's */
+#define INF_SECTS (2 + NSVC)
+static short inf_sect_of(const char *l)
+{
+	char up[16], s[16];
+	short n, i;
+	if (*l != '[')
+		return 0;
+	for (n = 0, l++; *l && *l != ']' && n < (short)sizeof(s) - 1; l++)
+		s[n++] = *l >= 'a' && *l <= 'z' ? *l - 32 : *l;
+	s[n] = 0;
+	if (!strcmp(s, "OPTIONS"))
+		return 0;
+	if (!strcmp(s, "SERVICES"))
+		return 1;
+	for (i = 0; i < nsvc; i++) {
+		svc_upper(i, up, sizeof(up));
+		if (!strcmp(s, up) || (i == 0 && !strcmp(s, "NETWORK")))
+			return 2 + i;
+	}
+	return -1;
+}
+
+static const char *const inf_opts[] = {
+	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS"
+};
+#define INF_OPTS (short)(sizeof(inf_opts) / sizeof(inf_opts[0]))
+
+/* setting k of section sect, its name in name: 0 when there are no more */
+static short inf_name(short sect, short k, char *name)
+{
+	if (sect == 0) {
+		if (k >= INF_OPTS)
+			return 0;
+		strcpy(name, inf_opts[k]);
+	} else if (sect == 1) {
+		if (k >= nsvc)
+			return 0;
+		svc_upper(k, name, 16);
+	} else {
+		if (k)
+			return 0;
+		strcpy(name, "DSP");
+	}
+	return 1;
+}
+
+/* setting k of section sect as it is now: its value in v, its note in
+   note; 1 when a file without it gets it */
+static short inf_value(short sect, short k, char *v, short vn, char *note, short nn)
+{
+	short add = 1;
+	const char *s = 0;
+	u16 n = 0;
+	if (sect == 1) {
+		snprintf(note, nn, "%s: 1 on, 0 off (Settings > Services)", svc[k].net->title);
+		snprintf(v, vn, "%d", svc[k].on);
+		return 1;
+	}
+	if (sect >= 2) {
+		strlcpy_(note, "the DSP for the key exchange: 1 on, 0 off (Settings > its page)", nn);
+		snprintf(v, vn, "%d", svc[sect - 2].dsp);
+		return 1;
+	}
+	switch (k) {
+	case 0:
+		snprintf(v, vn, "%s,%u", font_id != 1 && font_name[0] ? font_name : "System font", font_pt);
+		s = "text font: its name (System font, or a GDOS font's), size in points (system font: 0, 8 small, 16 large)";
+		break;
+	case 1: n = log_on; s = "write ECHAT.LOG as things happen: 1 on, 0 off (Options > Write a log)"; break;
+	case 2: n = opt_bell; s = "ring a bell for a new message (Settings > Notices)"; break;
+	case 3: n = opt_notify; s = "show a notification through BGEM.NG, where it runs (Settings > Notices)"; break;
+	case 4: n = opt_muted; s = "notices for muted chats too (Settings > Notices)"; break;
+	case 5: n = sb_user; s = "the chat list's width in pixels, 0 = EChat's choice (drag its edge)"; break;
+	case 6:
+		strlcpy_(v, send_dir, vn);
+		s = "the folder File > Send photo... opens at (the last one sent from)";
+		add = send_dir[0] != 0;
+		break;
+	case 7:
+		snprintf(v, vn, "%u,%u,%u,%u", (u16)place_x, (u16)place_y, (u16)place_w, (u16)place_h);
+		s = "the window's place and size: x,y,w,h (moved or sized, kept at the quit)";
+		add = place_w != 0;
+		break;
+	case 8:
+		strlcpy_(v, tz_name, vn);
+		s = "the time zone, as Europe/London; empty = the system's TZ, else UTC";
+		break;
+	default:
+		n = (u16)nf_on;
+		s = "the emulator's console, for the test rigs (1 on)";
+		add = nf_read;
+		break;
+	}
+	if ((k >= 1 && k <= 5) || k == 9)
+		snprintf(v, vn, "%u", n);	/* a number */
+	strlcpy_(note, s, nn);
+	return add;
+}
+
+/* a line of the file: its section's setting it is (into *k), else -1; -2
+   for a line never written back (a service's API_ID and API_HASH: kept
+   encrypted, from Settings, DESIGN 4.6) */
+static short inf_which(short sect, const char *l, short *k)
+{
+	char name[16];
+	const char *v;
+	if (sect < 0)
+		return -1;
+	if (sect >= 2 && (inf_key(l, "API_ID", &v) || inf_key(l, "API_HASH", &v)))
+		return -2;
+	for (*k = 0; inf_name(sect, *k, name); (*k)++)
+		if (inf_key(l, name, &v))
+			return 0;
+	return -1;
+}
+
+/* [NETWORK] */
+static short inf_is_network(const char *l)
+{
+	const char *w = "NETWORK";
+	for (l++; *w; ) {
+		char c = *l++;
+		if (c >= 'a' && c <= 'z')
+			c -= 32;
+		if (c != *w++)
+			return 0;
+	}
+	return *l == ']';
+}
+
+/* the text so far ends with an empty line (or is empty) */
+static short inf_para_end(const SBUF *b)
+{
+	const char *e = b->s + b->len;
+	return !b->len || (b->len >= 2 && e[-1] == '\n' && e[-2] == '\n') ||
+	       (b->len >= 3 && e[-1] == '\n' && e[-2] == '\r' && e[-3] == '\n');
+}
+
+/* the settings section sect has that the file didn't (seen: those it had) */
+static void inf_add(SBUF *b, short sect, u32 seen)
+{
+	char name[16], v[80], note[128];
+	short k;
+	for (k = 0; inf_name(sect, k, name); k++) {
+		if (seen & (1UL << k) || !inf_value(sect, k, v, sizeof(v), note, sizeof(note)))
+			continue;
+		if (b->len && b->s[b->len - 1] != '\n')
+			sb_adds(b, "\r\n");
+		sb_printf(b, "; %s\r\n%s=%s\r\n\r\n", note, name, v);
+	}
+}
+
+/* the INF's whole text for the settings as they are now, made from old */
+static void config_text(SBUF *b, const char *old, long len)
+{
+	char name[16], v[80], note[128], line[256];
+	u32 seen[INF_SECTS];
+	short sect = 0, k, i, had = 0, pre = 1;	/* the lines before a section: [OPTIONS]'s */
+	const char *p = old, *end = old + len;
+	memset(seen, 0, sizeof(seen));
+	if (!old)
+		sb_adds(b, "; EChat settings, written by ECHAT.PRG. Lines starting with ; are notes.\r\n"
+			   "; Most of these are set in Options > Settings; see the guide.\r\n"
+			   "; 1 means on, 0 means off.\r\n\r\n");
+	while (p && p < end) {
+		const char *e = p, *t;
+		short n;
+		while (e < end && *e != '\n')
+			e++;
+		n = e - p;
+		if (n && p[n - 1] == '\r')
+			n--;
+		t = p;
+		while (t < p + n && (*t == ' ' || *t == '\t'))
+			t++;
+		k = n - (t - p);
+		if (k > (short)sizeof(line) - 1)
+			k = sizeof(line) - 1;
+		memcpy(line, t, k);
+		line[k] = 0;
+		if (e < end)
+			e++;		/* the line's end, as the file has it */
+		if (line[0] == '[') {
+			if (sect >= 0 && !pre)
+				inf_add(b, sect, seen[sect]);
+			pre = 0;
+			sect = inf_sect_of(line);
+			if (sect >= 0) {
+				had |= 1 << sect;
+				if (sect == 2 && inf_is_network(line)) {
+					/* [NETWORK]: the first service's, by its name now */
+					svc_upper(0, name, sizeof(name));
+					sb_printf(b, "[%s]%.*s", name, (int)(e - (p + n)), p + n);
+					p = e;
+					continue;
+				}
+			}
+		} else if (line[0] != ';' && (i = inf_which(sect, line, &k)) != -1) {
+			if (i == -2 || seen[sect] & (1UL << k)) {
+				p = e;		/* never written back, or twice */
+				continue;
+			}
+			seen[sect] |= 1UL << k;
+			inf_name(sect, k, name);
+			inf_value(sect, k, v, sizeof(v), note, sizeof(note));
+			sb_printf(b, "%s=%s%.*s", name, v, (int)(e - (p + n)), p + n);
+			p = e;
+			continue;
+		}
+		sb_add(b, p, e - p);	/* a note, an empty line, another's: as it was */
+		p = e;
+	}
+	if (sect >= 0 && !pre)
+		inf_add(b, sect, seen[sect]);
+	for (i = 0; i < 2 + nsvc; i++) {
+		if (had & (1 << i))
+			continue;
+		if (b->len && b->s[b->len - 1] != '\n')
+			sb_adds(b, "\r\n");
+		if (!inf_para_end(b))
+			sb_adds(b, "\r\n");	/* an empty line before a section */
+		if (i == 0)
+			strcpy(name, "OPTIONS");
+		else if (i == 1)
+			strcpy(name, "SERVICES");
+		else
+			svc_upper(i - 2, name, sizeof(name));
+		sb_printf(b, "[%s]\r\n\r\n", name);
+		inf_add(b, i, seen[i]);
+	}
+}
+
+/* a line as read: the section it opens, or a setting of the section */
+static short inf_sect = 0;
 static void inf_line(const char *l)
 {
 	const char *v;
-	char up[16];
 	short n, i;
 	if (*l == ';')
-		return;			/* notes are written afresh */
-	if (*l == '[') {		/* a section: its name in capitals */
-		for (n = 0, l++; *l && *l != ']' && n < (short)sizeof(inf_sect) - 1; l++)
-			inf_sect[n++] = *l >= 'a' && *l <= 'z' ? *l - 32 : *l;
-		inf_sect[n] = 0;
+		return;
+	if (*l == '[') {
+		inf_sect = inf_sect_of(l);
 		return;
 	}
-	if (!strcmp(inf_sect, "SERVICES")) {	/* NAME=1: switched on */
+	if (inf_sect == 1) {			/* NAME=1: switched on */
+		char up[16];
 		for (i = 0; i < nsvc; i++) {
 			svc_upper(i, up, sizeof(up));
 			if (inf_key(l, up, &v)) {
@@ -5811,14 +6175,8 @@ static void inf_line(const char *l)
 				return;
 			}
 		}
-	}
-	for (i = 0; i < nsvc; i++) {
-		svc_upper(i, up, sizeof(up));
-		/* [NETWORK], 0.1's working copy, is the first service's */
-		if (!strcmp(inf_sect, up) || (i == 0 && !strcmp(inf_sect, "NETWORK")))
-			break;
-	}
-	if (i < nsvc && strchr(l, '=')) {	/* a service's own setting */
+	} else if (inf_sect >= 2 && strchr(l, '=')) {	/* a service's own setting */
+		i = inf_sect - 2;
 		if (inf_key(l, "DSP", &v)) {
 			svc[i].dsp = inf_num(&v) != 0;
 			return;
@@ -5835,251 +6193,59 @@ static void inf_line(const char *l)
 				;
 			strlcpy_(svc[i].val[k], eq, sizeof(svc[i].val[k]));
 		}
-		return;
-	}
-	if (inf_setting(l))
-		return;
-	if (strchr(l, '=')) {		/* someone else's setting: keep it */
-		n = strlen(l);
-		if (inf_keep_len + n + 2 < INF_KEEP) {
-			memcpy(inf_keep + inf_keep_len, l, n);
-			inf_keep_len += n;
-			inf_keep[inf_keep_len++] = '\r';
-			inf_keep[inf_keep_len++] = '\n';
-		}
-	}
+	} else if (inf_sect == 0)
+		inf_setting(l);
 }
 
-static long inf_open(void)
-{
-	char path[160];
-	long fd;
-	inf_path(path, sizeof(path), "echat.inf");
-	fd = Fopen(path, 0);
-	if (fd < 0) {			/* a save cut short after the old file went */
-		inf_path(path, sizeof(path), "echat.in$");
-		fd = Fopen(path, 0);
-	}
-	return fd;
-}
-
+/* ECHAT.INF read, and its text kept for the saves; without one, the text
+   the settings as they are would have, so a save of the same writes
+   nothing */
 static void load_config(void)
 {
-	char buf[2048], *p, *l;
-	long fd = inf_open();
-	long n;
-	if (fd < 0)
-		return;
-	n = Fread((short)fd, sizeof(buf) - 1, buf);
-	Fclose((short)fd);
-	if (n <= 0)
-		return;
-	buf[n] = 0;
-	inf_keep_len = 0;
-	for (l = p = buf; ; p++) {
-		if (*p == '\r' || *p == '\n' || *p == 0) {
-			char end = *p;
-			*p = 0;
-			while (*l == ' ' || *l == '\t')
-				l++;
-			if (*l)
-				inf_line(l);
-			if (!end)
-				break;
-			l = p + 1;
-		}
+	char path[160], line[256];
+	const char *p, *end;
+	inf_path(path, sizeof(path), "echat.inf");
+	inf_old = pf_load(path, &inf_old_len);	/* (an echat.in$ a reset left, too) */
+	for (p = inf_old, end = p + inf_old_len; p && p < end; ) {
+		const char *e = p;
+		short n;
+		while (e < end && *e != '\r' && *e != '\n')
+			e++;
+		while (p < e && (*p == ' ' || *p == '\t'))
+			p++;
+		n = e - p < (long)sizeof(line) ? e - p : (short)sizeof(line) - 1;
+		memcpy(line, p, n);
+		line[n] = 0;
+		if (n)
+			inf_line(line);
+		p = e + 1;
 	}
-}
-
-static char *put_num(char *p, u16 v)
-{
-	short d = 10000, started = 0;
-	for (; d; d /= 10) {
-		if (v / d || started || d == 1) {
-			*p++ = '0' + v / d;
-			started = 1;
-		}
-		v %= d;
+	if (!inf_old) {
+		SBUF b;
+		sb_init(&b);
+		config_text(&b, 0, 0);
+		inf_old_len = b.len;
+		inf_old = sb_steal(&b);
 	}
-	return p;
-}
-
-static char *inf_put(char *p, const char *note, const char *name, const char *val)
-{
-	strcpy(p, "; ");
-	strcat(p, note);
-	strcat(p, "\r\n");
-	strcat(p, name);
-	strcat(p, "=");
-	strcat(p, val);
-	strcat(p, "\r\n\r\n");
-	return p + strlen(p);
-}
-
-static char *inf_put_num(char *p, const char *note, const char *name, u16 v)
-{
-	char n[8];
-	*put_num(n, v) = 0;
-	return inf_put(p, note, name, n);
-}
-
-/* name (next to the program) in one write: NAME.IN$ first, then renamed,
-   so a reset in between never leaves half a file (the guidelines, 2.3) */
-static void safe_save(const char *name, const char *tmpname, const char *data, long len)
-{
-	char path[160], tmp[160];
-	long fd;
-	inf_path(path, sizeof(path), name);
-	inf_path(tmp, sizeof(tmp), tmpname);
-	fd = Fcreate(tmp, 0);
-	if (fd >= 0) {
-		long n = Fwrite((short)fd, len, data);
-		Fclose((short)fd);
-		if (n == len) {
-			Fdelete(path);
-			if (Frename(tmp, path) == 0)
-				return;
-		}
-		Fdelete(tmp);
-	}
-	fd = Fcreate(path, 0);		/* no room for both: as before */
-	if (fd >= 0) {
-		Fwrite((short)fd, len, data);
-		Fclose((short)fd);
-	}
-}
-
-static char inf_text[2048 + INF_KEEP + NSVC * SVC_SETS * 84];
-
-/* the INF's whole text for the settings as they are now */
-static short config_text(void)
-{
-	char v[72], up[16], *p = inf_text, *text = inf_text;
-	short i, k;
-
-	strcpy(p, "; EChat settings, written by ECHAT.PRG. Lines starting with ; are notes.\r\n"
-		  "; Most of these are set in Options > Settings; see the guide.\r\n"
-		  "; 1 means on, 0 means off.\r\n\r\n[OPTIONS]\r\n\r\n");
-	p += strlen(p);
-	{
-		char *q = v;
-		strcpy(q, font_id != 1 && font_name[0] ? font_name : "System font");
-		q += strlen(q);
-		*q++ = ',';
-		*put_num(q, font_pt) = 0;
-	}
-	p = inf_put(p, "text font: its name (System font, or a GDOS font's), size in points (system font: 0, 8 small, 16 large)",
-		    "FONT", v);
-	p = inf_put_num(p, "write ECHAT.LOG at the quit: 1 on, 0 off (Options > Write a log)", "LOG", log_on);
-	p = inf_put_num(p, "ring a bell for a new message (Settings > Notices)", "BELL", opt_bell);
-	p = inf_put_num(p, "show a notification through BGEM.NG, where it runs (Settings > Notices)", "NOTIFY", opt_notify);
-	p = inf_put_num(p, "notices for muted chats too (Settings > Notices)", "NOTIFY_MUTED", opt_muted);
-	p = inf_put_num(p, "the chat list's width in pixels, 0 = EChat's choice (drag its edge)", "PANES", sb_user);
-	if (send_dir[0])
-		p = inf_put(p, "the folder File > Send photo... opens at (the last one sent from)", "PHOTO_DIR", send_dir);
-	if (place_w) {
-		char *q = v;
-		q = put_num(q, place_x);
-		*q++ = ',';
-		q = put_num(q, place_y);
-		*q++ = ',';
-		q = put_num(q, place_w);
-		*q++ = ',';
-		*put_num(q, place_h) = 0;
-		p = inf_put(p, "the window's place and size: x,y,w,h (moved or sized, kept at the quit)", "WINDOW", v);
-	}
-	p = inf_put(p, "the time zone, as Europe/London; empty = the system's TZ, else UTC", "TZ", tz_name);
-	if (nf_read)
-		p = inf_put_num(p, "the emulator's console, for the test rigs (1 on)", "NATFEATS", (u16)nf_on);
-	strcpy(p, "[SERVICES]\r\n\r\n");
-	p += strlen(p);
-	for (i = 0; i < nsvc; i++) {
-		snprintf(v, sizeof(v), "%s: 1 on, 0 off (Settings > Services)", svc[i].net->title);
-		svc_upper(i, up, sizeof(up));
-		p = inf_put_num(p, v, up, svc[i].on);
-	}
-	for (i = 0; i < nsvc; i++) {
-		svc_upper(i, up, sizeof(up));
-		p += strlen(strcat(strcat(strcpy(p, "["), up), "]\r\n\r\n"));
-		p = inf_put_num(p, "the DSP for the key exchange: 1 on, 0 off (Settings > its page)", "DSP", svc[i].dsp);
-		for (k = 0; k < svc[i].nset; k++) {
-			strcpy(p, svc[i].key[k]);
-			strcat(p, "=");
-			strcat(p, svc[i].val[k]);
-			strcat(p, "\r\n");
-			p += strlen(p);
-		}
-		if (svc[i].nset) {
-			strcpy(p, "\r\n");
-			p += 2;
-		}
-	}
-	if (inf_keep_len) {
-		strcpy(p, "; settings this version of EChat doesn't use, kept as they were\r\n");
-		p += strlen(p);
-		memcpy(p, inf_keep, inf_keep_len);
-		p += inf_keep_len;
-	}
-	*p = 0;
-	return p - text;
-}
-
-/* the values ECHAT.INF's text is made from, as read at the start or last
-   written: a save with the same values writes nothing (the guidelines,
-   6.1: the INF is written only when a setting changed) */
-typedef struct {
-	long nf;
-	u16 pt, sys, log, panes, nf_read;
-	short px, py, pw, ph;
-	char font[sizeof(font_name)], tz[sizeof(tz_name)];
-	short on[NSVC], dsp[NSVC];
-} INF_VALUES;
-static INF_VALUES inf_was;
-static short inf_was_set;	/* 0: write at the next save */
-
-static void config_values(INF_VALUES *c)
-{
-	short i;
-	memset(c, 0, sizeof(*c));
-	c->sys = font_id == 1 || !font_name[0];
-	if (!c->sys)
-		strcpy(c->font, font_name);
-	c->pt = font_pt;
-	c->log = log_on;
-	c->panes = sb_user;
-	c->nf_read = nf_read;
-	c->nf = nf_read ? nf_on : 0;
-	strcpy(c->tz, tz_name);
-	for (i = 0; i < nsvc; i++) {
-		c->on[i] = svc[i].on;
-		c->dsp[i] = svc[i].dsp;
-	}
-	if (place_w) {
-		c->px = place_x;
-		c->py = place_y;
-		c->pw = place_w;
-		c->ph = place_h;
-	}
-}
-
-/* the settings as read are the file's: a save of the same writes nothing */
-static void config_read(void)
-{
-	config_values(&inf_was);
-	inf_was_set = 1;
 }
 
 static void save_config(void)
 {
-	INF_VALUES now;
-	short n;
-	config_values(&now);
-	if (inf_was_set && !memcmp(&now, &inf_was, sizeof(now)))
+	char path[160];
+	SBUF b;
+	sb_init(&b);
+	config_text(&b, inf_old, inf_old_len);
+	if (!b.s || (b.len == inf_old_len && inf_old && !memcmp(b.s, inf_old, b.len))) {
+		sb_free(&b);
 		return;		/* nothing changed: no open, no write */
-	n = config_text();
-	safe_save("echat.inf", "echat.in$", inf_text, n);
-	inf_was = now;
-	inf_was_set = 1;
+	}
+	inf_path(path, sizeof(path), "echat.inf");
+	if (pf_save(path, b.s, b.len) == 0) {
+		free(inf_old);
+		inf_old_len = b.len;
+		inf_old = sb_steal(&b);
+	}
+	sb_free(&b);
 }
 
 /* ------------------------------------------------------------------ */
@@ -6244,28 +6410,6 @@ static void keys_dialog(void);
 /* popup menus                                                         */
 /* ------------------------------------------------------------------ */
 
-static void wait_release(void)
-{
-	short mx, my, mb, ks, m[8], i;
-	AEVENT e;
-	for (;;) {
-		graf_mkstate(&mx, &my, &mb, &ks);
-		if (!(mb & 3))
-			break;
-		evnt_multi_(MU_TIMER, 0, 0, 0, 10, m, &e);
-	}
-	/* and a click the AES still holds, such as the one that chose the
-	   menu item: a list under the pointer would take it as a choice, and
-	   back in the window it lands where it was made, which after a new
-	   font can be another sidebar row. 0x101, one click: waiting for two,
-	   a zero timer comes first and the click is left to the main loop */
-	for (i = 0; i < 4; i++) {
-		evnt_multi_(MU_BUTTON | MU_TIMER, 0x101, 3, 0, 0, m, &e);
-		if (!(e.which & MU_BUTTON))
-			break;
-	}
-}
-
 /* what a popup covered, repainted at once (unless popup.c put it back) */
 static short popup_done(short r)
 {
@@ -6287,372 +6431,49 @@ static short menu_popup(short x, short y, short alt_y, const char *const *lab, s
 	return popup_done(popup_m_alt(x, y, alt_y, lab, n));
 }
 
-/* ------------------------------------------------------------------ */
-/* a small GEM-style dialog with one text field                        */
-/* ------------------------------------------------------------------ */
-
-static void toggle_hebrew(void);
-
-static short dlg_x, dlg_y, dlg_w, dlg_h;
-static short btn_y, btn_h, ok_x, btn_w;
-
-/* The own dialogs' AES objects (the guidelines, 5.6: "Buttons are the
- * AES's"; a tester, 27 Oct 2026): the box, its exit buttons and its
- * choices are a tree the AES draws (objc_draw), in its look, 3D where it
- * has one (dlg_3d); the text and the fields go over it with the VDI. A
- * dialog's place() builds it where the parts are now (own_begin,
- * own_add); its paint draws it first (own_frame). */
-enum { OWN_MAX = 12 };
-static OBJECT own_t[OWN_MAX];
-static short own_ax[OWN_MAX], own_ay[OWN_MAX], own_n;
-static short own_c[4];			/* the clip the paint keeps to */
-static short own_band_h;		/* the title band's height */
-static const char *own_band_name;
-
-/* the dialog's tree, and the name its title band shows (D22, CONTROLS 1:
-   a black band, row 0, the full width, white words a cell in, as the
-   family's G_BOXTEXT te_color 0x1071 looks). In a window of the AES's
-   the window's title says it: the band lies above the window (own_open's
-   head), so it is never seen there */
-static void own_begin_named(const char *name)
-{
-	memset(own_t, 0, sizeof(own_t));
-	own_t[0].ob_next = own_t[0].ob_head = own_t[0].ob_tail = -1;
-	own_t[0].ob_type = G_BOX;
-	own_n = 1;
-	own_band_name = name;
-}
-
-/* a button at x, y on the screen: an exit button, or a choice (RBUTTON) */
-static short own_add(short x, short y, short w, short h, short flags, const char *label)
-{
-	short i = own_n++;
-	OBJECT *o = &own_t[i];
-	o->ob_next = 0;
-	o->ob_head = o->ob_tail = -1;
-	o->ob_type = G_BUTTON;
-	o->ob_flags = SELECTABLE | flags;
-	o->ob_spec = (long)label;
-	o->ob_width = w;
-	o->ob_height = h;
-	own_ax[i] = x;
-	own_ay[i] = y;
-	if (own_t[0].ob_head < 0)
-		own_t[0].ob_head = i;
-	else
-		own_t[i - 1].ob_next = i;
-	own_t[0].ob_tail = i;
-	return i;
-}
-
-/* object i and what is in it, within the paint's clip */
-static void own_draw(short i)
-{
-	objc_draw(own_t, i, 8, own_c[0], own_c[1], own_c[2] - own_c[0] + 1, own_c[3] - own_c[1] + 1);
-}
-
-/* EChat's own dialogs (Keys: ClaudeST's, copied), drawn with the
- * VDI: over the screen on TOS and EmuTOS, as they always were; in a window
- * of the AES's where it runs several programs at once (MiNT, MagiC: the
- * guidelines, 3.5), with the dialog's name, a mover and a closer (as Esc).
- * A dialog gives its place() (its parts' places from dlg_x, dlg_y: a
- * window can be moved) and its paint(framed): all of it, framed with its
- * shadow over the screen, on white in a window, whose frame is the AES's.
- * In a window its heading, own_head high, would say the window's name
- * again (dlg_band's rule): the window starts below it, so dlg_y is
- * own_head above the window and the heading is never drawn. */
-static void (*own_place)(void);
-static void (*own_paint)(short framed);
-static short own_win;			/* 1: the open one is in a window */
-static short own_head;
-static short own_clipr[4];
-
-static void own_gem(void)
-{
-	vswr_mode(vh, 2);
-	vsf_perimeter(vh, 0);
-	vst_alignment(vh, 0, 5);
-}
-
-/* a piece of the dialog's window drawn again (dialog.c asks) */
-static void own_piece(short x, short y, short w, short h)
-{
-	short c[4], d;
-	dlg_area(&dlg_x, &dlg_y, &d, &d);
-	dlg_y -= own_head;
-	own_place();
-	own_gem();
-	c[0] = x;
-	c[1] = y;
-	c[2] = x + w - 1;
-	c[3] = y + h - 1;
-	text_clip(vh, c);
-	memcpy(own_c, c, sizeof(own_c));
-	own_paint(0);
-}
-
-/* the dialog (dlg_w by dlg_h at dlg_x, dlg_y) shown: the mouse is off on
-   return over the screen, on in a window */
-/* head: how far down the heading reaches (ch / 2 + 2 and its text) */
-static void *own_under;		/* the screen under it (dlg_under), on TOS */
-
-static void own_open(const char *name, short head, void (*place)(void), void (*paint)(short framed))
-{
-	own_band_h = head;
-	own_place = place;
-	own_paint = paint;
-	own_win = 0;
-	own_head = 0;
-	if (dlg_windowed()) {
-		short w = dlg_w, h = dlg_h - head;
-		own_head = head;
-		dlg_name(name);
-		dlg_open_area(own_piece, &dlg_x, &dlg_y, &w, &h);	/* and drawn */
-		if (dlg_in_window()) {
-			own_win = 1;
-			dlg_y -= head;
-			place();
-			return;
-		}
-		dlg_close();		/* no window to be had: as on TOS */
-		own_head = 0;
-	}
-	/* on 16 pixels across, so its text is on a byte (the guidelines'
-	   Speed: TOS 1.04 draws it 7 times as fast) */
-	dlg_x = (dlg_x + 8) & ~15;
-	if (dlg_x + dlg_w + 4 > scr_w)
-		dlg_x -= 16;
-	if (dlg_x < 0)
-		dlg_x = 0;
-	place();
-	wind_update(BEG_UPDATE);
-	wind_update(3);		/* BEG_MCTRL */
-	/* FMD_START only where the screen isn't kept: MyAES keeps the area
-	   the caller's from START to FINISH, and with what was under it put
-	   back there is no FINISH (own_close), as common's dialog.c */
-	own_under = dlg_under(dlg_x, dlg_y, dlg_w, dlg_h);
-	if (!own_under)
-		form_dial(FMD_START, dlg_x, dlg_y, dlg_w + 3, dlg_h + 3);
-	graf_mouse(M_OFF, 0);
-	own_gem();
-	own_clipr[0] = 0;
-	own_clipr[1] = 0;
-	own_clipr[2] = scr_w - 1;
-	own_clipr[3] = scr_h - 1;
-	text_clip(vh, own_clipr);
-	memcpy(own_c, own_clipr, sizeof(own_c));
-	paint(1);
-}
-
-/* a left press at mx, my: on one of the dialog's buttons (EXIT), it is
-   shown pressed while the pointer is over it, and acts only when let go
-   over it (C7, the guidelines' 5.8: buttons on the release); the button,
-   or -1 (let go elsewhere, or the press was on no button) */
-static short own_cut(void);
-
-static short own_press(short mx, short my)
-{
-	short i, in = 1, x, y, b, k, m[8];
-	AEVENT e;
-	for (i = 1; i < own_n; i++)
-		if ((own_t[i].ob_flags & EXIT) && mx >= own_ax[i] && mx < own_ax[i] + own_t[i].ob_width &&
-		    my >= own_ay[i] && my < own_ay[i] + own_t[i].ob_height)
-			break;
-	if (i >= own_n)
-		return -1;
-	for (;;) {
-		short want = in ? SELECTED : 0;
-		if ((own_t[i].ob_state & SELECTED) != want) {
-			own_t[i].ob_state = (own_t[i].ob_state & ~SELECTED) | want;
-			graf_mouse(M_OFF, 0);
-			if (own_cut())
-				own_draw(i);
-			graf_mouse(M_ON, 0);
-		}
-		graf_mkstate(&x, &y, &b, &k);
-		if (!(b & 1))
-			break;
-		in = x >= own_ax[i] && x < own_ax[i] + own_t[i].ob_width &&
-		     y >= own_ay[i] && y < own_ay[i] + own_t[i].ob_height;
-		evnt_multi_(MU_TIMER, 0, 0, 0, 20, m, &e);
-	}
-	if (in) {		/* what it does is drawn next: the button as it was */
-		own_t[i].ob_state &= ~SELECTED;
-		return i;
-	}
-	return -1;
-}
-
-/* before the dialog's loop draws part of it: 1, clipped to what of it
-   may be drawn now; 0 when nothing (in a window behind another program's:
-   the AES has it drawn when it shows) */
-static short own_cut(void)
-{
-	short x = dlg_x, y = dlg_y + own_head, w = dlg_w, h = dlg_h - own_head, c[4];
-	if (!own_win)
-		return 1;		/* the screen, as at the start */
-	if (!dlg_cut(&x, &y, &w, &h))
-		return 0;
-	own_gem();
-	c[0] = x;
-	c[1] = y;
-	c[2] = x + w - 1;
-	c[3] = y + h - 1;
-	text_clip(vh, c);
-	memcpy(own_c, c, sizeof(own_c));
-	return 1;
-}
-
-/* the dialog put away, the window under it drawn again */
-static void own_close(void)
-{
-	if (own_win) {
-		dlg_close();	/* the AES asks for what was under it */
-		own_win = 0;
-		return;
-	}
-	text_noclip(vh);
-	if (own_under) {
-		/* what it covered, put back as it was: nothing under it is drawn
-		   again (what changed meanwhile is dirty, and drawn after) */
-		dlg_under_back(own_under);
-		own_under = 0;
-		wind_update(2);
-		wind_update(END_UPDATE);
-		return;
-	}
-	wind_update(2);
-	wind_update(END_UPDATE);
-	{
-		short saved = text_dirty_row;
-		text_dirty_row = 0;
-		redraw(D_ALL, dlg_x, dlg_y, dlg_w + 3, dlg_h + 3);
-		text_dirty_row = saved;
-	}
-	form_dial(FMD_FINISH, dlg_x, dlg_y, dlg_w + 3, dlg_h + 3);
-}
-
-/* the box and its buttons, drawn by the AES: over the screen with a
-   form's outline, a line round it; in a window, whose frame is the
-   AES's, none */
-static void own_frame(short framed)
-{
-	OBJECT *r = own_t;
-	short i, k = framed ? 3 : 0;
-	r->ob_x = dlg_x + k;
-	r->ob_y = dlg_y + k;
-	r->ob_width = dlg_w - 2 * k;
-	r->ob_height = dlg_h - 2 * k;
-	r->ob_state = framed ? OUTLINED : 0;
-	r->ob_spec = framed ? 0x00011100L : 0x00001100L;	/* white inside */
-	for (i = 1; i < own_n; i++) {
-		own_t[i].ob_x = own_ax[i] - r->ob_x;
-		own_t[i].ob_y = own_ay[i] - r->ob_y;
-	}
-
-	own_t[own_n - 1].ob_flags |= LASTOB;
-	dlg_3d(own_t);
-	own_draw(0);
-	{
-		/* the band, the box's top row: its words in black on white,
-		   then the row turned over (as a selected list row: on TOS's
-		   screen the CPU's, where the AES's white-on-black G_BOXTEXT
-		   cost Settings 20 ms on an ST) */
-		short box[4], n = strlen(own_band_name);
-		box[0] = r->ob_x;
-		box[1] = r->ob_y;
-		box[2] = r->ob_x + r->ob_width - 1;
-		box[3] = r->ob_y + own_band_h - 1;
-		if (n > r->ob_width / cw - 2)
-			n = r->ob_width / cw - 2;
-		fill(box[0], box[1], box[2], box[3], 0);
-		text_white((box[0] + cw + 7) & ~7, box[1], own_band_name, n, 0, 1);
-		scr_xor(vh, box);
-		own_gem();	/* scr_xor leaves the writing mode as replace */
-	}
-}
-
 /* Help > Keys..., and the Help key's button when no help viewer runs:
- * EChat's keys, as in ClaudeST, ECal and EContact. Any key or click
- * closes it. */
-static const char *const keys_k[][2] = {
-	{ "Return", "send what you typed" },
-	{ "Shift+Return", "a new line in the message" },
-	{ "Tab", "the keys to the chat list" },
-	{ "Insert", "the chat's menu (or right-click)" },
-	{ "Shift+^S", "hide or show the chat list" },
-	{ "^T  ^S", "send a photo, save one" },
-	{ "F10", "Hebrew keyboard on or off" },
-	{ "\x01 \x02", "scroll the chat; Shift: a page" },
-	{ "Clr/Home", "the top; Shift: the end" },
-	{ "Shift+Del", "clear the reply line" },
-	{ "^R", "reply to their last message" },
-	{ "Esc", "empty the reply line; stop" },
-	{ "^C ^X ^V", "copy, cut, paste" },
-	{ "^,", "settings" },
-	{ "Help", "the user guide" },
-	{ "^U  ^Q", "close the window: quit" },
-};
-enum { KEYS_N = sizeof(keys_k) / sizeof(keys_k[0]), KEYCOL = 13 };
-static short keys_lh;
-
-static void keys_place(void)
-{
-	btn_y = dlg_y + dlg_h - btn_h - ch / 2 - 2;
-	ok_x = dlg_x + (dlg_w - btn_w) / 2;
-	own_begin_named("EChat's keys");
-	own_add(ok_x, btn_y, btn_w, btn_h, EXIT | DEFAULT, "OK");
-}
-
-static void keys_paint(short framed)
-{
-	short lh = keys_lh, i, y, x0 = dlg_x + 2 * cw;
-	short cols = dlg_w / cw - 4 - KEYCOL;		/* room for the words */
-	own_frame(framed);
-	y = dlg_y + ch + 3 + lh / 2;	/* below the band */
-	for (i = 0; i < KEYS_N && y + lh <= btn_y; i++, y += lh) {
-		short n = strlen(keys_k[i][1]);
-		text(x0, y, keys_k[i][0], strlen(keys_k[i][0]), 1, 1);
-		text(x0 + KEYCOL * cw, y, keys_k[i][1], n < cols ? n : cols, 0, 1);
-	}
-}
-
+ * EChat's keys in the family's Keys box, EMail's dlg_keys_box: common's
+ * builder and dlg_do, the title band, OK at W - 12 (CONTROLS 5.11), in a
+ * window where the AES runs several programs (3.5). Return, Esc, Undo or OK
+ * close it. ("\x01" is Shift's arrow, written apart from a letter that
+ * would read as a hex digit) */
 static void keys_dialog(void)
 {
-	short m[8], done = 0;
-	AEVENT e;
-
-	keys_lh = ch + (ch >= 16 ? 2 : 0);
-	btn_w = 10 * cw;
-	btn_h = ch + 6;
-	dlg_w = (KEYCOL + 36) * cw;
-	if (dlg_w > ww - 2 * cw)
-		dlg_w = ww - 2 * cw;
-	dlg_h = ch + keys_lh * (KEYS_N + 2) + btn_h + ch;
-	if (dlg_h > wh - 4) {		/* a low window: no space between rows */
-		keys_lh = ch;
-		dlg_h = ch + keys_lh * (KEYS_N + 2) + btn_h + ch;
-	}
-	if (dlg_h > wh - 4)
-		dlg_h = wh - 4;
-	dlg_x = wx + (ww - dlg_w) / 2;
-	dlg_y = wy + (wh - dlg_h) / 2;
-
-	own_open("EChat's keys", ch, keys_place, keys_paint);
-	if (!own_win)
-		graf_mouse(M_ON, 0);
-	wait_release();
-
-	while (!done) {
-		dlg_evnt(MU_KEYBD | MU_BUTTON, 0x101, 3, 0, 0, m, &e);
-		if (e.which & MU_KEYBD)
-			done = 1;
-		if ((e.which & MU_BUTTON) && own_press(e.mx, e.my) >= 0)
-			done = 1;	/* its OK, let go over it */
-		if (e.which & MU_BUTTON)
-			wait_release();
-	}
-	own_close();
+	static const char *const lines[] = {
+		"Return send            \x01" "Return  new line",
+		"Tab    the chat list   Insert  the chat's menu",
+		"^T  send a photo       ^S  save the photo",
+		"\x01" "^S hide the chat list ^R  reply",
+		"^M  mark as read       F10 Hebrew keyboard",
+		"Up Down  scroll        \x01" "Up \x01" "Down  a page",
+		"Clr/Home the top       \x01" "Clr/Home  the end",
+		"Esc stop               \x01" "Del empty the line",
+		"^C  copy   ^X  cut     ^V  paste",
+		"^,  settings           Help the guide",
+		"^U  close the window   ^W  next window",
+		"^Q  quit               Undo stop"
+	};
+	short i, n = (short)(sizeof(lines) / sizeof(lines[0])), ok, x, y, w, h;
+	DLGB b;
+	if (!db_alloc(&b, n + 4, 1, 0, 0, 0))
+		return;
+	db_begin(&b, 52, n + 6);
+	signin_band(&b, 52, "Keys");
+	for (i = 0; i < n; i++)
+		db_text(&b, 3, 3 + i, lines[i]);
+	ok = db_button(&b, 40, n + 4, 10, "OK", EXIT | DEFAULT);
+	db_end(&b);
+	dlg_name("Keys");
+	dlg_band(b.band);
+	flush_dirty();
+	dlg_open(b.tree, &x, &y, &w, &h);
+	objc_offset(b.tree, 0, &x, &y);
+	objc_offset(b.tree, ok, &w, &h);
+	/* the rigs: OK's right edge from the box's, in cells (2: at W - 12) */
+	NF_LINE("ECHAT keys box ok right %d\n", (x + b.tree[0].ob_width - w - b.tree[ok].ob_width) / cw);
+	dlg_do(b.tree, 0, ok);
+	dlg_close();
+	db_free(&b);
 }
 
 /* ------------------------------------------------------------------ */
@@ -6951,7 +6772,14 @@ static void about(void)
 		if (svc[i].on && k < 3 && svc[i].net->about)
 			a.fine[k++] = svc[i].net->about;
 	}
-	about_net_line(conn, sizeof(conn), on ? net_stack() : "none", ABOUT_DIRECT, online ? ABOUT_ONLINE : ABOUT_OFFLINE);
+	/* line 1 as every app says it (1.3, aboutline.c; EMail's about.c):
+	   the stack ("No network" only without one), how, and "online" with a
+	   connection open, else "ready". With no service started the stack
+	   isn't looked for yet: it is now (net_init only asks; tcp_ok's
+	   status line is the services') */
+	if (!on)
+		net_init();
+	about_net_line(conn, sizeof(conn), net_stack(), ABOUT_DIRECT, online ? ABOUT_ONLINE : ABOUT_READY);
 	if (nitems) {
 		*put_num(chats, (u16)nitems) = 0;
 		strcat(chats, nitems == 1 ? " chat" : " chats");
@@ -7141,8 +6969,11 @@ static void context_menu(short i, short x, short y)
 	y1 = y0 + lrow_h;
 	chat_menu[0] = "Open";
 	chat_menu[1] = "Mark as read";
-	chat_menu[2] = items[i].muted ? (can ? "Unmute" : "~Unmute") : (can ? "Mute" : "~Mute");
-	chat_menu[3] = items[i].pinned ? (can ? "Unpin" : "~Unpin") : (can ? "Pin to top" : "~Pin to top");
+	/* Mute and Pin to top ticked as the chat is, as the Chat menu has
+	   them (D14); greyed while its service can't (popup.c's label is
+	   greyed or ticked, not both) */
+	chat_menu[2] = !can ? "~Mute" : items[i].muted ? "\x08" "Mute" : "Mute";
+	chat_menu[3] = !can ? "~Pin to top" : items[i].pinned ? "\x08" "Pin to top" : "Pin to top";
 	NF_LINE("ECHAT chat menu %s %s\n", items[i].id, can ? "can mute" : "can't mute");
 	list_hold++;			/* its rows stay where they are */
 	set_menu_target(i);		/* highlight the item before the menu opens */
@@ -7702,14 +7533,17 @@ static short sd_on[NSVC], sd_dsp[NSVC], sd_way[NSVC], sd_page;
 /* the page Settings opens at (Account..., the pair's alert: the service's), then 0 */
 static const char *const sd_ways[2] = { "Direct", "Gateway" };
 
+static SETTINGS *sd_s;		/* the dialog being built */
+
 static void sd_services(SETTINGS *s, short x, short y, void *user)
 {
 	short i;
 	(void)y; (void)user;
-	for (i = 0; i < nsvc; i++) {
-		set_tick(s, x, set_y(s, 3 * i), svc[i].net->title, &sd_on[i]);
-		set_text(s, x + 3, set_y(s, 3 * i + 1), svc[i].net->about);
-	}
+	/* a tick each, no line under it: what a service is, is the guide's
+	   Settings chapter's (the guidelines, 6.1: no explanations in Settings) */
+	sd_s = s;		/* (the rigs' line: sd_drawn) */
+	for (i = 0; i < nsvc; i++)
+		set_tick(s, x, set_y(s, i), svc[i].net->title, &sd_on[i]);
 }
 
 /* the services' pages, built in their order: sd_page counts them */
@@ -7718,7 +7552,6 @@ static void sd_services(SETTINGS *s, short x, short y, void *user)
    full; checked at OK (sd_check) */
 static char sd_id[16], sd_hash[40];
 static short sd_keys_svc = -1, sd_id_obj, sd_hash_obj;
-static SETTINGS *sd_s;
 
 static void sd_service(SETTINGS *s, short x, short y, void *user)
 {
@@ -7734,13 +7567,12 @@ static void sd_service(SETTINGS *s, short x, short y, void *user)
 	if (svc_keys_file(i) && sd_keys_svc < 0) {
 		sd_keys_svc = i;
 		sd_s = s;
-		set_text(s, x, set_y(s, 5), "Your own API ID and API hash, from");
-		set_text(s, x, set_y(s, 6), "my.telegram.org > API development tools:");
-		set_text(s, x, set_y(s, 8), "API ID");
-		sd_id_obj = set_long(s, x + 10, set_y(s, 8), sd_id, 12, 15, '*');
+		/* the labels only: where the pair comes from is the guide's (6.1) */
+		set_text(s, x, set_y(s, 5), "API ID");
+		sd_id_obj = set_long(s, x + 10, set_y(s, 5), sd_id, 12, 15, '*');
 		/* 4 pixels more: the frames clear of each other (EMail's a_gap) */
-		set_text(s, x, set_y(s, 9) + (4 << 8), "API hash");
-		sd_hash_obj = set_long(s, x + 10, set_y(s, 9) + (4 << 8), sd_hash, 24, 32, '*');
+		set_text(s, x, set_y(s, 6) + (4 << 8), "API hash");
+		sd_hash_obj = set_long(s, x + 10, set_y(s, 6) + (4 << 8), sd_hash, 24, 32, '*');
 	}
 }
 
@@ -7774,13 +7606,25 @@ static int sd_check(SETTINGS *s, void *user)
 	return 0;
 }
 
-/* the rigs: where the pair's fields and their page's tab are, once the
-   dialog is drawn (positions only: never what is in them) */
+static const char sd_bell_label[] = "Ring a bell for a new message";
+
+/* the rigs: where the pair's fields and their page's tab are, and
+   Notices' tab and its bell's words, once the dialog is drawn (positions
+   only: never what is in them) */
 static void sd_drawn(OBJECT *tree, short band)
 {
-	short tx, ty, ix, iy, hx, hy, ox, oy;
+	short tx, ty, ix, iy, hx, hy, ox, oy, i;
 	(void)band;
-	if (sd_keys_svc < 0 || !sd_s)
+	if (!sd_s)
+		return;
+	for (i = 1; !(tree[i - 1].ob_flags & LASTOB); i++)
+		if (tree[i].ob_type == G_STRING && tree[i].ob_spec == (long)sd_bell_label) {
+			objc_offset(tree, set_obj_tab(sd_s, nsvc + 1), &tx, &ty);
+			objc_offset(tree, i, &ix, &iy);
+			NF_LINE("ECHAT settings notices tab %d %d bell %d %d\n", tx + 8, ty + 4, ix + 8, iy + 4);
+			break;
+		}
+	if (sd_keys_svc < 0)
 		return;
 	objc_offset(tree, set_obj_tab(sd_s, sd_keys_svc + 1), &tx, &ty);
 	objc_offset(tree, sd_id_obj, &ix, &iy);
@@ -7796,10 +7640,9 @@ static short sd_bell, sd_notify, sd_muted;
 static void sd_notices(SETTINGS *s, short x, short y, void *user)
 {
 	(void)y; (void)user;
-	set_tick(s, x, set_y(s, 0), "Ring a bell for a new message", &sd_bell);
-	set_tick(s, x, set_y(s, 1), "Show a notification (BGEM.NG,", &sd_notify);
-	set_text(s, x + 3, set_y(s, 2), "where it runs)");
-	set_tick(s, x, set_y(s, 3), "Also for muted chats", &sd_muted);
+	set_tick(s, x, set_y(s, 0), sd_bell_label, &sd_bell);
+	set_tick(s, x, set_y(s, 1), "Show a notification", &sd_notify);	/* (BGEM.NG's: the guide) */
+	set_tick(s, x, set_y(s, 2), "Also for muted chats", &sd_muted);
 }
 
 static void settings_uncovered(short x, short y, short w, short h)
@@ -7816,14 +7659,11 @@ static void settings_open(void)
 	pages[0].name = "Services";
 	pages[0].build = sd_services;
 	for (i = 0; i < nsvc; i++) {
-		short n = strlen(svc[i].net->about) + 5;
 		sd_on[i] = svc[i].on;
 		sd_dsp[i] = svc[i].dsp;
 		sd_way[i] = svc[i].gateway;
 		pages[i + 1].name = svc[i].net->title;
 		pages[i + 1].build = sd_service;
-		if (n > w)
-			w = n;		/* the services' own lines on their page */
 	}
 	pages[nsvc + 1].name = "Notices";
 	pages[nsvc + 1].build = sd_notices;
@@ -7845,9 +7685,9 @@ static void settings_open(void)
 	d.pages = pages;
 	d.npages = nsvc + 2;
 	d.page_w = w;
-	d.height = nsvc * 3 + 7 > 11 ? nsvc * 3 + 7 : 11;
-	if (i < nsvc && d.height < 19)
-		d.height = 19;		/* the pair's rows under the DSP's, air above OK */
+	d.height = nsvc + 7 > 11 ? nsvc + 7 : 11;
+	if (i < nsvc && d.height < 16)
+		d.height = 16;		/* the pair's rows under the DSP's, air above OK */
 	d.first = sd_first;
 	d.check = sd_check;
 	sd_first = 0;
@@ -7876,7 +7716,7 @@ static void settings_open(void)
 			i = sd_keys_svc;
 			secret_ready();
 			if (echat_api_save(svc_keys_file(i), sd_id, sd_hash) < 0)
-				alert(1, "[1][The API ID and hash couldn't be|kept: ECHAT.KEY can't be written.|They are used until EChat quits.][ OK ]");
+				alert(1, "[3][The API ID and hash couldn't|be kept: ECHAT.KEY can't be|written. They are used until|EChat quits. Check that the|disk isn't locked or full.][ OK ]");
 			NF_LINE("ECHAT api %s\n", echat_api_isset() ? "set" : "not set");
 			if (svc[i].on && svc[i].acct && sd_on[i]) {
 				svc_stop(i);	/* signing in again with the new pair */
@@ -7944,7 +7784,7 @@ static void svc_sign_out(short i)
 		return;
 	}
 	if (net->sign_out(svc[i].acct) != ECN_OK) {
-		alert(1, "[1][%s can't sign out now:|try again in a moment.][ OK ]", net->title);
+		alert(1, "[3][%s can't sign out now:|try again in a moment.][ OK ]", net->title);
 		return;
 	}
 	NF_LINE("ECHAT signed out %s\n", net->name);
@@ -8008,22 +7848,20 @@ static void stop_work(void)
 	ph_due = 0;
 }
 
-/* Esc in the window (DESIGN 5.2, guidelines 3.2): what the services do
-   stopped; the reply line emptied, or, empty, the reply dropped (5.1); it
-   lets go of the chat picked in the list */
+/* Esc in the window (DESIGN 5.2; D46 and WINDOWS 2.2, ClaudeST's
+   esc_key): what the services do stopped. The reply line, several lines,
+   is never emptied by it (Shift+Delete does that); while it is empty the
+   reply is dropped (5.1). It lets go of the chat picked in the list */
 static void esc_key(void)
 {
 	stop_work();
-	if (inlen) {
-		inlen = in_cur = in_start = 0;
-		dirty |= D_INPUT;
-		NF_LINE("ECHAT esc line\n");
-	} else if (reply_id[0])
+	if (!inlen && reply_id[0])
 		set_reply(-1);
 	if (lcur >= 0) {
 		lcur = -1;
 		dirty |= D_LIST;
 	}
+	NF_LINE("ECHAT esc line kept %d\n", inlen);
 }
 
 /* Tab (DESIGN 5.2): the keys to the chat list, its frame on the open
@@ -8096,6 +7934,7 @@ static void handle_key(short kstate, short kr)
 	if (scan == 0x53 && shift) {		/* Shift+Delete clears the reply line */
 		inlen = in_cur = in_start = 0;
 		dirty |= D_INPUT;
+		NF_LINE("ECHAT line cleared\n");
 		return;
 	}
 	if (clip_key(kr)) {
@@ -8103,11 +7942,13 @@ static void handle_key(short kstate, short kr)
 		return;
 	}
 	switch (ascii) {
-	case 0x13:				/* Shift+^S: the list; ^S: Save photo as... (5.2) */
-		if (v_win >= 0 && !shift)
+	case 0x13:		/* Shift+^S: the list (D45); ^S: Save photo as... (5.2), the
+				   family's Save (3.2): with no photo, nothing (key_shift keeps a
+				   Shift typed while EChat was busy) */
+		if (shift)
+			set_sidebar(!sb_hidden);
+		else if (v_win >= 0)
 			viewer_save();
-		else
-			set_sidebar(!sb_hidden);	/* (^S alone with no photo: the Shift lost while busy) */
 		return;
 	case 0x14:				/* ^T: Send photo... */
 		send_photo_open();
@@ -8117,7 +7958,7 @@ static void handle_key(short kstate, short kr)
 		return;
 	case 0x11: quit = 1; return;		/* ^Q */
 	case 0x15: quit = 1; return;		/* ^U: closes the one window (3.2) */
-	case 0x17: return;			/* ^W: the next window; there is one */
+	case 0x17: next_window(); return;	/* ^W: the next window (3.2) */
 	case 0x0d:				/* Return / Enter */
 		if ((focus_list || inlen == 0) && lcur >= 0 && lcur < nitems) {
 			short i = lcur;
@@ -8166,6 +8007,7 @@ static void set_sidebar(short hide)
 	if (hide == sb_hidden)
 		return;
 	sb_hidden = hide;
+	NF_LINE("ECHAT list %s\n", hide ? "hidden" : "shown");
 	if (o >= 0) {
 		char *t = strstr((char *)mb.tree[o].ob_spec, hide ? "Hide" : "Show");
 		if (t)
@@ -8280,11 +8122,26 @@ static void reply_clip(int what)
 }
 
 /* VA_START (common/ui/av.c), from the desktop or another program: the
-   window comes to the front (files are sent with Send photo, later) */
+   window back from its icon and to the front (EWeb's av_start), and the
+   files it names taken (take_files) */
+static void handle_msg(short *msg);
+
 static void av_start(const char *s)
 {
-	(void)s;
+	if (win_icon) {
+		short m[8];
+		m[0] = WM_UNICONIFY;
+		m[1] = apid;
+		m[2] = 0;
+		m[3] = win;
+		m[4] = norm_x;
+		m[5] = norm_y;
+		m[6] = norm_w;
+		m[7] = norm_h;
+		handle_msg(m);
+	}
 	wind_set(win, WF_TOP, 0, 0, 0, 0);
+	take_files(s);
 }
 
 /* the iconified window (common/ui/iconify.c): the icon, and under it
@@ -8316,9 +8173,20 @@ static void handle_msg(short *msg)
 		case C_KEYS: keys_dialog(); break;
 		case C_SET: settings_open(); break;
 		case C_LOG: log_on = !log_on; log_menu(); save_config(); set_logging(); break;
+		case C_CUT: reply_clip(CLIP_CUT); break;
 		case C_COPY: reply_clip(CLIP_COPY); break;
 		case C_PASTE: reply_clip(CLIP_PASTE); break;
 		case C_QUIT: quit = 1; break;
+		case C_CLOSE: {		/* the window in front: the viewer, else EChat's last: quit */
+			short top, d;
+			wind_get(0, WF_TOP, &top, &d, &d, &d);
+			if (v_win >= 0 && top == v_win)
+				viewer_close();
+			else
+				quit = 1;
+			break;
+		}
+		case C_NEXTWIN: next_window(); break;
 		case C_REPLY: reply_last(); break;
 		case C_READ: mark_read_open(); break;
 		case C_SENDPH: send_photo_open(); break;
@@ -8376,6 +8244,7 @@ static void handle_msg(short *msg)
 		break;
 	case WM_TOPPED:
 		wind_set(win, WF_TOP, 0, 0, 0, 0);
+		winset_topped(&wins, win);
 		break;
 	case WM_BOTTOMED:
 		wind_set(win, WF_BOTTOM, 0, 0, 0, 0);
@@ -8456,8 +8325,12 @@ static void handle_msg(short *msg)
 	default: {
 		const char *va;
 		DROP d;
-		/* dropped: text goes into the reply line */
-		switch (dd_message(msg, DD_WANT_TEXT, &d)) {
+		/* dropped: files as VA_START's (a photo sent to the open
+		   chat), text into the reply line (4.2, ClaudeST's) */
+		switch (dd_message(msg, DD_WANT_FILES | DD_WANT_TEXT, &d)) {
+		case DD_FILES:
+			av_start(d.data);
+			break;
 		case DD_TEXT:
 			wind_set(win, WF_TOP, 0, 0, 0, 0);
 			if (!field_paste(input, &inlen, &in_cur, INMAX, d.data))
@@ -8515,10 +8388,16 @@ static void crash_quit(const char *what)
 	form_alert(1, a);
 	if (pic_dsp_give_back)
 		pic_dsp_give_back();	/* a photo's decode held the DSP: back for the programs after */
+	if (v_win > 0) {		/* the photo viewer (EMail's crash_quit: every window) */
+		wind_close(v_win);
+		wind_delete(v_win);
+	}
 	if (win > 0) {
 		wind_close(win);
 		wind_delete(win);
 	}
+	theme_exit();
+	bell_free();		/* a bell still ringing stopped, the settings back */
 	if (mb.tree)
 		menu_bar(mb.tree, 0);
 	v_clsvwk(vh);
@@ -8721,8 +8600,7 @@ int app_main(void)
 	strlcpy_(home_dir, app_dir(), sizeof(home_dir));
 	pf_size_open = pf_handle_size;	/* futil.c's pf_load: open, then ask */
 	svc_init();		/* the services this build has, before the INF names them */
-	load_config();
-	config_read();		/* the settings as the file has them */
+	load_config();		/* (its text kept: a save of the same writes nothing) */
 	crash_install(home_dir, "EChat", APP_VERSION);
 	crash_cleanup = crash_quit;
 	crash_report = conn_log_append;	/* the report in ECHAT.LOG too */
@@ -8752,14 +8630,14 @@ int app_main(void)
 	}
 
 	if (!alloc_buffers()) {
-		alert(1, "[3][EChat: not enough memory.][ Quit ]");
+		alert(1, "[3][EChat hasn't the memory it|needs to start. Quit a program|or take out an accessory,|then start EChat again.][ Quit ]");
 		v_clsvwk(vh);
 		appl_exit();
 		return 1;
 	}
 
 	if (mbar_build(&mb, bar, sys_cw, sys_ch, scr_w, scr_h)) {
-		alert(1, "[3][EChat: not enough memory.][ Quit ]");
+		alert(1, "[3][EChat hasn't the memory it|needs to start. Quit a program|or take out an accessory,|then start EChat again.][ Quit ]");
 		v_clsvwk(vh);
 		appl_exit();
 		return 1;
@@ -8799,12 +8677,13 @@ int app_main(void)
 	open_w = dw;
 	open_h = dh;
 	if (win < 0) {
-		alert(1, "[3][EChat: no window available.][ Quit ]");
+		alert(1, "[3][EChat can't open its window:|the AES has no more. Close|a window, then start EChat|again.][ Quit ]");
 		menu_bar(mb.tree, 0);
 		v_clsvwk(vh);
 		appl_exit();
 		return 1;
 	}
+	winset_add(&wins, win, 0);	/* (^W's; no memory for it: passed by) */
 	set_window_name();
 	/* the slider as the empty pane has it, set while the window is shut:
 	   the AES draws it with the frame, not again a turn later (an 8 MHz

@@ -273,6 +273,8 @@ The DSP doesn't help much: 64-bit words take three of its 24-bit words, and PBKD
   10 MB are refused. `upload.saveFilePart(file_id, part, bytes)` sends parts of 32 KB, read from disk a part at a
   time (G 6.5). Then `messages.sendMedia(inputMediaUploadedPhoto(inputFile(id, parts, name, "")), caption,
   random_id)`. Telegram makes the sizes itself.
+  A `.JPG`, `.JPEG` or `.PNG` handed over by VA_START or dropped on the window (`AP_DRAGDROP`'s `ARGS`, G 4.1, 4.2,
+  as ClaudeST's) is sent the same way to the open chat; another file gets a stop alert saying what EChat sends.
 - **Saving.** **File > Save photo as…** (^S) saves the original JPEG through `filepick_save`.
 
 ### 3.6 FLOOD_WAIT and the other limits
@@ -592,7 +594,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 - **The status area** is bottom left, ClaudeST's: a dot (green online, red offline, filled or hollow in mono) and
   the connection's words. While working it shows G 7.3's three phases ("Sending to the Gateway… 12 KB",
   "Receiving… 30 KB") or Direct's own ("Connecting to Telegram's DC 4…", "Checking your password… 3 min left").
-- **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute or Unmute, Save photo…,
+- **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute (ticked while muted), Save photo…,
   Copy text.
 - **Notices** appear in grey at the right of the title bar for a few seconds ("Photo sent"), as in ClaudeST.
 
@@ -600,10 +602,12 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 
 ```
  EChat         File                 Edit               View
- About EChat…  Send photo…     ^T   Copy          ^C   Chat list       ⇧^S
-               Save photo as…  ^S   Paste         ^V   Photos in chats   ✓
-               ─────────────        Select all    ^A   Older messages   ^Up
-               Quit            ^Q   Find in chat… ^F
+ About EChat…  Send photo…     ^T   Cut           ^X   Chat list       ⇧^S
+               Save photo as…  ^S   Copy          ^C   Photos in chats   ✓
+               ─────────────        Paste         ^V   Older messages   ^Up
+               Close window    ^U   Select all    ^A
+               Next window     ^W   Find in chat… ^F
+               Quit            ^Q
                                                         Options
  Chat                               Help                Account…
  Reply                     ^R       EChat help  Help    Settings…         ^,
@@ -619,8 +623,11 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   - In the list: Up and Down move, Return opens, and Insert opens the row's context menu (G 3.3).
   - Tab moves between the list and the reply line.
   - In the chat: Shift+Up/Down pages, and Clr/Home and Shift+Clr/Home go to the top and the bottom.
-  - Esc empties the reply line, and Undo stops a download or upload.
-  - ^U quits, since it is a one-window program (G 3.2).
+  - Esc stops what runs and never empties the reply line (D46, WINDOWS 2.2, as ClaudeST's esc_key); on an empty
+    line it drops the reply. Shift+Delete empties the line. Undo stops a download or upload.
+  - ^S is Save photo as... and nothing else (G 3.2); ⇧^S hides or shows the chat list (D45).
+  - ^U closes the window in front: the photo viewer, else the chat's window, which quits; ^W goes round EChat's
+    windows (common's winset.c, G 3.2), File > Close window and Next window as in EMail.
 - **The right-click menu on a message:** Reply, Copy text, Save photo as…, and Open photo for a photo (the
   double-click action is first, G 3.3).
 - **The right-click menu on a chat:** Open, Mark as read, Mute, Pin to top (phase 2: pinning is a write; listed but

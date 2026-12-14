@@ -157,7 +157,7 @@ Telegram asks for a hundred thousand rounds of SHA-512. On a stock
 Falcon expect about 25 minutes, less on a TT or an accelerated Falcon.
 A dialog shows it while it runs: "Checking your password... 12%", then,
 once EChat has seen how fast it goes, the time left ("Checking your
-password... 22 min 40 s left"), the family's progress bar, and **Stop**.
+password... 23 min left"), the family's progress bar, and **Stop**.
 The status line says the same. When it is done Telegram is asked, the
 dialog closes, and EChat is signed in, or says "Telegram: that password
 isn't right." and asks again. **Stop** (also Return, Esc or Undo) ends
@@ -275,10 +275,10 @@ go over it). From the keyboard, **Tab** gives the keys to the list: a
 frame shows on the open chat's row (else the first), **Up** and **Down**
 move it, and **Return** opens the chat it is on. Tab again, Esc, or
 typing gives the keys back to the reply line. A right-click on a chat, or
-Insert, opens its menu: **Open**, **Mark as read**, **Mute** (or
-**Unmute**) and **Pin to top** (or **Unpin**). The same for the open
-chat are in the **Chat** menu, where Mute and Pin to top are ticked
-while the chat is muted or pinned. They are greyed while the service
+Insert, opens its menu: **Open**, **Mark as read**, **Mute** and **Pin
+to top**, ticked while the chat is muted or pinned: choose one again to
+undo it. The same for the open chat are in the **Chat** menu, ticked the
+same way. They are greyed while the service
 can't mute or pin; when it refuses, a notice says "Not muted" or "Not
 pinned".
 
@@ -386,9 +386,10 @@ chat says "Not sent" (or "Pick a chat first").
   Reply** does as ^R.
 - **Editing:** Left and Right move (in Hebrew the other way round), with
   Shift to the start or end, with Control a word at a time; Backspace and
-  Delete; **Shift+Delete** or **Esc** empties the line.
+  Delete; **Shift+Delete** empties the line. **Esc** never empties it:
+  it stops what is running, and drops the reply while the line is empty.
 - **The clipboard:** ^C copies the line, ^X cuts it, ^V pastes at the
-  cursor (Edit > Copy, Edit > Paste). Text dropped on the window goes
+  cursor (Edit > Cut, Edit > Copy, Edit > Paste). Text dropped on the window goes
   into the line as well. A message is up to 1000 characters; in pasted
   or dropped text line breaks become spaces, and what doesn't fit is
   left out ("Only the start fits").
@@ -420,19 +421,20 @@ you open another chat.
 ### The photo viewer
 
 A click on a photo, or **Open photo** in its menu, opens it in a window
-of its own, titled with who sent it and when ("Photo: Dana Cohen,
-09:53"). EChat asks for the photo's big size and makes it fit the screen;
+of its own, titled with who sent it and when ("EChat - Photo: Dana
+Cohen, 09:53"). EChat asks for the photo's big size and makes it fit the screen;
 until it is ready the window shows the chat's size of it, or
 "Loading...". **Left** and **Right** show the chat's photo before or
 after. **Esc**, **Undo**, ^U or the window's closer close it; ^W goes
-back to the chat's window. Opening another chat closes it.
+round EChat's windows. Where the AES iconifies windows (MagiC, XaAES,
+N.AES), the viewer iconifies too, as EChat's icon. Opening another chat closes it.
 
 **File > Save photo as...** (^S, also in the photo's menu) saves the
 photo as it came, a JPEG, through the family's file dialog, proposing a
-name from the sender and the time (`DANA0953.JPG`). EChat says "Photo
+name from the sender and the time (`dana0953.jpg`). EChat says "Photo
 saved", or "Couldn't write that file. Is the disk write-protected or
 full?". Asked before the photo has come, the window's title says so
-("Photo: Dana Cohen, 09:53 (saved when it has come)") and the dialog
+("EChat - Photo: Dana Cohen, 09:53 (saved when it has come)") and the dialog
 opens once it has come; the title is as before once it is saved.
 
 ### Sending a photo
@@ -447,6 +449,13 @@ over 10 MB: EChat sends photos of up to 10 MB. Pick a smaller one."
 Esc or Undo stops it on its way. The item is greyed while no chat is
 open or its service can't send photos.
 
+A JPEG or PNG photo dropped on EChat's window, or handed to EChat by the
+desktop or another program (VA_START), is sent the same way to the chat
+that is open, with the reply line as its caption; with no chat open,
+EChat says "Open a chat first". Any other file is refused: "EChat can't
+send NAME: it sends photos, JPEG and PNG files, only." EChat's window
+comes back from its icon and to the front first.
+
 ## Settings
 
 **Options > Settings...** (^,) is the family's Settings dialog: its pages
@@ -454,9 +463,9 @@ on the left, Cancel and OK at the bottom right. Nothing changes until OK.
 
 ### Services
 
-A tick for each service, with its own line under it:
+A tick for each service:
 
-- **Telegram** — "An unofficial client that uses Telegram's API."
+- **Telegram**: an unofficial client that uses Telegram's API.
   Ticked, EChat connects to Telegram and signs in; unticked (and OK),
   EChat closes the connection and its chats leave the list.
 
@@ -467,8 +476,8 @@ A tick for each service, with its own line under it:
   comes later ([The Gateway](#the-gateway)).
 - **Use the DSP for the key exchange**: on a Falcon, the DSP does the
   key's biggest sums. On by default.
-- **API ID** and **API hash**: yours, from my.telegram.org > API
-  development tools ([Your API ID and API hash](#your-api-id-and-api-hash-once)).
+- **API ID** and **API hash**: your own, from **my.telegram.org > API
+  development tools** ([Your API ID and API hash](#your-api-id-and-api-hash-once)).
   Both are shown as stars. The API ID is a number and the API hash 32
   characters, 0 to 9 and a to f; anything else gives an alert ("The API
   ID is a number: the App api_id that my.telegram.org > API development
@@ -480,7 +489,8 @@ A tick for each service, with its own line under it:
 ### Notices
 
 - **Ring a bell for a new message**: the family's bell. On by default.
-- **Show a notification (BGEM.NG, where it runs)**: on by default.
+- **Show a notification**: a notice through BGEM.NG, where it runs
+  (without it, nothing shows). On by default.
 - **Also for muted chats**: off by default; ticked, muted chats ring,
   notify and count in the window's title too.
 
@@ -491,8 +501,8 @@ A tick for each service, with its own line under it:
 - **Options > Font...**: the font of the list, the chat and the reply
   line ([Hebrew](#hebrew)).
 - **Options > Write a log**: ticked, EChat writes `ECHAT.LOG` next to the
-  program as it quits (its steps through the quit, for finding faults).
-  Off unless you tick it.
+  program as things happen (the connections and the steps through the
+  quit, for finding faults). Off unless you tick it.
 
 ### ECHAT.INF
 
@@ -503,7 +513,7 @@ changed. Most of it is set from the menus; a few lines only here:
 | Line | What it does |
 |---|---|
 | `FONT=System font,0` | the text font and its size in points (system font: 0, 8 small, 16 large); set in Options > Font... |
-| `LOG=0` | 1: write ECHAT.LOG at the quit (Options > Write a log) |
+| `LOG=0` | 1: write ECHAT.LOG as things happen (Options > Write a log) |
 | `BELL=1` | 0: no bell for a new message (Settings > Notices) |
 | `NOTIFY=1` | 0: no BGEM.NG notification (Settings > Notices) |
 | `NOTIFY_MUTED=0` | 1: muted chats notify too (Settings > Notices) |
@@ -519,8 +529,11 @@ changed. Most of it is set from the menus; a few lines only here:
 | `SERVER=host:port` | one address for every data centre, for testing EChat against a stand-in |
 | `DEVICE=` `SYSTEM=` `APP_VERSION=` | what Telegram's list of your devices calls this one (left out: Atari, TOS, EChat) |
 
-`NATFEATS=1` is for EChat's test rigs in an emulator. Lines EChat doesn't
-know are kept as they were.
+`NATFEATS=1` is for EChat's test rigs in an emulator. EChat writes the
+file back as it found it: your own `;` notes and the lines it doesn't
+know stay where they are, its own lines get their new values, and a
+setting the file lacks is added, with its note, at the end of its
+section.
 
 ## Hebrew
 
@@ -551,7 +564,7 @@ EChat shows and types Hebrew as every AERA program does.
 | Insert | the menu of the framed chat (else the open one): Open, Mark as read, Mute, Pin to top |
 | Shift+^S | hide or show the chat list (View > Hide chat list) |
 | ^T | send a photo (File > Send photo...) |
-| ^S | save the viewer's photo (File > Save photo as...) |
+| ^S | save the viewer's photo (File > Save photo as...); with no photo open, nothing |
 | Up, Down | scroll the chat a line; with Shift, a page; with the keys in the list, move its frame |
 | Left, Right (the viewer) | the photo before or after |
 | Clr/Home | the chat's top; with Shift, its end |
@@ -560,19 +573,19 @@ EChat shows and types Hebrew as every AERA program does.
 | Shift+Delete | empty the reply line |
 | ^R | reply to their newest message (Chat > Reply) |
 | ^M | mark the open chat as read (Chat > Mark as read) |
-| Esc | empty the reply line, or drop the reply while the line is empty; stop what the service is doing and the photos; give the keys back from the list; close the photo viewer |
+| Esc | stop what the service is doing and the photos; drop the reply while the line is empty; give the keys back from the list; close the photo viewer. It never empties the reply line (Shift+Delete does) |
 | Undo | stop what the service is doing and the photos |
 | ^C ^X ^V | copy, cut, paste in the reply line |
 | F10 | the Hebrew keyboard, on and off |
 | ^, | Settings |
 | Help | this guide |
-| ^U | quit; in the photo viewer, close it |
+| ^U | close the window in front (File > Close window): the photo viewer; the chat's window quits |
 | ^Q | quit |
-| ^W | from the photo viewer back to the chat's window |
+| ^W | the next of EChat's windows, the chat's and the photo viewer's, in turn (File > Next window) |
 
 **Help > EChat help** opens this guide, as the Help key does. **Help >
-Keys...** shows the main keys in a box of their own; any key or click
-closes it. The right mouse button opens a chat's menu in the list
+Keys...** shows the main keys in the family's Keys box; OK, Return,
+Esc or Undo closes it. The right mouse button opens a chat's menu in the list
 and a message's menu in the chat.
 
 ## How your chats are kept
@@ -591,8 +604,15 @@ keep, next to `ECHAT.PRG`:
 | `TGSTATE.DAT` | how far EChat has read Telegram's updates, so that what came while it was away comes in at the next start |
 | `NEAR.DAT` | PIC.OVL's table of the screen's nearest colours |
 | `ECHAT.FNT` | the fonts the Font dialog found |
-| `ECHAT.LOG` | the quit's steps, with Options > Write a log ticked |
+| `ECHAT.LOG` | the connections and the steps through the quit, written as they happen, with Options > Write a log ticked |
 | `CRASH.LOG` | what happened, should EChat crash |
+
+EChat writes these names in lower case (`echat.inf`, `tgkey1.dat`), as
+every program of the family does: on a drive of MiNT's that tells the
+cases apart (ext2), a program asking for `echat.inf` doesn't find
+`ECHAT.INF`. TOS's drives take a name in either case. After an EChat
+that wrote them in capitals, on such a drive, start afresh: delete the
+folder and install the new release.
 
 The `.DAT` files of a service are **encrypted** with `ECHAT.KEY`: a copy
 of them without that file is no use to anyone. Keep `ECHAT.KEY` to
@@ -616,9 +636,10 @@ sign in again.
   there yet ([The Gateway](#the-gateway)).
 - **"EChat needs a screen 640 pixels wide: ST medium or high, or a TT or
   Falcon mode."**: change the screen mode on the desktop first.
-- **"EChat: not enough memory."**, **"EChat: no window available."** or
-  **"EChat can't open its screen: the VDI has no memory for it."**:
-  close a program or remove an accessory, then start EChat again.
+- **"EChat hasn't the memory it needs to start."**, **"EChat can't open
+  its window: the AES has no more."** or **"EChat can't open its screen:
+  the VDI has no memory for it."**: close a program or a window, or
+  remove an accessory, then start EChat again.
 - **"ECHAT.PRG is for the ST, TT and Falcon. On the FireBee, install
   EChat's FireBee package."**: EChat was started on a FireBee, which it
   doesn't run on yet.
@@ -642,8 +663,9 @@ again (or start EChat again).
   [Your API ID and API hash](#your-api-id-and-api-hash-once). Telegram
   stays "Online" but can't sign in until they are set.
 - **"The API ID and hash couldn't be kept: ECHAT.KEY can't be written.
-  They are used until EChat quits."**: EChat's folder is write-protected
-  or full; EChat never keeps them unencrypted.
+  They are used until EChat quits. Check that the disk isn't locked or
+  full."**: EChat's folder is write-protected or full; EChat never keeps
+  them unencrypted.
 - **"Telegram: Telegram's data centre doesn't answer."**, **"Telegram:
   the connection closed."**, **"Telegram: Telegram closed the
   connection."** or **"Telegram: Telegram stopped answering."**: check
@@ -731,6 +753,7 @@ AERA family of Atari programs (ECal, EContact, EMail, EFTP, EHypView,
 ClaudeST, EWeb) and looks and works as they do.
 
 **EChat > About EChat...** shows the version, "Chats on your Atari",
-how EChat is connected (the network stack, Direct, online or offline),
+how EChat is connected (the network stack, Direct, and "online" with a
+connection open, else "ready"),
 how many chats are in the list, and the memory; and, in its small print,
 each service's own line.

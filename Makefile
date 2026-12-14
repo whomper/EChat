@@ -6,7 +6,7 @@
 #                          build/atari/TGNET.TOS, the adapter's rig); needs m68k-linux-gnu-gcc
 #   make test              the host tests (gcc only)
 #   make itest             the adapter against tests/standin's stand-in DC
-#   make dist              dist/: each file and ECHAT-<version>.zip
+#   make dist              dist/: each file and echat-<version>.zip
 #   make help              binary/ECHAT.HYP, the guide (HCP=/path/to/hcp)
 CC ?= gcc
 SAN = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
@@ -57,7 +57,7 @@ binary/ECHAT.HYP: docs/GUIDE.md $(COMMON)/tools/mkhelp.py VERSION docs/front.jso
 		{ echo "ECHAT.STG doesn't show the version $(VERSION_STR) (VERSION)"; exit 1; }
 	cd $(B) && $(HCP_RUN) -o $(abspath $@) ECHAT.STG
 
-# the release (.github/workflows/release.yml): ECHAT-x.y.zip with EChat,
+# the release (.github/workflows/release.yml): echat-x.y.zip with EChat,
 # the family's overlays as they come with common/ (never built here: TLS.OVL
 # for the Direct connection, TLS060.OVL its 68060 build, PIC.OVL the photos'
 # decoder), the guide, and the desktop icons; names in lower case, as the
@@ -71,7 +71,7 @@ dist: all help
 	mkdir -p dist/zip/icons
 	$(foreach f,$(DIST),cp $(f) dist/zip/$(call lc,$(f)) &&) true
 	$(foreach f,$(ICONS),cp $(f) dist/zip/icons/$(call lc,$(f)) &&) true
-	cd dist/zip && zip -q -9 -X -r ../ECHAT-$(VERSION_STR).zip .
+	cd dist/zip && zip -q -9 -X -r ../echat-$(VERSION_STR).zip .
 	rm -rf dist/zip
 
 # ---- Telegram: the TL tables from the pinned schema ----
