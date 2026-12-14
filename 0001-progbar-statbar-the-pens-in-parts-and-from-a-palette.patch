@@ -1,0 +1,598 @@
+From 8a19f08363fd3e3ef0a71c9d5cfd3cb74ea370dc Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Mon, 14 Dec 2026 13:45:43 +0000
+Subject: [PATCH] progbar, statbar: the pens in parts and from a palette; the
+ bar drawn on the screen
+
+progbar_pens_step(h, ground, n) finds the 256-colour ribbon's pens n at a
+time (an app's idle turns), with the same picks as progbar_pens: dist on
+the 68000's 16-bit muls, a candidate dropped once its first terms are no
+nearer. Its state (the pens asked, the candidates, the ramp) is one block
+it allocates at its first call and frees at its end, or when progbar_pens
+starts afresh; progbar_pens keeps its search on its stack, as before.
+progbar_pens_from(ground, palette) takes a palette the app holds
+(theme_palette) through a pointer, instead of asking the VDI again. Both
+last in the file.
+
+BSS of progbar.o (-ffunction-sections -fdata-sections, as an app that
+never steps links it): main npen 2 + pen 32; now npen 2 + pen 32 + step 4
++ given 4, +8 bytes.
+
+statbar_draw draws straight on the screen (its parts don't overlap: each
+pixel once); only the letters go off the screen, where NVDI paints their
+ground first, up to the last letter. A change redraws its letters as one
+span. The bar's pixels are as before.
+
+Falcon-4:256 with NVDI (EChat, AESGAP's longest stretch in ms, before/after):
+the start 1470/1435, a photo sent 355/275, the window drawn (list shown)
+240/235. Falcon-4:16: the start 1395/1385, a photo sent 240/200.
+tests/progbar: 88 checks (the same pens on every palette); tests/statbar 245.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/tests/progbar/test_progbar.c |  29 +++
+ common/ui/progbar.c                 | 272 ++++++++++++++++++++--------
+ common/ui/progbar.h                 |  12 ++
+ common/ui/statbar.c                 |  91 ++++++----
+ common/ui/statbar.h                 |   2 +-
+ 5 files changed, 294 insertions(+), 112 deletions(-)
+
+diff --git a/common/tests/progbar/test_progbar.c b/common/tests/progbar/test_progbar.c
+index ceea340..13d11d0 100644
+--- a/common/tests/progbar/test_progbar.c
++++ b/common/tests/progbar/test_progbar.c
+@@ -30,9 +30,12 @@ static short pal[256][3];
+ static short cur_color, row[2048], drawn[2048];
+ static int fails, checks;
+ 
++static int nq;	/* vq_color calls */
++
+ void vq_color(short h, short index, short *rgb)
+ {
+ 	(void) h;
++	nq++;
+ 	memcpy(rgb, pal[index & 255], sizeof pal[0]);
+ }
+ static short cur_interior, cur_style, cur_mode, cur_perim;
+@@ -185,6 +188,32 @@ int main(void)
+ 		check(lum(progbar_pen(0)) < 150000L, "256: its left end dark");
+ 		check(lum(progbar_pen(progbar_npens() - 1)) > 600000L, "256: its right end light");
+ 		fills(608, what);
++		/* a few pens at a time (an app's idle turns): the same pens, each
++		   pen asked once, none in the search's last steps */
++		{
++			short was[PB_SHADES], nw = progbar_npens(), k = 0, j;
++			for (j = 0; j < nw; j++)
++				was[j] = progbar_pen(j);
++			nq = 0;
++			while (!progbar_pens_step(0, ground, 16) && k < 1000)
++				k++;
++			ok = k >= 15 && nq == 257 && progbar_npens() == nw;
++			for (j = 0; j < nw && ok; j++)
++				ok = progbar_pen(j) == was[j];
++			check(ok, "256: progbar_pens_step, 16 pens a call: the same pens, the palette asked once");
++			nq = 0;
++			k = 0;
++			while (!progbar_pens_step(0, ground, 256) && k < 1000)
++				k++;
++			ok = k <= 1 && nq == 257 && progbar_npens() == nw;
++			check(ok, "256: progbar_pens_step, all at once: asked again from the start");
++			nq = 0;
++			progbar_pens_from(ground, (const short (*)[3]) pal);
++			ok = nq == 0 && progbar_npens() == nw;
++			for (j = 0; j < nw && ok; j++)
++				ok = progbar_pen(j) == was[j];
++			check(ok, "256: progbar_pens_from the app's palette: the same pens, no vq_color");
++		}
+ 	}
+ 	/* 256 colours, EWeb's own (src/gfx/pagecol.c): 6 reds and greens, 5
+ 	   blues, then greys. Its equal reds and greens (#333380, #6666bf,
+diff --git a/common/ui/progbar.c b/common/ui/progbar.c
+index 21e1d17..5647154 100644
+--- a/common/ui/progbar.c
++++ b/common/ui/progbar.c
+@@ -5,6 +5,7 @@
+  */
+ #include "gemui.h"
+ #include "progbar.h"
++#include <stdlib.h>
+ 
+ static short npen = 1, pen[PB_SHADES];
+ 
+@@ -14,8 +15,37 @@ static const short light[3] = { 620, 800, 1000 };
+ 
+ static long dist(const short *a, const short *b)
+ {
+-	long dr = a[0] - b[0], dg = a[1] - b[1], db = a[2] - b[2];
+-	return 3 * dr * dr + 4 * dg * dg + 2 * db * db;	/* (pen_nearest's weights) */
++	/* the differences are within -1000..1000: 16 bits by 16, the 68000's
++	   own muls, not libgcc's 32-bit multiply */
++	short dr = (short) (a[0] - b[0]), dg = (short) (a[1] - b[1]), db = (short) (a[2] - b[2]);
++	return 3 * ((long) dr * dr) + 4 * ((long) dg * dg) + 2 * ((long) db * db);	/* (pen_nearest's weights) */
++}
++
++/* the 256-colour search's state (progbar_pens on its stack; progbar_pens_step
++   in a block it allocates at its first call and frees at its end, so that an
++   app that never steps keeps no more than these two pointers) */
++typedef struct {
++	short want[PB_SHADES][3], cand[256], nc, g_rgb[3];
++	long bd[PB_SHADES];
++} SEARCH;
++typedef struct {
++	SEARCH s;
++	short asked, matched;		/* pens asked so far; candidates matched (-1: none yet) */
++	short pal[256][3];		/* pens 0 to asked - 1, read here instead of the VDI again */
++} STEP;
++static STEP *step;
++static const short (*given)[3];	/* the app's palette (progbar_pens_from) */
++
++static void color(short h, short p, short *rgb)
++{
++	const short *c = given ? given[p] : step && p < step->asked ? step->pal[p] : 0;
++	if (!c) {
++		vq_color(h, p, rgb);
++		return;
++	}
++	rgb[0] = c[0];
++	rgb[1] = c[1];
++	rgb[2] = c[2];
+ }
+ 
+ /* black: the darkest of the first n pens */
+@@ -26,13 +56,13 @@ static short black_pen(short h, short n)
+ 	   white on white (EPDF's bar not shown, 3 Nov 2026) */
+ 	short p, best = 1, rgb[3];
+ 	long bl;
+-	vq_color(h, 1, rgb);
++	color(h, 1, rgb);
+ 	bl = 299L * rgb[0] + 587L * rgb[1] + 114L * rgb[2];
+ 	for (p = 0; p < n; p++) {
+ 		long l;
+ 		if (p == 1)
+ 			continue;
+-		vq_color(h, p, rgb);
++		color(h, p, rgb);
+ 		l = 299L * rgb[0] + 587L * rgb[1] + 114L * rgb[2];
+ 		if (l < bl) {
+ 			bl = l;
+@@ -42,10 +72,114 @@ static short black_pen(short h, short n)
+ 	return best;
+ }
+ 
++/* the 256-colour search (progbar_pens), in parts that progbar_pens_step
++   can spread over an app's idle turns: the blue pens (cand) taken as the
++   palette is asked, then the nearest to each of the ramp's steps, then
++   the picks in order, all in a SEARCH */
++
++/* pen p, of colour rgb, is a blue the bar can use on the ground (g_rgb) */
++static int blue(const SEARCH *q, const short *rgb, short p, short ground)
++{
++	short mx = rgb[2], mn = rgb[0] < rgb[1] ? rgb[0] : rgb[1];
++	if (p == ground)
++		return 0;
++	/* blue is the strongest and the colour is not a grey: 250 of 1000 */
++	if (rgb[0] > mx || rgb[1] > mx || mx - mn < 250)
++		return 0;
++	/* hue 195 to 250 degrees: 240 + 60 * (r - g) / (b - min) */
++	if (60L * (rgb[0] - rgb[1]) < -45L * (mx - mn) || 60L * (rgb[0] - rgb[1]) > 10L * (mx - mn))
++		return 0;
++	/* not a violet: red under green, but in a navy (both dark):
++	   a cube's equal red and green (#333388, #6666cc, #9999ff)
++	   were violets among the blues, the bar's steps blue and
++	   purple in turn (EWeb's 256 colours, decided 16 Nov 2026) */
++	if (rgb[0] >= rgb[1] && rgb[0] > mx / 8)
++		return 0;
++	return dist(rgb, q->g_rgb) >= 3000L;	/* (too near the ground, it wouldn't show) */
++}
++
++/* the ramp's steps, none matched yet; no blue at all: any pen but the
++   ground's is a candidate (the nearest pen of any to each step) */
++static void ramp(SEARCH *q, short ground)
++{
++	short i, p;
++	for (i = 0; i < PB_SHADES; i++) {
++		int c;
++		for (c = 0; c < 3; c++)
++			q->want[i][c] = (short) (dark[c] + (long) (light[c] - dark[c]) * i / (PB_SHADES - 1));
++		q->bd[i] = 0x7fffffffL;
++		pen[i] = -1;
++	}
++	if (q->nc == 0)
++		for (p = 0; p < 256; p++)
++			if (p != ground)
++				q->cand[q->nc++] = p;
++}
++
++/* candidate j against each step: the nearest so far kept (a sum of three
++   squares: given up once its first terms are no nearer) */
++static void match(SEARCH *q, short h, short j)
++{
++	short rgb[3], i;
++	color(h, q->cand[j], rgb);
++	for (i = 0; i < PB_SHADES; i++) {
++		short dr = (short) (rgb[0] - q->want[i][0]), dg = (short) (rgb[1] - q->want[i][1]),
++		      db = (short) (rgb[2] - q->want[i][2]);
++		long d = 3 * ((long) dr * dr);
++		if (d >= q->bd[i])
++			continue;
++		d += 4 * ((long) dg * dg);
++		if (d >= q->bd[i])
++			continue;
++		d += 2 * ((long) db * db);	/* (dist's) */
++		if (d < q->bd[i]) {
++			q->bd[i] = d;
++			pen[i] = q->cand[j];
++		}
++	}
++}
++
++/* the picks, each pen once, dark to light */
++static void order(short h)
++{
++	short i, rgb[3];
++	long lm[PB_SHADES];
++	npen = 0;
++	for (i = 0; i < PB_SHADES; i++) {
++		short k, at, cur = pen[i];
++		long l;
++		if (cur < 0)
++			continue;
++		for (k = 0; k < npen && pen[k] != cur; k++)
++			;
++		if (k < npen)
++			continue;
++		color(h, cur, rgb);
++		l = 299L * rgb[0] + 587L * rgb[1] + 114L * rgb[2];
++		for (at = npen; at > 0 && lm[at - 1] > l; at--) {
++			lm[at] = lm[at - 1];
++			pen[at] = pen[at - 1];
++		}
++		lm[at] = l;
++		pen[at] = cur;
++		npen++;
++	}
++	if (npen == 0)
++		pen[npen++] = 1;
++}
++
++static void step_end(void)
++{
++	free(step);
++	step = 0;
++}
++
+ void progbar_pens(short h, short ground)
+ {
+-	short g[3], rgb[3], p, i;
+-	vq_color(h, ground, g);
++	short g[3], rgb[3], p, j;
++	if (step)
++		step_end();	/* (a step's search, if one was going on, starts again) */
++	color(h, ground, g);
+ 	if (planes == 8) {
+ 		/* 256 colours: each of PB_SHADES steps is the pen nearest to its blue
+ 		   on a smooth ramp from deep navy to sky blue, among the pens that are
+@@ -55,81 +189,24 @@ void progbar_pens(short h, short ground)
+ 		   band, not "more blue than green": in a coarse palette the teals and
+ 		   purples next to it made the steps jump (EPDF's shots, 3 Nov 2026).
+ 		   The picks are sorted dark to light, each pen once. */
+-		short want[PB_SHADES][3], cand[256], nc = 0, j;
+-		long bd[PB_SHADES], lm[PB_SHADES];
++		SEARCH q;
++		q.g_rgb[0] = g[0], q.g_rgb[1] = g[1], q.g_rgb[2] = g[2];
++		q.nc = 0;
+ 		for (p = 0; p < 256; p++) {
+-			short mx, mn;
+-			vq_color(h, p, rgb);
+-			if (p == ground || dist(rgb, g) < 3000L)
+-				continue;	/* (it wouldn't show) */
+-			mx = rgb[2];
+-			mn = rgb[0] < rgb[1] ? rgb[0] : rgb[1];
+-			/* blue is the strongest and the colour is not a grey: 250 of 1000 */
+-			if (rgb[0] > mx || rgb[1] > mx || mx - mn < 250)
+-				continue;
+-			/* hue 195 to 250 degrees: 240 + 60 * (r - g) / (b - min) */
+-			if (60L * (rgb[0] - rgb[1]) < -45L * (mx - mn) || 60L * (rgb[0] - rgb[1]) > 10L * (mx - mn))
+-				continue;
+-			/* not a violet: red under green, but in a navy (both dark):
+-			   a cube's equal red and green (#333388, #6666cc, #9999ff)
+-			   were violets among the blues, the bar's steps blue and
+-			   purple in turn (EWeb's 256 colours, decided 16 Nov 2026) */
+-			if (rgb[0] >= rgb[1] && rgb[0] > mx / 8)
+-				continue;
+-			cand[nc++] = p;
+-		}
+-		for (i = 0; i < PB_SHADES; i++) {
+-			int c;
+-			for (c = 0; c < 3; c++)
+-				want[i][c] = (short) (dark[c] + (long) (light[c] - dark[c]) * i / (PB_SHADES - 1));
+-			bd[i] = 0x7fffffffL;
+-			pen[i] = -1;
+-		}
+-		if (nc == 0) {
+-			/* no blue at all: the nearest pen of any to each step */
+-			for (p = 0; p < 256; p++)
+-				if (p != ground)
+-					cand[nc++] = p;
++			color(h, p, rgb);
++			if (blue(&q, rgb, p, ground))
++				q.cand[q.nc++] = p;
+ 		}
+-		for (j = 0; j < nc; j++) {
+-			vq_color(h, cand[j], rgb);
+-			for (i = 0; i < PB_SHADES; i++) {
+-				long d = dist(rgb, want[i]);
+-				if (d < bd[i]) {
+-					bd[i] = d;
+-					pen[i] = cand[j];
+-				}
+-			}
+-		}
+-		/* each pen once, dark to light */
+-		npen = 0;
+-		for (i = 0; i < PB_SHADES; i++) {
+-			short k, at, cur = pen[i];
+-			long l;
+-			if (cur < 0)
+-				continue;
+-			for (k = 0; k < npen && pen[k] != cur; k++)
+-				;
+-			if (k < npen)
+-				continue;
+-			vq_color(h, cur, rgb);
+-			l = 299L * rgb[0] + 587L * rgb[1] + 114L * rgb[2];
+-			for (at = npen; at > 0 && lm[at - 1] > l; at--) {
+-				lm[at] = lm[at - 1];
+-				pen[at] = pen[at - 1];
+-			}
+-			lm[at] = l;
+-			pen[at] = cur;
+-			npen++;
+-		}
+-		if (npen == 0)
+-			pen[npen++] = 1;
++		ramp(&q, ground);
++		for (j = 0; j < q.nc; j++)
++			match(&q, h, j);
++		order(h);
+ 	} else if (planes == 4) {
+ 		/* 16 colours: pens 1 to 15 in order, less any the ground's
+ 		   colour (white, the bar's light grey) */
+ 		npen = 0;
+ 		for (p = 1; p < 16; p++) {
+-			vq_color(h, p, rgb);
++			color(h, p, rgb);
+ 			if (p == ground || dist(rgb, g) < 3000L)
+ 				continue;
+ 			pen[npen++] = p;
+@@ -143,6 +220,46 @@ void progbar_pens(short h, short ground)
+ 	}
+ }
+ 
++int progbar_pens_step(short h, short ground, short n)
++{
++	short k;
++	if (planes != 8) {
++		progbar_pens(h, ground);	/* (16 pens at most) */
++		return 1;
++	}
++	if (!step) {
++		if ((step = (STEP *) malloc(sizeof(STEP))) == 0) {
++			progbar_pens(h, ground);	/* (no memory for the parts: at once) */
++			return 1;
++		}
++		vq_color(h, ground, step->s.g_rgb);
++		step->s.nc = 0;
++		step->asked = 0;
++		step->matched = -1;
++	}
++	/* n pens asked, each a candidate or not */
++	for (; n > 0 && step->asked < 256; n--, step->asked++) {
++		short *c = step->pal[step->asked];
++		vq_color(h, step->asked, c);
++		if (blue(&step->s, c, step->asked, ground))
++			step->s.cand[step->s.nc++] = step->asked;
++	}
++	if (step->asked < 256)
++		return 0;
++	if (step->matched < 0) {
++		ramp(&step->s, ground);
++		step->matched = 0;
++	}
++	/* then n candidates matched a call */
++	for (k = n > 0 ? n : 1; k > 0 && step->matched < step->s.nc; k--, step->matched++)
++		match(&step->s, h, step->matched);
++	if (step->matched < step->s.nc)
++		return 0;
++	order(h);		/* (from what was asked: no VDI call) */
++	step_end();
++	return 1;
++}
++
+ void progbar_fill(short h, short x, short y, short w, short hh, short from, short to)
+ {
+ 	short i, a, b, pxy[4], was[5];
+@@ -195,3 +312,10 @@ short progbar_pen(short i)
+ {
+ 	return i >= 0 && i < npen ? pen[i] : -1;
+ }
++
++void progbar_pens_from(short ground, const short (*palette)[3])
++{
++	given = palette;
++	progbar_pens(0, ground);	/* (no VDI call: h unused) */
++	given = 0;
++}
+diff --git a/common/ui/progbar.h b/common/ui/progbar.h
+index ded42db..421edab 100644
+--- a/common/ui/progbar.h
++++ b/common/ui/progbar.h
+@@ -29,6 +29,13 @@
+    planes are gemui.h's */
+ void progbar_pens(short h, short ground);
+ 
++/* progbar_pens a few pens at a time, for an app's idle turns: on 256
++   colours it asks the VDI for every pen (some 30 ms of a stock Falcon's
++   under NVDI), n of them a call; 1 when all are asked and the pens found
++   (then as progbar_pens), 0 while some are left. The palette must not
++   change between the calls */
++int progbar_pens_step(short h, short ground, short n);
++
+ /* the bar's part from..to (0 to PB_FULL), in the box x, y, w, hh */
+ void progbar_fill(short h, short x, short y, short w, short hh, short from, short to);
+ 
+@@ -36,4 +43,9 @@ void progbar_fill(short h, short x, short y, short w, short hh, short from, shor
+ short progbar_npens(void);
+ short progbar_pen(short i);
+ 
++/* progbar_pens from a palette the app has read already (theme.h's
++   theme_palette: its first 256 pens with 256 colours, 16 with 16; VDI
++   0 to 1000): the search alone, no vq_color call */
++void progbar_pens_from(short ground, const short (*palette)[3]);
++
+ #endif
+diff --git a/common/ui/statbar.c b/common/ui/statbar.c
+index 9fa9b7d..864534c 100644
+--- a/common/ui/statbar.c
++++ b/common/ui/statbar.c
+@@ -221,10 +221,48 @@ static void letters(const STATBAR *sb, short x, const char *s, short n, short g,
+ 	}
+ }
+ 
++/* the cells from i on, n of them, as s says, within c (the clip is c):
++   the letters up to the last that is not a space by letters, off the
++   screen first where it paints their ground before them (NVDI's way:
++   EWeb's offdraw, for the letters' cells alone, not the whole bar); on
++   a coloured ground the spaces after them are the ground, a box (on
++   white text_plain paints them, its cells whole) */
++static void cells_draw(const STATBAR *sb, short i, const char *s, short n, short g, const GRECT *c)
++{
++	short x = (short) (tx(sb) + i * gl_wchar), k = n;
++	if (g)
++		while (k > 0 && s[k - 1] == ' ')
++			k--;
++	if (k > 0) {
++		GRECT p;
++		short off = 0;
++		p.x = x;
++		p.y = ty(sb);
++		p.w = (short) (k * gl_wchar);
++		p.h = gl_hchar;
++		if (cut(&p, c)) {
++			if (g && !text_sys_form(gl_hchar)) {
++				/* the ground and the letters off the screen, then
++				   shown in one copy: each pixel written once */
++				off = off_begin(vdi_h, p.x, p.y, p.w, p.h);
++				if (off)
++					clip_to(&p);
++			}
++			letters(sb, x, s, k, g, off ? &p : c);
++			if (off) {
++				off_end();
++				clip_to(c);
++			}
++		}
++	}
++	if (k < n)
++		box((short) (x + k * gl_wchar), ty(sb), (short) (x + n * gl_wchar - 1), (short) (ty(sb) + gl_hchar - 1), g);
++}
++
+ void statbar_draw(STATBAR *sb, const GRECT *clip)
+ {
+ 	GRECT c = sb->r;
+-	short n, g, x2, y2, by, was[5], off;
++	short n, g, x2, y2, by, was[5];
+ 	if (sb->win < 0 || sb->r.w <= 0 || !cut(&c, clip))
+ 		return;
+ 	font_sys_push();
+@@ -239,8 +277,9 @@ void statbar_draw(STATBAR *sb, const GRECT *clip)
+ 	y2 = (short) (sb->r.y + sb->r.h - 1);
+ 	by = rib_y(sb);
+ 	vqf_attributes(vdi_h, was);
+-	/* off the screen and shown at once where TOS allows (EWeb's) */
+-	off = c.h <= OFF_ROWS && off_begin(vdi_h, c.x, c.y, c.w, c.h);
++	/* on the screen: no two of its parts overlap, so each pixel is
++	   written once, and only the letters that need the ground under
++	   them first go off the screen (cells) */
+ 	clip_to(&c);
+ 	box(sb->r.x, sb->r.y, x2, sb->r.y, 1);			/* the line along its top */
+ 	box(sb->r.x, (short) (sb->r.y + 1), x2, (short) (ty(sb) - 1), g);
+@@ -254,9 +293,7 @@ void statbar_draw(STATBAR *sb, const GRECT *clip)
+ 		progbar_fill(vdi_h, (short) (sb->r.x + 1), by, (short) (sb->r.w - 2), rib_rows(), 0, sb->rib);
+ 	box(rib_x(sb, sb->rib), by, (short) (x2 - 1), y2, g);
+ 	if (n > 0)
+-		letters(sb, tx(sb), sb->shown, n, g, &c);
+-	if (off)
+-		off_end();
++		cells_draw(sb, 0, sb->shown, n, g, &c);
+ 	clip_to(clip);
+ 	vsf_interior(vdi_h, was[0]);
+ 	vsf_color(vdi_h, was[1]);
+@@ -267,39 +304,19 @@ void statbar_draw(STATBAR *sb, const GRECT *clip)
+ }
+ 
+ /* from what is drawn to want (n cells) and rib_want, within c (the clip
+-   is c): the runs of letters that changed, the ribbon's change */
++   is c): the cells from the first letter that changed to the last, in
++   one pass (under NVDI each pass is a trip off the screen and back, two
++   Setscreen calls and a dozen VDI calls: "Signed in" to "Sending the
++   photo: 0 KB of 90 KB" was five), the ribbon's change */
+ static void change(const STATBAR *sb, const char *want, short n, const GRECT *c, short g)
+ {
+-	short i, j;
+-	for (i = 0; i < n; i = j) {
+-		j = (short) (i + 1);
+-		if (sb->shown[i] == want[i])
+-			continue;
+-		while (j < n && sb->shown[j] != want[j])
+-			j++;
+-		{
+-			short x = (short) (tx(sb) + i * gl_wchar), off = 0;
+-			GRECT p;
+-			if (g && !text_sys_form(gl_hchar)) {
+-				/* the ground and the letters off the screen, then
+-				   shown in one copy: each pixel written once */
+-				p.x = x;
+-				p.y = ty(sb);
+-				p.w = (short) ((j - i) * gl_wchar);
+-				p.h = gl_hchar;
+-				if (!cut(&p, c))
+-					continue;
+-				off = off_begin(vdi_h, p.x, p.y, p.w, p.h);
+-				if (off)
+-					clip_to(&p);
+-			}
+-			letters(sb, x, want + i, (short) (j - i), g, off ? &p : c);
+-			if (off) {
+-				off_end();
+-				clip_to(c);
+-			}
+-		}
+-	}
++	short i = 0, j = n;
++	while (i < n && sb->shown[i] == want[i])
++		i++;
++	while (j > i && sb->shown[j - 1] == want[j - 1])
++		j--;
++	if (i < j)
++		cells_draw(sb, i, want + i, (short) (j - i), g, c);
+ 	if (sb->rib_want > sb->rib)	/* only its new part (5.9, the Speed) */
+ 		progbar_fill(vdi_h, (short) (sb->r.x + 1), rib_y(sb), (short) (sb->r.w - 2), rib_rows(), sb->rib, sb->rib_want);
+ 	else if (sb->rib_want < sb->rib)
+diff --git a/common/ui/statbar.h b/common/ui/statbar.h
+index 32091d8..909a626 100644
+--- a/common/ui/statbar.h
++++ b/common/ui/statbar.h
+@@ -28,7 +28,7 @@
+  *
+  *	static STATBAR bar;
+  *	statbar_place(&bar, win, wx, wy + wh - statbar_height(), ww);	(laid out)
+- *	progbar_pens(vdi_h, statbar_ground());				(at the start)
++ *	progbar_pens(vdi_h, statbar_ground());				(at the start, or progbar_pens_step in idle turns)
+  *	... statbar_draw(&bar, &clip) ...				(in the redraw's rectangles)
+  *	statbar_text(&bar, "Sending the photo: 12 KB of 30 KB");
+  *	statbar_progress(&bar, 12, 30);
+-- 
+2.43.0
+
