@@ -28,7 +28,7 @@
  *
  *	static STATBAR bar;
  *	statbar_place(&bar, win, wx, wy + wh - statbar_height(), ww);	(laid out)
- *	progbar_pens(vdi_h, statbar_ground());				(at the start)
+ *	progbar_pens(vdi_h, statbar_ground());				(at the start, or progbar_pens_step in idle turns)
  *	... statbar_draw(&bar, &clip) ...				(in the redraw's rectangles)
  *	statbar_text(&bar, "Sending the photo: 12 KB of 30 KB");
  *	statbar_progress(&bar, 12, 30);

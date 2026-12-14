@@ -221,10 +221,48 @@ static void letters(const STATBAR *sb, short x, const char *s, short n, short g,
 	}
 }
 
+/* the cells from i on, n of them, as s says, within c (the clip is c):
+   the letters up to the last that is not a space by letters, off the
+   screen first where it paints their ground before them (NVDI's way:
+   EWeb's offdraw, for the letters' cells alone, not the whole bar); on
+   a coloured ground the spaces after them are the ground, a box (on
+   white text_plain paints them, its cells whole) */
+static void cells_draw(const STATBAR *sb, short i, const char *s, short n, short g, const GRECT *c)
+{
+	short x = (short) (tx(sb) + i * gl_wchar), k = n;
+	if (g)
+		while (k > 0 && s[k - 1] == ' ')
+			k--;
+	if (k > 0) {
+		GRECT p;
+		short off = 0;
+		p.x = x;
+		p.y = ty(sb);
+		p.w = (short) (k * gl_wchar);
+		p.h = gl_hchar;
+		if (cut(&p, c)) {
+			if (g && !text_sys_form(gl_hchar)) {
+				/* the ground and the letters off the screen, then
+				   shown in one copy: each pixel written once */
+				off = off_begin(vdi_h, p.x, p.y, p.w, p.h);
+				if (off)
+					clip_to(&p);
+			}
+			letters(sb, x, s, k, g, off ? &p : c);
+			if (off) {
+				off_end();
+				clip_to(c);
+			}
+		}
+	}
+	if (k < n)
+		box((short) (x + k * gl_wchar), ty(sb), (short) (x + n * gl_wchar - 1), (short) (ty(sb) + gl_hchar - 1), g);
+}
+
 void statbar_draw(STATBAR *sb, const GRECT *clip)
 {
 	GRECT c = sb->r;
-	short n, g, x2, y2, by, was[5], off;
+	short n, g, x2, y2, by, was[5];
 	if (sb->win < 0 || sb->r.w <= 0 || !cut(&c, clip))
 		return;
 	font_sys_push();
@@ -239,8 +277,9 @@ void statbar_draw(STATBAR *sb, const GRECT *clip)
 	y2 = (short) (sb->r.y + sb->r.h - 1);
 	by = rib_y(sb);
 	vqf_attributes(vdi_h, was);
-	/* off the screen and shown at once where TOS allows (EWeb's) */
-	off = c.h <= OFF_ROWS && off_begin(vdi_h, c.x, c.y, c.w, c.h);
+	/* on the screen: no two of its parts overlap, so each pixel is
+	   written once, and only the letters that need the ground under
+	   them first go off the screen (cells) */
 	clip_to(&c);
 	box(sb->r.x, sb->r.y, x2, sb->r.y, 1);			/* the line along its top */
 	box(sb->r.x, (short) (sb->r.y + 1), x2, (short) (ty(sb) - 1), g);
@@ -254,9 +293,7 @@ void statbar_draw(STATBAR *sb, const GRECT *clip)
 		progbar_fill(vdi_h, (short) (sb->r.x + 1), by, (short) (sb->r.w - 2), rib_rows(), 0, sb->rib);
 	box(rib_x(sb, sb->rib), by, (short) (x2 - 1), y2, g);
 	if (n > 0)
-		letters(sb, tx(sb), sb->shown, n, g, &c);
-	if (off)
-		off_end();
+		cells_draw(sb, 0, sb->shown, n, g, &c);
 	clip_to(clip);
 	vsf_interior(vdi_h, was[0]);
 	vsf_color(vdi_h, was[1]);
@@ -267,39 +304,19 @@ void statbar_draw(STATBAR *sb, const GRECT *clip)
 }
 
 /* from what is drawn to want (n cells) and rib_want, within c (the clip
-   is c): the runs of letters that changed, the ribbon's change */
+   is c): the cells from the first letter that changed to the last, in
+   one pass (under NVDI each pass is a trip off the screen and back, two
+   Setscreen calls and a dozen VDI calls: "Signed in" to "Sending the
+   photo: 0 KB of 90 KB" was five), the ribbon's change */
 static void change(const STATBAR *sb, const char *want, short n, const GRECT *c, short g)
 {
-	short i, j;
-	for (i = 0; i < n; i = j) {
-		j = (short) (i + 1);
-		if (sb->shown[i] == want[i])
-			continue;
-		while (j < n && sb->shown[j] != want[j])
-			j++;
-		{
-			short x = (short) (tx(sb) + i * gl_wchar), off = 0;
-			GRECT p;
-			if (g && !text_sys_form(gl_hchar)) {
-				/* the ground and the letters off the screen, then
-				   shown in one copy: each pixel written once */
-				p.x = x;
-				p.y = ty(sb);
-				p.w = (short) ((j - i) * gl_wchar);
-				p.h = gl_hchar;
-				if (!cut(&p, c))
-					continue;
-				off = off_begin(vdi_h, p.x, p.y, p.w, p.h);
-				if (off)
-					clip_to(&p);
-			}
-			letters(sb, x, want + i, (short) (j - i), g, off ? &p : c);
-			if (off) {
-				off_end();
-				clip_to(c);
-			}
-		}
-	}
+	short i = 0, j = n;
+	while (i < n && sb->shown[i] == want[i])
+		i++;
+	while (j > i && sb->shown[j - 1] == want[j - 1])
+		j--;
+	if (i < j)
+		cells_draw(sb, i, want + i, (short) (j - i), g, c);
 	if (sb->rib_want > sb->rib)	/* only its new part (5.9, the Speed) */
 		progbar_fill(vdi_h, (short) (sb->r.x + 1), rib_y(sb), (short) (sb->r.w - 2), rib_rows(), sb->rib, sb->rib_want);
 	else if (sb->rib_want < sb->rib)

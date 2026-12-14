@@ -4789,7 +4789,18 @@ static void status_update(void)
    of 30 KB", "Checking your password... 40%"), its ribbon (the guidelines
    5.9: its new part); none otherwise ("Making this Atari's key with
    Telegram (once)..." says no fraction). Both in one pass (statbar_show) */
-static short pens_found;	/* progbar_pens asked (status_bar) */
+static short pens_found;	/* the ribbon's pens found (ribbon_pens, ui_turn) */
+
+/* the ribbon's pens, on the bar's ground (5.9): found a few at a time in
+   idle turns (ui_turn), what is left of them when a bar is first drawn */
+static void ribbon_pens(void)
+{
+	if (pens_found)
+		return;
+	while (!progbar_pens_step(vh, statbar_ground(), 256))
+		;
+	pens_found = 1;
+}
 
 static void status_bar(void)
 {
@@ -4810,13 +4821,8 @@ static void status_bar(void)
 			whole = 100;
 		}
 	}
-	if (done >= 0 && !pens_found) {
-		/* the ribbon's pens, on the bar's ground (5.9): once, when a
-		   ribbon is first shown, not at the start (on 256 colours it asks
-		   for every pen: 85 ms of Falcon-4:256's start under NVDI) */
-		progbar_pens(vh, statbar_ground());
-		pens_found = 1;
-	}
+	if (done >= 0)
+		ribbon_pens();
 	statbar_show(&sbar, status, done, done >= 0 ? whole : 0);
 }
 
@@ -5193,6 +5199,7 @@ static void pw_dialog(short i)
 	pw_tree = b.tree;
 	pw_open = i;
 	pw_end = pw_poked = 0;
+	ribbon_pens();		/* (its bar's) */
 	dlg_name(title);
 	dlg_band(b.band);
 	flush_dirty();
@@ -8301,6 +8308,14 @@ static void ui_turn(unsigned long timer)
 		about_prepare(&a);
 		about_ready = 1;
 		NF_LINE("ECHAT about prepared\n");	/* (the speed rig's About row after it) */
+	} else if ((ev.which & MU_TIMER) && about_ready && !pens_found && !dirty && ticks - last_user > 75) {
+		/* the ribbon's pens (common's progbar_pens_step): on 256 colours
+		   every pen asked of the VDI, 30 ms of a stock Falcon's under
+		   NVDI and 256 vq_color calls. 16 pens an idle turn (some 2 ms),
+		   after the About box's map, so that neither the start nor the
+		   first ribbon (a photo sent) has them */
+		if (progbar_pens_step(vh, statbar_ground(), 16))
+			pens_found = 1;
 	}
 	heap_trim();	/* what a dialog or a copy let go, back to GEMDOS */
 	bell_poll();	/* the bell ended: the sound settings back */
