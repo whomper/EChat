@@ -4935,6 +4935,8 @@ static void status_update(void)
    of 30 KB", "Checking your password... 40%"), its ribbon (the guidelines
    5.9: its new part); none otherwise ("Making this Atari's key with
    Telegram (once)..." says no fraction). Both in one pass (statbar_show) */
+static short pens_found;	/* progbar_pens asked (status_bar) */
+
 static void status_bar(void)
 {
 	long done = -1, whole = 0;
@@ -4953,6 +4955,13 @@ static void status_bar(void)
 			done = atol(q);
 			whole = 100;
 		}
+	}
+	if (done >= 0 && !pens_found) {
+		/* the ribbon's pens, on the bar's ground (5.9): once, when a
+		   ribbon is first shown, not at the start (on 256 colours it asks
+		   for every pen: 85 ms of Falcon-4:256's start under NVDI) */
+		progbar_pens(vh, statbar_ground());
+		pens_found = 1;
 	}
 	statbar_show(&sbar, status, done, done >= 0 ? whole : 0);
 }
@@ -8634,7 +8643,6 @@ int app_main(void)
 	pb_vdi(vh);		/* the list's bar: its slider's move by the VDI (common's fast way) */
 	planes = work_out[4];
 	theme_init(ncolors >= 16, 0, 0);	/* the family's selection colour (D42): after planes */
-	progbar_pens(vh, statbar_ground());	/* the ribbon's, on the status bar's ground (5.9) */
 	set_logging();		/* (after planes: its first lines name them) */
 	win = wind_create(icon_kind(WKIND), dx, dy, dw, dh);
 	/* the place kept in WINDOW=, if it is on this screen and not under
