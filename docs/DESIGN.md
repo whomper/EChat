@@ -619,8 +619,11 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   - In the list: Up and Down move, Return opens, and Insert opens the row's context menu (G 3.3).
   - Tab moves between the list and the reply line.
   - In the chat: Shift+Up/Down pages, and Clr/Home and Shift+Clr/Home go to the top and the bottom.
-  - Esc empties the reply line, and Undo stops a download or upload.
-  - ^U quits, since it is a one-window program (G 3.2).
+  - Esc stops what runs and never empties the reply line (D46, WINDOWS 2.2, as ClaudeST's esc_key); on an empty
+    line it drops the reply. Shift+Delete empties the line. Undo stops a download or upload.
+  - ^S is Save photo as... and nothing else (G 3.2); ⇧^S hides or shows the chat list (D45).
+  - ^U closes the window in front: the photo viewer, else the chat's window, which quits; ^W goes round EChat's
+    windows (common's winset.c, G 3.2), File > Close window and Next window as in EMail.
 - **The right-click menu on a message:** Reply, Copy text, Save photo as…, and Open photo for a photo (the
   double-click action is first, G 3.3).
 - **The right-click menu on a chat:** Open, Mark as read, Mute, Pin to top (phase 2: pinning is a write; listed but

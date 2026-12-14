@@ -7785,22 +7785,20 @@ static void stop_work(void)
 	ph_due = 0;
 }
 
-/* Esc in the window (DESIGN 5.2, guidelines 3.2): what the services do
-   stopped; the reply line emptied, or, empty, the reply dropped (5.1); it
-   lets go of the chat picked in the list */
+/* Esc in the window (DESIGN 5.2; D46 and WINDOWS 2.2, ClaudeST's
+   esc_key): what the services do stopped. The reply line, several lines,
+   is never emptied by it (Shift+Delete does that); while it is empty the
+   reply is dropped (5.1). It lets go of the chat picked in the list */
 static void esc_key(void)
 {
 	stop_work();
-	if (inlen) {
-		inlen = in_cur = in_start = 0;
-		dirty |= D_INPUT;
-		NF_LINE("ECHAT esc line\n");
-	} else if (reply_id[0])
+	if (!inlen && reply_id[0])
 		set_reply(-1);
 	if (lcur >= 0) {
 		lcur = -1;
 		dirty |= D_LIST;
 	}
+	NF_LINE("ECHAT esc line kept %d\n", inlen);
 }
 
 /* Tab (DESIGN 5.2): the keys to the chat list, its frame on the open
@@ -7873,6 +7871,7 @@ static void handle_key(short kstate, short kr)
 	if (scan == 0x53 && shift) {		/* Shift+Delete clears the reply line */
 		inlen = in_cur = in_start = 0;
 		dirty |= D_INPUT;
+		NF_LINE("ECHAT line cleared\n");
 		return;
 	}
 	if (clip_key(kr)) {
@@ -7880,11 +7879,13 @@ static void handle_key(short kstate, short kr)
 		return;
 	}
 	switch (ascii) {
-	case 0x13:				/* Shift+^S: the list; ^S: Save photo as... (5.2) */
-		if (v_win >= 0 && !shift)
+	case 0x13:		/* Shift+^S: the list (D45); ^S: Save photo as... (5.2), the
+				   family's Save (3.2): with no photo, nothing (key_shift keeps a
+				   Shift typed while EChat was busy) */
+		if (shift)
+			set_sidebar(!sb_hidden);
+		else if (v_win >= 0)
 			viewer_save();
-		else
-			set_sidebar(!sb_hidden);	/* (^S alone with no photo: the Shift lost while busy) */
 		return;
 	case 0x14:				/* ^T: Send photo... */
 		send_photo_open();
@@ -7943,6 +7944,7 @@ static void set_sidebar(short hide)
 	if (hide == sb_hidden)
 		return;
 	sb_hidden = hide;
+	NF_LINE("ECHAT list %s\n", hide ? "hidden" : "shown");
 	if (o >= 0) {
 		char *t = strstr((char *)mb.tree[o].ob_spec, hide ? "Hide" : "Show");
 		if (t)
