@@ -340,6 +340,29 @@ int main(void)
 	progbar_fill(1, 0, 0, 100, 4, 0, PB_FULL);
 	check(cur_interior == 2 && cur_color == 7 && cur_style == 3 && cur_mode == 2 && cur_perim == 1,
 	      "the fill's interior, colour, style, mode and perimeter as the app left them");
+
+	/* the time left in D35's words, rounded as EPDF's eta_words */
+	{
+		static const struct { unsigned long s; const char *w; } t[] = {
+			{ 0, "" }, { 1, "5 s left" }, { 4, "5 s left" }, { 5, "5 s left" }, { 6, "10 s left" },
+			{ 59, "60 s left" }, { 60, "1 min left" }, { 89, "1 min left" }, { 90, "2 min left" },
+			{ 1380, "23 min left" }, { 3599, "60 min left" }, { 3600, "1 h left" }, { 5399, "1 h left" },
+			{ 5400, "2 h left" }, { 4000000000UL, "1111111 h left" },
+		};
+		char out[24], msg[80];
+		unsigned k;
+		short n;
+		for (k = 0; k < sizeof t / sizeof t[0]; k++) {
+			memset(out, 'x', sizeof out);
+			n = progbar_left(out, sizeof out, t[k].s);
+			snprintf(msg, sizeof msg, "progbar_left(%lu): \"%s\", got \"%s\"", t[k].s, t[k].w, out);
+			check(!strcmp(out, t[k].w) && n == (short)strlen(t[k].w), msg);
+		}
+		n = progbar_left(out, 6, 1380);
+		check(n == 5 && !strcmp(out, "23 mi"), "progbar_left: cut to the room it has");
+		out[0] = 'x';
+		check(progbar_left(out, 0, 60) == 0 && out[0] == 'x', "progbar_left: no room, nothing written");
+	}
 	printf("progbar: %d checks, %s\n", checks, fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

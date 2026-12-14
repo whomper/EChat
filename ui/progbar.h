@@ -48,4 +48,10 @@ short progbar_pen(short i);
    0 to 1000): the search alone, no vq_color call */
 void progbar_pens_from(short ground, const short (*palette)[3]);
 
+/* the time left in a job's words (D35, EPDF's): "3 h left" from an hour
+   on, "2 min left" from a minute, else "20 s left" in steps of 5 (5 at
+   the least), each rounded as EPDF's eta_words; secs 0, nothing known:
+   "". Into out (size bytes, cut to fit); the words' length */
+short progbar_left(char *out, short size, unsigned long secs);
+
 #endif
