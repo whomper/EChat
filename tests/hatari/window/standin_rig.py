@@ -88,9 +88,9 @@ class Rig:
         os.makedirs(self.hd, exist_ok=True)
         os.makedirs(self.shots, exist_ok=True)
         shutil.copy(os.path.join(ROOT, "build", "atari", "ECHATT.PRG"), os.path.join(self.hd, "ECHAT.PRG"))
-        shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "TLS.OVL"))
+        shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "tls.ovl"))
         # PIC.OVL beside it: the photos' dither on the DSP, its table of pens kept
-        shutil.copy(os.path.join(COMMON, "picovl", "pic.ovl"), os.path.join(self.hd, "PIC.OVL"))
+        shutil.copy(os.path.join(COMMON, "picovl", "pic.ovl"), os.path.join(self.hd, "pic.ovl"))
         # a photo to send, alone in its folder (File > Send photo... opens there: PHOTO_DIR):
         # a pattern of our own, made here (Pillow writes no EXIF)
         os.makedirs(os.path.join(self.hd, "SEND"), exist_ok=True)
@@ -98,7 +98,7 @@ class Rig:
         im = Image.new("RGB", (64, 48))
         im.putdata([((x * 4) & 255, (y * 5) & 255, 128) for y in range(48) for x in range(64)])
         im.save(os.path.join(self.hd, "SEND", "PHOTO.JPG"), "JPEG", quality=80)
-        with open(os.path.join(self.hd, "ECHAT.INF"), "w", newline="") as f:
+        with open(os.path.join(self.hd, "echat.inf"), "w", newline="") as f:
             f.write(INF % (transport, port))
         self.m = machines.Machine(spec, self.hd)
 
@@ -427,8 +427,10 @@ def run(work, spec, transport):
         r.expect(am, "the Account item's place")
     finally:
         r.stop()
-    kept = open(os.path.join(r.hd, "TGAPI.DAT"), "rb").read() if os.path.exists(os.path.join(r.hd, "TGAPI.DAT")) else b""
-    inf = open(os.path.join(r.hd, "ECHAT.INF"), "rb").read()
+    # (the names as EChat writes them, in lower case: the guidelines, 6.6)
+    api = machines.ci_path(r.hd, "tgapi.dat")
+    kept = open(api, "rb").read() if os.path.exists(api) else b""
+    inf = open(machines.ci_path(r.hd, "echat.inf"), "rb").read()
     r.expect(kept.startswith(b"{E}") and API_HASH.encode() not in kept and API_ID.encode() not in kept,
              "the pair kept encrypted in TGAPI.DAT")
     r.expect(API_HASH.encode() not in inf and b"API_" not in inf, "and not in ECHAT.INF")
@@ -548,7 +550,7 @@ def log_ok(work, spec):
     out = os.path.join(work, spec.replace(":", "-") + "-ECHAT.LOG")
     with open(out, "wb") as f:
         for kind in ("standin", "standin-qr", "standin-pw"):
-            p = os.path.join(work, spec.replace(":", "-") + "-" + kind, "hd", "ECHAT.LOG")
+            p = machines.ci_path(os.path.join(work, spec.replace(":", "-") + "-" + kind, "hd"), "echat.log")
             if os.path.exists(p):
                 f.write(open(p, "rb").read())
     ok = check_log.check(out)

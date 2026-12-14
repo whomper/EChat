@@ -20,7 +20,7 @@ Atari with a 68020 or better). The Gateway, for the ST and STE, comes next.
 
 ## Getting started
 
-Download the latest `ECHAT-x.y.zip` from **[Releases](../../releases/latest)** and unpack it. It contains:
+Download the latest `echat-x.y.zip` from **[Releases](../../releases/latest)** and unpack it. It contains:
 
 | File | What it is |
 |---|---|
@@ -52,7 +52,7 @@ Atari shows the chats. The Gateway's README will have the setup.
 sudo apt install gcc-m68k-linux-gnu python3 python3-cryptography zip   # Debian/Ubuntu
 make            # build/atari/ECHAT.PRG, and binary/TGBENCH.TOS (phase 0's measuring program)
 make test       # unit tests on this computer
-make dist HCP=/path/to/hcp   # dist/ECHAT-x.y.zip, as on the Releases page (hcp: common/tools/build-hcp.sh)
+make dist HCP=/path/to/hcp   # dist/echat-x.y.zip, as on the Releases page (hcp: common/tools/build-hcp.sh)
 ```
 
 `common/` is AERA-Atari's shared code, brought up to date with `tools/sync-common.sh`.
