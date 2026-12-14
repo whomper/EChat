@@ -567,13 +567,13 @@ EChat shows and types Hebrew as every AERA program does.
 | F10 | the Hebrew keyboard, on and off |
 | ^, | Settings |
 | Help | this guide |
-| ^U | quit; in the photo viewer, close it |
+| ^U | close the window in front (File > Close window): the photo viewer; the chat's window quits |
 | ^Q | quit |
-| ^W | from the photo viewer back to the chat's window |
+| ^W | the next of EChat's windows, the chat's and the photo viewer's, in turn (File > Next window) |
 
 **Help > EChat help** opens this guide, as the Help key does. **Help >
-Keys...** shows the main keys in a box of their own; any key or click
-closes it. The right mouse button opens a chat's menu in the list
+Keys...** shows the main keys in the family's Keys box; OK, Return,
+Esc or Undo closes it. The right mouse button opens a chat's menu in the list
 and a message's menu in the chat.
 
 ## How your chats are kept
