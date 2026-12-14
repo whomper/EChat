@@ -414,7 +414,7 @@ static void set_logging(void)
 		char t[160];
 		short v = aes_version(), a = -1, b = -1, c = -1, d = -1;
 		strlcpy_(conn_logfile, home_dir, sizeof(conn_logfile));
-		strlcpy_(conn_logfile + strlen(conn_logfile), "ECHAT.LOG", sizeof(conn_logfile) - strlen(conn_logfile));
+		strlcpy_(conn_logfile + strlen(conn_logfile), "echat.log", sizeof(conn_logfile) - strlen(conn_logfile));
 		snprintf(t, sizeof(t), "EChat %s", APP_VERSION);
 		conn_log_start(t);
 		if ((v >= 0x0400 || get_cookie(0x3F414749L)) && !appl_getinfo(13, &a, &b, &c, &d))
@@ -3356,7 +3356,7 @@ static short ph_pal_ready(void)
 	ph_pal_made = 1;
 	for (ph_key = 0, i = 0; i < ph_pal.n; i++)	/* the palette's sum: its table's key */
 		ph_key = ph_key * 31 + ((long)ph_pal.rgb[i][0] << 16 | ph_pal.rgb[i][1] << 8 | ph_pal.rgb[i][2]);
-	inf_path(ph_near, sizeof(ph_near), "NEAR.DAT");
+	inf_path(ph_near, sizeof(ph_near), "near.dat");
 	return 1;
 }
 
@@ -3816,19 +3816,20 @@ static void viewer_open(short m)
 	v_ph.h = h;
 	v_ph.st = PH_ASKED;
 	/* its name and the file's proposal: the sender and the time
-	   ("Photo: Dana Cohen, 09:53", DANA0953.JPG) */
+	   ("Photo: Dana Cohen, 09:53", dana0953.jpg: a name EChat gives, in
+	   lower case, the guidelines' 6.6) */
 	when_text(g->time, t, sizeof(t), 1);
 	snprintf(v_title, sizeof(v_title), " Photo: %s, %s ", g->from[0] ? g->from : "You", t);
 	{
-		const char *f = g->from[0] ? g->from : "MINE";
+		const char *f = g->from[0] ? g->from : "mine";
 		short k, n = 0;
 		for (k = 0; f[k] && n < 4; k++)
 			if ((f[k] >= 'A' && f[k] <= 'Z') || (f[k] >= 'a' && f[k] <= 'z') || (f[k] >= '0' && f[k] <= '9'))
-				v_name[n++] = f[k] >= 'a' && f[k] <= 'z' ? f[k] - 32 : f[k];
+				v_name[n++] = f[k] >= 'A' && f[k] <= 'Z' ? f[k] + 32 : f[k];
 		for (k = 0; t[k] && n < 8; k++)
 			if (t[k] >= '0' && t[k] <= '9')
 				v_name[n++] = t[k];
-		strcpy(v_name + n, ".JPG");
+		strcpy(v_name + n, ".jpg");
 	}
 	x = desk_x + (desk_w - w) / 2;
 	y = desk_y + (desk_h - h) / 2;
@@ -5529,7 +5530,7 @@ static short crypto_ready(void)
 	done = 1;
 	set_status("Loading TLS.OVL...");
 	flush_dirty();
-	inf_path(tls_ovl_path, sizeof(tls_ovl_path), "TLS.OVL");
+	inf_path(tls_ovl_path, sizeof(tls_ovl_path), "tls.ovl");
 	err[0] = 0;
 	graf_mouse(BUSYBEE, 0);
 	crypto_ok = tls_ovl_load(err, sizeof(err)) && echat_crypto_ready();
@@ -5551,7 +5552,7 @@ static void secret_ready(void)
 {
 	if (!secret_done) {
 		char path[160];
-		inf_path(path, sizeof(path), "ECHAT.KEY");
+		inf_path(path, sizeof(path), "echat.key");
 		secret_init(path);
 		strlcpy_(echat_dir, home_dir, sizeof(echat_dir));
 		secret_done = 1;

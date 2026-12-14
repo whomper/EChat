@@ -41,7 +41,7 @@ def run(work, spec, server, transport):
     hd = os.path.join(w, "hd")
     os.makedirs(hd)
     shutil.copy(os.path.join(ROOT, "build", "atari", "TGNET.TOS"), hd)
-    shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(hd, "TLS.OVL"))
+    shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(hd, "tls.ovl"))
     with open(os.path.join(hd, "TGNET.INF"), "w", newline="") as f:
         f.write("test=1\r\ntransport=%s\r\nserver=%s\r\n" % (transport, server))
     m = machines.Machine(spec, hd)
@@ -70,12 +70,15 @@ def run(work, spec, server, transport):
         m.stop()
     if result is None:
         print("  no end: see %s" % log)
-    kept = [f for f in os.listdir(hd) if f.upper() in ("TGKEY.DAT", "ECHAT.KEY")]
+    # the key files as EChat names them (tgkey1.dat ... tgkey5.dat, echat.key: lower case, 6.6)
+    kept = [f for f in os.listdir(hd) if f.lower() == "echat.key" or
+            (f.lower().startswith("tgkey") and f.lower().endswith(".dat"))]
     print("  kept: %s" % ", ".join(sorted(kept)))
-    if result and os.path.exists(os.path.join(hd, "TGKEY.DAT")):
-        raw = open(os.path.join(hd, "TGKEY.DAT"), "rb").read()
-        result = raw.startswith(b"{E}")
-        print("  TGKEY.DAT %s" % ("encrypted ({E}...)" if result else "NOT encrypted"))
+    for f in sorted(kept):
+        if result and f.lower() != "echat.key":
+            raw = open(os.path.join(hd, f), "rb").read()
+            result = raw.startswith(b"{E}")
+            print("  %s %s" % (f, "encrypted ({E}...)" if result else "NOT encrypted"))
     return bool(result)
 
 

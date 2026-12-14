@@ -429,7 +429,7 @@ back to the chat's window. Opening another chat closes it.
 
 **File > Save photo as...** (^S, also in the photo's menu) saves the
 photo as it came, a JPEG, through the family's file dialog, proposing a
-name from the sender and the time (`DANA0953.JPG`). EChat says "Photo
+name from the sender and the time (`dana0953.jpg`). EChat says "Photo
 saved", or "Couldn't write that file. Is the disk write-protected or
 full?". Asked before the photo has come, the window's title says so
 ("Photo: Dana Cohen, 09:53 (saved when it has come)") and the dialog
@@ -593,6 +593,13 @@ keep, next to `ECHAT.PRG`:
 | `ECHAT.FNT` | the fonts the Font dialog found |
 | `ECHAT.LOG` | the quit's steps, with Options > Write a log ticked |
 | `CRASH.LOG` | what happened, should EChat crash |
+
+EChat writes these names in lower case (`echat.inf`, `tgkey1.dat`), as
+every program of the family does: on a drive of MiNT's that tells the
+cases apart (ext2), a program asking for `echat.inf` doesn't find
+`ECHAT.INF`. TOS's drives take a name in either case. After an EChat
+that wrote them in capitals, on such a drive, start afresh: delete the
+folder and install the new release.
 
 The `.DAT` files of a service are **encrypted** with `ECHAT.KEY`: a copy
 of them without that file is no use to anyone. Keep `ECHAT.KEY` to
