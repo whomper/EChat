@@ -7470,14 +7470,17 @@ static short sd_on[NSVC], sd_dsp[NSVC], sd_way[NSVC], sd_page;
 /* the page Settings opens at (Account..., the pair's alert: the service's), then 0 */
 static const char *const sd_ways[2] = { "Direct", "Gateway" };
 
+static SETTINGS *sd_s;		/* the dialog being built */
+
 static void sd_services(SETTINGS *s, short x, short y, void *user)
 {
 	short i;
 	(void)y; (void)user;
-	for (i = 0; i < nsvc; i++) {
-		set_tick(s, x, set_y(s, 3 * i), svc[i].net->title, &sd_on[i]);
-		set_text(s, x + 3, set_y(s, 3 * i + 1), svc[i].net->about);
-	}
+	/* a tick each, no line under it: what a service is, is the guide's
+	   Settings chapter's (the guidelines, 6.1: no explanations in Settings) */
+	sd_s = s;		/* (the rigs' line: sd_drawn) */
+	for (i = 0; i < nsvc; i++)
+		set_tick(s, x, set_y(s, i), svc[i].net->title, &sd_on[i]);
 }
 
 /* the services' pages, built in their order: sd_page counts them */
@@ -7486,7 +7489,6 @@ static void sd_services(SETTINGS *s, short x, short y, void *user)
    full; checked at OK (sd_check) */
 static char sd_id[16], sd_hash[40];
 static short sd_keys_svc = -1, sd_id_obj, sd_hash_obj;
-static SETTINGS *sd_s;
 
 static void sd_service(SETTINGS *s, short x, short y, void *user)
 {
@@ -7502,13 +7504,12 @@ static void sd_service(SETTINGS *s, short x, short y, void *user)
 	if (svc_keys_file(i) && sd_keys_svc < 0) {
 		sd_keys_svc = i;
 		sd_s = s;
-		set_text(s, x, set_y(s, 5), "Your own API ID and API hash, from");
-		set_text(s, x, set_y(s, 6), "my.telegram.org > API development tools:");
-		set_text(s, x, set_y(s, 8), "API ID");
-		sd_id_obj = set_long(s, x + 10, set_y(s, 8), sd_id, 12, 15, '*');
+		/* the labels only: where the pair comes from is the guide's (6.1) */
+		set_text(s, x, set_y(s, 5), "API ID");
+		sd_id_obj = set_long(s, x + 10, set_y(s, 5), sd_id, 12, 15, '*');
 		/* 4 pixels more: the frames clear of each other (EMail's a_gap) */
-		set_text(s, x, set_y(s, 9) + (4 << 8), "API hash");
-		sd_hash_obj = set_long(s, x + 10, set_y(s, 9) + (4 << 8), sd_hash, 24, 32, '*');
+		set_text(s, x, set_y(s, 6) + (4 << 8), "API hash");
+		sd_hash_obj = set_long(s, x + 10, set_y(s, 6) + (4 << 8), sd_hash, 24, 32, '*');
 	}
 }
 
@@ -7542,13 +7543,25 @@ static int sd_check(SETTINGS *s, void *user)
 	return 0;
 }
 
-/* the rigs: where the pair's fields and their page's tab are, once the
-   dialog is drawn (positions only: never what is in them) */
+static const char sd_bell_label[] = "Ring a bell for a new message";
+
+/* the rigs: where the pair's fields and their page's tab are, and
+   Notices' tab and its bell's words, once the dialog is drawn (positions
+   only: never what is in them) */
 static void sd_drawn(OBJECT *tree, short band)
 {
-	short tx, ty, ix, iy, hx, hy, ox, oy;
+	short tx, ty, ix, iy, hx, hy, ox, oy, i;
 	(void)band;
-	if (sd_keys_svc < 0 || !sd_s)
+	if (!sd_s)
+		return;
+	for (i = 1; !(tree[i - 1].ob_flags & LASTOB); i++)
+		if (tree[i].ob_type == G_STRING && tree[i].ob_spec == (long)sd_bell_label) {
+			objc_offset(tree, set_obj_tab(sd_s, nsvc + 1), &tx, &ty);
+			objc_offset(tree, i, &ix, &iy);
+			NF_LINE("ECHAT settings notices tab %d %d bell %d %d\n", tx + 8, ty + 4, ix + 8, iy + 4);
+			break;
+		}
+	if (sd_keys_svc < 0)
 		return;
 	objc_offset(tree, set_obj_tab(sd_s, sd_keys_svc + 1), &tx, &ty);
 	objc_offset(tree, sd_id_obj, &ix, &iy);
@@ -7564,10 +7577,9 @@ static short sd_bell, sd_notify, sd_muted;
 static void sd_notices(SETTINGS *s, short x, short y, void *user)
 {
 	(void)y; (void)user;
-	set_tick(s, x, set_y(s, 0), "Ring a bell for a new message", &sd_bell);
-	set_tick(s, x, set_y(s, 1), "Show a notification (BGEM.NG,", &sd_notify);
-	set_text(s, x + 3, set_y(s, 2), "where it runs)");
-	set_tick(s, x, set_y(s, 3), "Also for muted chats", &sd_muted);
+	set_tick(s, x, set_y(s, 0), sd_bell_label, &sd_bell);
+	set_tick(s, x, set_y(s, 1), "Show a notification", &sd_notify);	/* (BGEM.NG's: the guide) */
+	set_tick(s, x, set_y(s, 2), "Also for muted chats", &sd_muted);
 }
 
 static void settings_uncovered(short x, short y, short w, short h)
@@ -7584,14 +7596,11 @@ static void settings_open(void)
 	pages[0].name = "Services";
 	pages[0].build = sd_services;
 	for (i = 0; i < nsvc; i++) {
-		short n = strlen(svc[i].net->about) + 5;
 		sd_on[i] = svc[i].on;
 		sd_dsp[i] = svc[i].dsp;
 		sd_way[i] = svc[i].gateway;
 		pages[i + 1].name = svc[i].net->title;
 		pages[i + 1].build = sd_service;
-		if (n > w)
-			w = n;		/* the services' own lines on their page */
 	}
 	pages[nsvc + 1].name = "Notices";
 	pages[nsvc + 1].build = sd_notices;
@@ -7613,9 +7622,9 @@ static void settings_open(void)
 	d.pages = pages;
 	d.npages = nsvc + 2;
 	d.page_w = w;
-	d.height = nsvc * 3 + 7 > 11 ? nsvc * 3 + 7 : 11;
-	if (i < nsvc && d.height < 19)
-		d.height = 19;		/* the pair's rows under the DSP's, air above OK */
+	d.height = nsvc + 7 > 11 ? nsvc + 7 : 11;
+	if (i < nsvc && d.height < 16)
+		d.height = 16;		/* the pair's rows under the DSP's, air above OK */
 	d.first = sd_first;
 	d.check = sd_check;
 	sd_first = 0;
