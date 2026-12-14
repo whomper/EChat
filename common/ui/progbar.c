@@ -5,6 +5,7 @@
  */
 #include "gemui.h"
 #include "progbar.h"
+#include <stdlib.h>
 
 static short npen = 1, pen[PB_SHADES];
 
@@ -20,26 +21,31 @@ static long dist(const short *a, const short *b)
 	return 3 * ((long) dr * dr) + 4 * ((long) dg * dg) + 2 * ((long) db * db);	/* (pen_nearest's weights) */
 }
 
-/* the palette asked a few pens at a time (progbar_pens_step): pens 0 to
-   asked - 1, read here instead of asking the VDI again */
-static short asked, pal[256][3];
+/* the 256-colour search's state (progbar_pens on its stack; progbar_pens_step
+   in a block it allocates at its first call and frees at its end, so that an
+   app that never steps keeps no more than these two pointers) */
+typedef struct {
+	short want[PB_SHADES][3], cand[256], nc, g_rgb[3];
+	long bd[PB_SHADES];
+} SEARCH;
+typedef struct {
+	SEARCH s;
+	short asked, matched;		/* pens asked so far; candidates matched (-1: none yet) */
+	short pal[256][3];		/* pens 0 to asked - 1, read here instead of the VDI again */
+} STEP;
+static STEP *step;
 static const short (*given)[3];	/* the app's palette (progbar_pens_from) */
 
 static void color(short h, short p, short *rgb)
 {
-	if (given) {
-		rgb[0] = given[p][0];
-		rgb[1] = given[p][1];
-		rgb[2] = given[p][2];
+	const short *c = given ? given[p] : step && p < step->asked ? step->pal[p] : 0;
+	if (!c) {
+		vq_color(h, p, rgb);
 		return;
 	}
-	if (p < asked) {
-		rgb[0] = pal[p][0];
-		rgb[1] = pal[p][1];
-		rgb[2] = pal[p][2];
-		return;
-	}
-	vq_color(h, p, rgb);
+	rgb[0] = c[0];
+	rgb[1] = c[1];
+	rgb[2] = c[2];
 }
 
 /* black: the darkest of the first n pens */
@@ -69,12 +75,10 @@ static short black_pen(short h, short n)
 /* the 256-colour search (progbar_pens), in parts that progbar_pens_step
    can spread over an app's idle turns: the blue pens (cand) taken as the
    palette is asked, then the nearest to each of the ramp's steps, then
-   the picks in order. Its state is kept here between the steps */
-static short want[PB_SHADES][3], cand[256], nc, matched = -1, g_rgb[3];
-static long bd[PB_SHADES];
+   the picks in order, all in a SEARCH */
 
 /* pen p, of colour rgb, is a blue the bar can use on the ground (g_rgb) */
-static int blue(const short *rgb, short p, short ground)
+static int blue(const SEARCH *q, const short *rgb, short p, short ground)
 {
 	short mx = rgb[2], mn = rgb[0] < rgb[1] ? rgb[0] : rgb[1];
 	if (p == ground)
@@ -91,45 +95,46 @@ static int blue(const short *rgb, short p, short ground)
 	   purple in turn (EWeb's 256 colours, decided 16 Nov 2026) */
 	if (rgb[0] >= rgb[1] && rgb[0] > mx / 8)
 		return 0;
-	return dist(rgb, g_rgb) >= 3000L;	/* (too near the ground, it wouldn't show) */
+	return dist(rgb, q->g_rgb) >= 3000L;	/* (too near the ground, it wouldn't show) */
 }
 
 /* the ramp's steps, none matched yet; no blue at all: any pen but the
    ground's is a candidate (the nearest pen of any to each step) */
-static void ramp(short ground)
+static void ramp(SEARCH *q, short ground)
 {
 	short i, p;
 	for (i = 0; i < PB_SHADES; i++) {
 		int c;
 		for (c = 0; c < 3; c++)
-			want[i][c] = (short) (dark[c] + (long) (light[c] - dark[c]) * i / (PB_SHADES - 1));
-		bd[i] = 0x7fffffffL;
+			q->want[i][c] = (short) (dark[c] + (long) (light[c] - dark[c]) * i / (PB_SHADES - 1));
+		q->bd[i] = 0x7fffffffL;
 		pen[i] = -1;
 	}
-	if (nc == 0)
+	if (q->nc == 0)
 		for (p = 0; p < 256; p++)
 			if (p != ground)
-				cand[nc++] = p;
+				q->cand[q->nc++] = p;
 }
 
 /* candidate j against each step: the nearest so far kept (a sum of three
    squares: given up once its first terms are no nearer) */
-static void match(short h, short j)
+static void match(SEARCH *q, short h, short j)
 {
 	short rgb[3], i;
-	color(h, cand[j], rgb);
+	color(h, q->cand[j], rgb);
 	for (i = 0; i < PB_SHADES; i++) {
-		short dr = (short) (rgb[0] - want[i][0]), dg = (short) (rgb[1] - want[i][1]), db = (short) (rgb[2] - want[i][2]);
+		short dr = (short) (rgb[0] - q->want[i][0]), dg = (short) (rgb[1] - q->want[i][1]),
+		      db = (short) (rgb[2] - q->want[i][2]);
 		long d = 3 * ((long) dr * dr);
-		if (d >= bd[i])
+		if (d >= q->bd[i])
 			continue;
 		d += 4 * ((long) dg * dg);
-		if (d >= bd[i])
+		if (d >= q->bd[i])
 			continue;
 		d += 2 * ((long) db * db);	/* (dist's) */
-		if (d < bd[i]) {
-			bd[i] = d;
-			pen[i] = cand[j];
+		if (d < q->bd[i]) {
+			q->bd[i] = d;
+			pen[i] = q->cand[j];
 		}
 	}
 }
@@ -163,9 +168,17 @@ static void order(short h)
 		pen[npen++] = 1;
 }
 
+static void step_end(void)
+{
+	free(step);
+	step = 0;
+}
+
 void progbar_pens(short h, short ground)
 {
 	short g[3], rgb[3], p, j;
+	if (step)
+		step_end();	/* (a step's search, if one was going on, starts again) */
 	color(h, ground, g);
 	if (planes == 8) {
 		/* 256 colours: each of PB_SHADES steps is the pen nearest to its blue
@@ -176,16 +189,17 @@ void progbar_pens(short h, short ground)
 		   band, not "more blue than green": in a coarse palette the teals and
 		   purples next to it made the steps jump (EPDF's shots, 3 Nov 2026).
 		   The picks are sorted dark to light, each pen once. */
-		g_rgb[0] = g[0], g_rgb[1] = g[1], g_rgb[2] = g[2];
-		nc = 0;
+		SEARCH q;
+		q.g_rgb[0] = g[0], q.g_rgb[1] = g[1], q.g_rgb[2] = g[2];
+		q.nc = 0;
 		for (p = 0; p < 256; p++) {
 			color(h, p, rgb);
-			if (blue(rgb, p, ground))
-				cand[nc++] = p;
+			if (blue(&q, rgb, p, ground))
+				q.cand[q.nc++] = p;
 		}
-		ramp(ground);
-		for (j = 0; j < nc; j++)
-			match(h, j);
+		ramp(&q, ground);
+		for (j = 0; j < q.nc; j++)
+			match(&q, h, j);
 		order(h);
 	} else if (planes == 4) {
 		/* 16 colours: pens 1 to 15 in order, less any the ground's
@@ -204,8 +218,6 @@ void progbar_pens(short h, short ground)
 		npen = 1;
 		pen[0] = black_pen(h, planes < 4 ? (short) (1 << planes) : 16);
 	}
-	asked = 0;		/* (a step's search, if one was going on, starts again) */
-	matched = -1;
 }
 
 int progbar_pens_step(short h, short ground, short n)
@@ -215,31 +227,36 @@ int progbar_pens_step(short h, short ground, short n)
 		progbar_pens(h, ground);	/* (16 pens at most) */
 		return 1;
 	}
-	if (asked == 0) {
-		vq_color(h, ground, g_rgb);
-		nc = 0;
-		matched = -1;
+	if (!step) {
+		if ((step = (STEP *) malloc(sizeof(STEP))) == 0) {
+			progbar_pens(h, ground);	/* (no memory for the parts: at once) */
+			return 1;
+		}
+		vq_color(h, ground, step->s.g_rgb);
+		step->s.nc = 0;
+		step->asked = 0;
+		step->matched = -1;
 	}
 	/* n pens asked, each a candidate or not */
-	for (; n > 0 && asked < 256; n--, asked++) {
-		vq_color(h, asked, pal[asked]);
-		if (blue(pal[asked], asked, ground))
-			cand[nc++] = asked;
+	for (; n > 0 && step->asked < 256; n--, step->asked++) {
+		short *c = step->pal[step->asked];
+		vq_color(h, step->asked, c);
+		if (blue(&step->s, c, step->asked, ground))
+			step->s.cand[step->s.nc++] = step->asked;
 	}
-	if (asked < 256)
+	if (step->asked < 256)
 		return 0;
-	if (matched < 0) {
-		ramp(ground);
-		matched = 0;
+	if (step->matched < 0) {
+		ramp(&step->s, ground);
+		step->matched = 0;
 	}
 	/* then n candidates matched a call */
-	for (k = n > 0 ? n : 1; k > 0 && matched < nc; k--, matched++)
-		match(h, matched);
-	if (matched < nc)
+	for (k = n > 0 ? n : 1; k > 0 && step->matched < step->s.nc; k--, step->matched++)
+		match(&step->s, h, step->matched);
+	if (step->matched < step->s.nc)
 		return 0;
 	order(h);		/* (from what was asked: no VDI call) */
-	asked = 0;
-	matched = -1;
+	step_end();
 	return 1;
 }
 
