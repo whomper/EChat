@@ -7,7 +7,9 @@
 #include "tg_link.h"
 
 #define BUFSZ (MTP_MAXPACKET + 1024)
-#define TIMEOUT_MS 60000UL
+/* how long a line may bring nothing: 60 s (the itest's live harness lowers it) */
+unsigned long tg_link_timeout = 60000UL;
+#define TIMEOUT_MS tg_link_timeout
 
 static uint32_t le32(const unsigned char *p)
 {
@@ -136,8 +138,15 @@ static int opened(TG_LINK *l)
 	if (l->sock < 0)
 		return fail(l, "Telegram's data centre doesn't answer"), 0;
 	l->started = 0;
-	l->t_last = l->h->ms();
+	l->t_last = l->t_open = l->t_expect = l->h->ms();
 	return 1;
+}
+
+void tg_link_expect(TG_LINK *l, int on)
+{
+	if (on && !l->expect)
+		l->t_expect = l->h->ms();
+	l->expect = on;
 }
 
 /* bytes given to the socket in one step: STiNG's TCP_send takes about 15 us
@@ -191,6 +200,7 @@ static int tcp_step(TG_LINK *l)
 			break;
 		l->in_n += (size_t)k;
 		l->t_last = now;
+		l->t_expect = now;
 		/* the newest packet's length is checked as soon as it is in */
 		if (l->in_n >= 4) {
 			len = le32(l->in);
@@ -353,5 +363,13 @@ int tg_link_step(TG_LINK *l)
 		return r;
 	if ((l->http_busy || (l->out_packets && l->sock >= 0)) && l->h->ms() - l->t_last > TIMEOUT_MS)
 		return fail(l, "Telegram stopped answering");
+	/* TCP: an answer due (tg_link_expect) and nothing come for the
+	   timeout. Without this a line that took the bytes and brought
+	   nothing back (a connection never made, a port closed on the way)
+	   left "Connecting to Telegram..." on the screen for good, with
+	   nothing said (EChat 0.2) */
+	if (l->kind != LINK_HTTP && l->expect && l->sock >= 0 && l->h->ms() - l->t_expect > TIMEOUT_MS)
+		return fail(l, l->in_n || l->t_expect != l->t_open ? "Telegram doesn't answer" :
+			    "Telegram's data centre doesn't answer");
 	return 0;
 }

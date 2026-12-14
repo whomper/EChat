@@ -30,6 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../../src/net/net.h"
+#include "../../src/net/telegram/tg_link.h"
 
 static unsigned long ms_now(void)
 {
@@ -427,6 +428,9 @@ int main(int argc, char **argv)
 	int bad = 0;
 	server = argc > 1 ? argv[1] : "149.154.167.40";
 	/* a DC 2 number, or with MTPLIVE_DC3=1 a DC 3 one: Telegram moves EChat there */
+	setvbuf(stdout, 0, _IOLBF, 0);	/* each line as it comes: a run the itest ends keeps them */
+	if (getenv("MTPLIVE_TIMEOUT_MS"))	/* the itest's silent line: the wait shortened */
+		tg_link_timeout = strtoul(getenv("MTPLIVE_TIMEOUT_MS"), 0, 10);
 	by_pw = getenv("MTPLIVE_PW") && getenv("MTPLIVE_PW")[0] == '1';
 	/* MTPLIVE_PW=1: a number whose account has a password (the stand-in's 99966 X 9yyy) */
 	snprintf(phone, sizeof phone, "99966%c%s%03d", getenv("MTPLIVE_DC3") ? '3' : '2', by_pw ? "9" : "1",

@@ -59,6 +59,37 @@ print("itest qr: %s" % ("PASS" if ok else "FAIL"))
 if not ok:
     print(r.stdout + r.stderr)
 bad += not ok
+# a line that takes the bytes and brings nothing back (EChat 0.2 stayed on "Connecting to Telegram..."
+# for good, saying nothing): after the wait, an error naming it, and the adapter tries again
+import socket, threading
+silent = socket.socket()
+silent.bind(("127.0.0.1", 0))
+silent.listen(4)
+held = []
+def swallow():
+    while True:
+        try:
+            c, _ = silent.accept()
+        except OSError:
+            return
+        held.append(c)
+        threading.Thread(target=lambda c=c: [c.recv(65536) for _ in iter(int, 1)], daemon=True).start()
+threading.Thread(target=swallow, daemon=True).start()
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_TIMEOUT_MS="2000")
+env.pop("TG_API_ID", None)
+p = subprocess.Popen([sys.argv[1], "127.0.0.1:%d" % silent.getsockname()[1]], env=env, stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT, text=True)
+try:
+    out = p.communicate(timeout=12)[0]
+except subprocess.TimeoutExpired:
+    p.kill()
+    out = p.communicate()[0]
+silent.close()
+ok = "doesn't answer" in out and "Offline: trying again" in out
+print("itest a line that never answers: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(out)
+bad += not ok
 # the line lost once, as Ann's chat is asked for: tried again after a pause, the call sent again, all as before;
 # and a photo's file reference expired once: its message asked for again, the photo whole
 standin.DROP[0], standin.PHOTO_FAIL[0] = 1, 1

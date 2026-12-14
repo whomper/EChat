@@ -1,0 +1,41 @@
+09:14:58.00 start -- EChat 0.2, 2026-12-14 09:14:58
+09:14:58.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+09:14:58.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
+09:15:13.27 TLS -- the DSP passed its self-test
+09:15:13.38 TLS -- RSA-2048 signature on the DSP, 100 ms (100 ms working, 0 turns 0 ms)
+09:15:13.58 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:15:15.36 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:15:17.03 net -- auth key made with DC 2: id c245781a02f7a7c2, clock off by 0 s
+09:15:17.03 net -- DC 2's key took 18130 ms
+09:15:34.48 net -- rpc_error 400 PHONE_CODE_INVALID
+09:15:59.01 net -- a file connection to DC 1
+09:15:59.04 Photo -- PIC.OVL loaded
+09:16:05.74 TLS -- RSA-2048 signature on the DSP, 100 ms (100 ms working, 0 turns 0 ms)
+09:16:05.95 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:16:07.75 TLS -- RSA-2048 signature on the 68030 (DSP busy), 5 ms
+09:16:09.43 net -- auth key made with DC 1: id aa781664007a85f1, clock off by 0 s
+09:16:09.43 net -- DC 1's key took 10265 ms
+09:16:09.95 net -- the file connection is authorized
+09:17:16.60 net -- the file connection: Telegram doesn't answer
+09:19:34.00 start -- EChat 0.2, 2026-12-14 09:19:34
+09:19:34.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+09:19:34.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
+09:20:04.00 start -- EChat 0.2, 2026-12-14 09:20:04
+09:20:04.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+09:20:04.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
+09:20:27.13 TLS -- the DSP passed its self-test
+09:20:27.24 TLS -- RSA-2048 signature on the DSP, 100 ms (100 ms working, 0 turns 0 ms)
+09:20:27.42 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:20:29.22 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:20:30.89 net -- auth key made with DC 2: id fe7942a4b0a7b3f2, clock off by 0 s
+09:20:30.89 net -- DC 2's key took 25990 ms
+09:21:06.00 start -- EChat 0.2, 2026-12-14 09:21:06
+09:21:06.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+09:21:06.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
+09:21:51.92 TLS -- the DSP passed its self-test
+09:21:52.03 TLS -- RSA-2048 signature on the DSP, 100 ms (100 ms working, 0 turns 0 ms)
+09:21:52.25 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:21:54.04 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:21:55.73 net -- auth key made with DC 2: id 36880a524ddf672d, clock off by -1 s
+09:21:55.73 net -- DC 2's key took 48830 ms
+09:22:00.20 net -- rpc_error 401 SESSION_PASSWORD_NEEDED
