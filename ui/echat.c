@@ -6860,10 +6860,11 @@ static void context_menu(short i, short x, short y)
 	chat_menu[0] = "Open";
 	chat_menu[1] = "Mark as read";
 	/* Mute and Pin to top ticked as the chat is, as the Chat menu has
-	   them (D14); greyed while its service can't (popup.c's label is
-	   greyed or ticked, not both) */
-	chat_menu[2] = !can ? "~Mute" : items[i].muted ? "\x08" "Mute" : "Mute";
-	chat_menu[3] = !can ? "~Pin to top" : items[i].pinned ? "\x08" "Pin to top" : "Pin to top";
+	   them (D14); greyed while its service can't, the tick kept
+	   (popup.c's "~\x08": greyed and ticked, as the menu bar shows it) */
+	chat_menu[2] = items[i].muted ? (can ? "\x08" "Mute" : "~\x08" "Mute") : can ? "Mute" : "~Mute";
+	chat_menu[3] = items[i].pinned ? (can ? "\x08" "Pin to top" : "~\x08" "Pin to top") :
+		       can ? "Pin to top" : "~Pin to top";
 	NF_LINE("ECHAT chat menu %s %s\n", items[i].id, can ? "can mute" : "can't mute");
 	list_hold++;			/* its rows stay where they are */
 	set_menu_target(i);		/* highlight the item before the menu opens */
