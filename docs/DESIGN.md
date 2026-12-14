@@ -273,6 +273,8 @@ The DSP doesn't help much: 64-bit words take three of its 24-bit words, and PBKD
   10 MB are refused. `upload.saveFilePart(file_id, part, bytes)` sends parts of 32 KB, read from disk a part at a
   time (G 6.5). Then `messages.sendMedia(inputMediaUploadedPhoto(inputFile(id, parts, name, "")), caption,
   random_id)`. Telegram makes the sizes itself.
+  A `.JPG`, `.JPEG` or `.PNG` handed over by VA_START or dropped on the window (`AP_DRAGDROP`'s `ARGS`, G 4.1, 4.2,
+  as ClaudeST's) is sent the same way to the open chat; another file gets a stop alert saying what EChat sends.
 - **Saving.** **File > Save photo as…** (^S) saves the original JPEG through `filepick_save`.
 
 ### 3.6 FLOOD_WAIT and the other limits
