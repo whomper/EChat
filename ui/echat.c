@@ -360,6 +360,7 @@ static struct {
 } shown[SHOWN_MAX];
 static short text_diff;			/* draw_text: rows as shown are left alone */
 static short pending_scroll;		/* lines auto-scrolled since last redraw */
+#define MSG_REDRAW_TAG "message redraw"	/* (tests/hatari/speed.py's REDRAW_TAG) */
 static short scroll_diff;		/* render_pane's scroll: blitted, then every row compared */
 
 /* the services (src/net/nets.c's ecn_nets[]): each one switched on in
@@ -2244,6 +2245,8 @@ static void flush_dirty(void)
 		return;
 	}
 	if (pending_scroll) {
+		if (scroll_diff)	/* a message come: the pane's redraw, drawn whole (the speed rig's line of its own) */
+			aes_profile_tag(MSG_REDRAW_TAG);
 		if ((text_dirty_row > 0 || scroll_diff) && blit_scroll(pending_scroll)) {
 			short keep = rows - pending_scroll - 1;
 			if (scroll_diff)

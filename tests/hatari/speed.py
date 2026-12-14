@@ -69,6 +69,12 @@ CHANGED = 2000
 # every overlay's first load in the family, it is one stretch: reported on
 # a line of its own, not held to a sliced job's turns (decided 13 Dec 2026)
 LOAD_TAG = "photo PIC.OVL load"
+# a message come at the chat's end: the pane scrolled, its new rows and the
+# layout, one redraw drawn whole (the guidelines' 4 Nov 2026 rule: a redraw
+# of 300 ms or less isn't sliced). Tagged so by EChat's render_pane; the sent
+# photo's redraw is reported on its own line at a window's time, not among
+# the photo's turns (decided 14 Dec 2026)
+REDRAW_TAG = "message redraw"
 
 FIRST = ["Alma", "Ben", "Cleo", "Dov", "Eli", "Fay", "Gil", "Hana", "Ivo", "Jo"]
 LAST = ["Adler", "Brook", "Cole", "Dorn", "Ellis", "Frost", "Grey", "Hale"]
@@ -350,10 +356,13 @@ def run(work, spec, display, port):
             if cut >= 0 and r.results[-1][0].endswith(": its turns"):
                 import re
                 up = [int(g) for g in re.findall(r"AESGAP (\d+) ms", new[:cut])][1:]
-                after = [int(g) for g in re.findall(r"AESGAP (\d+) ms", new[cut:])]
+                gaps = re.findall(r"AESGAP (\d+) ms ([^\r\n]*)", new[cut:])
+                after = [int(g) for g, tag in gaps if tag != REDRAW_TAG]
+                redraw = [int(g) for g, tag in gaps if tag == REDRAW_TAG]
                 what, _, budget = r.results.pop()
                 r.results.append((what, max(up) if up else 0, budget))
                 r.results.append(("the sent photo shown: its turns", max(after) if after else 0, budget))
+                r.results.append(("the sent photo shown: the redraw", max(redraw) if redraw else 0, speed.WINDOW))
         else:
             ru.faults.append("Send photo: the service can't send photos")
         bad = r.report()
