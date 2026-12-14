@@ -235,6 +235,7 @@ QR_HOME = [2]
 # (naming its msg_id, a container's where it is in one) and must come again
 SALT_AT_PART = [None]
 DROP = [0]
+SLOW = [0.0]            # >0: the next right auth.signIn answered that many seconds late (pings answered meanwhile)
 FLOOD = [0]             # >0: that many sendCode calls answered FLOOD_WAIT_2
 PHOTO_FAIL = [0]        # >0: that many getFile calls answered FILE_REFERENCE_EXPIRED              # >0: that many getHistory calls end the TCP connection unanswered (a lost line)           # the QR account's DC (itest sets 3: the sign-in moves there)
 # photos, by message: Dana's picture of the stand (STANDIN_PROG=1: its 'm' progressive too, as
@@ -643,10 +644,16 @@ class Session:
         self.out = []               # (content?, body)
         self.seq = 0
         self.waiting = False        # an http_wait outstanding
+        self.later = []             # (when, (content?, body)): answers held back (SLOW)
+        self.delay = 0.0            # the next result held back this long
 
     def result(self, req, body, pack=True):
         if pack and len(body) > 300:    # as Telegram does: a big answer gzip_packed
             body = i32(0x3072cfa1) + tlbytes(gzip.compress(body))
+        if self.delay:
+            self.later.append((time.time() + self.delay, (True, i32(C["rpc_result"]) + i64(req) + body)))
+            self.delay = 0.0
+            return
         self.out.append((True, i32(C["rpc_result"]) + i64(req) + body))
 
     def error(self, req, code, text):
@@ -718,6 +725,9 @@ class Session:
                 if code != code_for(phone):
                     self.error(mid, 400, "PHONE_CODE_INVALID")
                     return
+                if SLOW[0]:
+                    self.delay, SLOW[0] = SLOW[0], 0.0
+                    self.dc.calls.append(("slow", self.delay))
                 if len(phone) > 6 and phone.startswith("99966") and phone[6] == "9":
                     # a password-protected account: signed in only after auth.checkPassword
                     self.dc.accounts.setdefault(phone, dict(id=1500, first="Ada", last="Locked"))
@@ -1060,6 +1070,9 @@ class Session:
     def flush(self):
         """what waits, as one packet (a container when there are several)"""
         with self.dc.lock:
+            now = time.time()
+            self.out += [m for t, m in self.later if t <= now]
+            self.later = [(t, m) for t, m in self.later if t > now]
             out, self.out = self.out, []
         if not out:
             return []

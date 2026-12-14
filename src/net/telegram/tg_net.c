@@ -2656,7 +2656,7 @@ static int conn_step(ECN *n, CONN *c, unsigned ms)
 	{
 		/* an answer due: the key exchange's step, or a call not yet
 		   answered (tg_link's timeout; an ack has none) */
-		int i, due = c->state == S_KEY;
+		int i, due = c->state == S_KEY ? 2 : 0;
 		for (i = 0; i < REQS && !due; i++)
 			due = c->req[i].kind != R_NONE;
 		tg_link_expect(&c->l, due);
@@ -2668,6 +2668,18 @@ static int conn_step(ECN *n, CONN *c, unsigned ms)
 		}
 		conn_failed(n, c, c->l.why);
 		return -1;
+	}
+	if (c->l.probe_due) {
+		/* a long silence while an answer is due (tg_link_step): a ping,
+		   which a live server answers at once */
+		unsigned char b[16];
+		TLW w;
+		c->l.probe_due = 0;
+		tlw_init(&w, b, sizeof b);
+		tlw_int(&w, (uint32_t)TL_ping_delay_disconnect);
+		tlw_long(&w, 0x41455241ULL);		/* "AERA" */
+		tlw_int(&w, 75);
+		send_req(c, R_PING, b, tlw_len(&w));
 	}
 	if (c->state == S_KEY)
 		key_slices(n, c, ms ? ms : 20);

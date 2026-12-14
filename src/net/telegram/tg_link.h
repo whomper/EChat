@@ -45,7 +45,9 @@ typedef struct {
 	long http_len;			/* its Content-Length; -1 until the headers are in */
 	int http_status;
 	unsigned long t_last;		/* ms of the last byte either way, for the timeout */
-	int expect;			/* TCP: an answer is due (tg_link_expect: a call, a key step) */
+	int expect;			/* TCP: an answer is due (tg_link_expect): 1 a call, 2 a key step */
+	int probed;			/* TCP: the silence's ping asked (1), until a byte comes */
+	int probe_due;			/* TCP: the owner is to send a ping now (tg_net), then clears it */
 	unsigned long t_expect;		/* TCP: ms since which nothing came while one was due */
 	unsigned long t_open;		/* ms the socket opened */
 	unsigned long n_out, n_in;	/* bytes sent and received on this socket (the log) */
