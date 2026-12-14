@@ -160,6 +160,7 @@ static int opened(TG_LINK *l)
 		return fail(l, "Telegram's data centre doesn't answer"), 0;
 	l->started = 0;
 	l->t_last = l->t_open = l->t_expect = l->h->ms();
+	l->probed = l->probe_due = 0;
 	l->n_out = l->n_in = 0;
 	l->got_any = 0;
 	return 1;
@@ -167,8 +168,10 @@ static int opened(TG_LINK *l)
 
 void tg_link_expect(TG_LINK *l, int on)
 {
-	if (on && !l->expect)
+	if (on && !l->expect) {
 		l->t_expect = l->h->ms();
+		l->probed = 0;
+	}
 	l->expect = on;
 }
 
@@ -231,6 +234,7 @@ static int tcp_step(TG_LINK *l)
 		}
 		l->t_last = now;
 		l->t_expect = now;
+		l->probed = 0;
 		/* the newest packet's length is checked as soon as it is in */
 		if (l->in_n >= 4) {
 			len = le32(l->in);
@@ -415,9 +419,21 @@ int tg_link_step(TG_LINK *l)
 	   timeout. Without this a line that took the bytes and brought
 	   nothing back (a connection never made, a port closed on the way)
 	   left "Connecting to Telegram..." on the screen for good, with
-	   nothing said (EChat 0.2) */
-	if (l->kind != LINK_HTTP && l->expect && l->sock >= 0 && l->h->ms() - l->t_expect > TIMEOUT_MS)
+	   nothing said (EChat 0.2). A call's silence first asks the owner for
+	   a ping (probe_due), which a live server always answers, and fails
+	   only when a quarter of the time more brings nothing: an answer slow
+	   to come is not a dead line (a stalled hop, a server that takes its
+	   time). The key exchange's silence fails at once: no ping without a key */
+	if (l->kind != LINK_HTTP && l->expect && l->sock >= 0 &&
+	    l->h->ms() - l->t_expect > (l->probed ? TIMEOUT_MS / 4 : TIMEOUT_MS)) {
+		if (l->expect == 1 && !l->probed) {
+			l->probed = l->probe_due = 1;
+			l->t_expect = l->h->ms();
+			say(l, "nothing for %lu s while an answer is due: a ping asked", TIMEOUT_MS / 1000);
+			return 0;
+		}
 		return fail(l, l->in_n || l->t_expect != l->t_open ? "Telegram doesn't answer" :
 			    "Telegram's data centre doesn't answer");
+	}
 	return 0;
 }

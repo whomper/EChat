@@ -205,6 +205,9 @@ static int run(const char *what, unsigned long limit_ms)
 	int online = 0, done = 0, steps = 0;
 	unsigned long listed = 0;
 	int phase = 0;
+	int think_ask = 0;		/* MTPLIVE_THINK_MS: an answer held back */
+	const char *think_give = 0;
+	unsigned long think_at = 0;
 	/* nothing more for this long: on HTTP a call may wait behind the long poll */
 	unsigned long quiet = h_setting("transport")[0] == 'h' ? 6000 : 1500;
 	printf("%s\n", what);
@@ -213,6 +216,13 @@ static int run(const char *what, unsigned long limit_ms)
 		last = ms_now();
 		t->step(n, 20);
 		steps++;
+		if (think_give && ms_now() - think_at >= strtoul(getenv("MTPLIVE_THINK_MS"), 0, 10)) {
+			/* the user's answer, after a while to think (MTPLIVE_THINK_MS) */
+			printf("  sign-in answered after %lu ms of thinking\n", ms_now() - think_at);
+			if (t->sign_in(n, think_ask, think_give) != ECN_OK)
+				printf("  sign_in refused\n");
+			think_give = 0;
+		}
 		if (ms_now() - last > longest)
 			longest = ms_now() - last;
 		while (t->poll(n, &ev)) {
@@ -374,7 +384,11 @@ static int run(const char *what, unsigned long limit_ms)
 				if (give) {
 					printf("  sign-in asks for step %d (%s) at %lu ms: %s\n", ev.ask, ev.hint, ms_now(),
 					       ev.ask == ECN_ASK_PHONE ? "a test number" : give);
-					if (t->sign_in(n, ev.ask, give) != ECN_OK)
+					if (getenv("MTPLIVE_THINK_MS") && ev.ask == ECN_ASK_CODE) {
+						think_ask = ev.ask;
+						think_give = give;
+						think_at = ms_now();
+					} else if (t->sign_in(n, ev.ask, give) != ECN_OK)
 						printf("  sign_in refused\n");
 				}
 			}
