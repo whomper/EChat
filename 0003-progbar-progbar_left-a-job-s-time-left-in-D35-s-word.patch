@@ -1,0 +1,137 @@
+From 0fe4f46479cca9acdd9847e09aca7bf8453e237b Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Mon, 14 Dec 2026 14:57:51 +0000
+Subject: [PATCH 3/4] progbar: progbar_left, a job's time left in D35's words
+
+D35 (9 Nov 2026) set one time-left format for every job: "2 min left",
+"20 s left", "3 h left", as EPDF's status bar writes them. No shared code
+wrote it: progbar.c and statbar.c draw the bar and the words they are
+given, and the words are each app's (EPDF's eta_words in
+src/gem/textwin.c, EWeb's ui/win.c), so a new job copied EPDF's rounding
+by hand (EChat's password check did).
+
+progbar_left(out, size, secs) writes it: from an hour "N h left"
+(rounded to the nearest hour), from a minute "N min left" (to the
+nearest minute), else "N s left" in steps of 5, rounded up, 5 at the
+least; 0 seconds (nothing known yet) is "". No printf: digits by hand.
+Last in progbar.c, which every app with the bar links already.
+
+Who uses it: EChat (its two-step password's box). D35 names the apps
+whose time-left words change to this format: EFTP (its "2:10 left"),
+EContact (its "About 4 minutes left"), EUpdate and EConvert; they would
+call it when they next draw a job. EPDF and EWeb keep their own words
+until they next touch them; whether their rounding is exactly this one
+can't be checked here (their sources aren't in this repo): it is
+EChat's copy of EPDF's eta_words.
+
+tests/progbar: progbar_left at each step and edge (0, 4, 5, 6, 59, 60,
+89, 90, 3599, 3600, 5399, 5400 seconds, a huge one), cut to the room it
+has, no room; 105 checks, all passed. PRBTEST.PRG builds with no
+warnings.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/tests/progbar/test_progbar.c | 23 +++++++++++++++++
+ common/ui/progbar.c                 | 38 +++++++++++++++++++++++++++++
+ common/ui/progbar.h                 |  6 +++++
+ 3 files changed, 67 insertions(+)
+
+diff --git a/common/tests/progbar/test_progbar.c b/common/tests/progbar/test_progbar.c
+index 13d11d0..db68035 100644
+--- a/common/tests/progbar/test_progbar.c
++++ b/common/tests/progbar/test_progbar.c
+@@ -340,6 +340,29 @@ int main(void)
+ 	progbar_fill(1, 0, 0, 100, 4, 0, PB_FULL);
+ 	check(cur_interior == 2 && cur_color == 7 && cur_style == 3 && cur_mode == 2 && cur_perim == 1,
+ 	      "the fill's interior, colour, style, mode and perimeter as the app left them");
++
++	/* the time left in D35's words, rounded as EPDF's eta_words */
++	{
++		static const struct { unsigned long s; const char *w; } t[] = {
++			{ 0, "" }, { 1, "5 s left" }, { 4, "5 s left" }, { 5, "5 s left" }, { 6, "10 s left" },
++			{ 59, "60 s left" }, { 60, "1 min left" }, { 89, "1 min left" }, { 90, "2 min left" },
++			{ 1380, "23 min left" }, { 3599, "60 min left" }, { 3600, "1 h left" }, { 5399, "1 h left" },
++			{ 5400, "2 h left" }, { 4000000000UL, "1111111 h left" },
++		};
++		char out[24], msg[80];
++		unsigned k;
++		short n;
++		for (k = 0; k < sizeof t / sizeof t[0]; k++) {
++			memset(out, 'x', sizeof out);
++			n = progbar_left(out, sizeof out, t[k].s);
++			snprintf(msg, sizeof msg, "progbar_left(%lu): \"%s\", got \"%s\"", t[k].s, t[k].w, out);
++			check(!strcmp(out, t[k].w) && n == (short)strlen(t[k].w), msg);
++		}
++		n = progbar_left(out, 6, 1380);
++		check(n == 5 && !strcmp(out, "23 mi"), "progbar_left: cut to the room it has");
++		out[0] = 'x';
++		check(progbar_left(out, 0, 60) == 0 && out[0] == 'x', "progbar_left: no room, nothing written");
++	}
+ 	printf("progbar: %d checks, %s\n", checks, fails ? "FAILED" : "all passed");
+ 	return fails != 0;
+ }
+diff --git a/common/ui/progbar.c b/common/ui/progbar.c
+index 5647154..c1f9477 100644
+--- a/common/ui/progbar.c
++++ b/common/ui/progbar.c
+@@ -319,3 +319,41 @@ void progbar_pens_from(short ground, const short (*palette)[3])
+ 	progbar_pens(0, ground);	/* (no VDI call: h unused) */
+ 	given = 0;
+ }
++
++/* (last in the file: an app that starts calling it moves nothing else of progbar.o) */
++short progbar_left(char *out, short size, unsigned long secs)
++{
++	char t[24], d[12];
++	const char *unit;
++	unsigned long v;
++	short n = 0, k = 0;
++	if (size <= 0)
++		return 0;
++	if (!secs) {
++		out[0] = 0;
++		return 0;
++	}
++	if (secs >= 3600) {
++		v = (secs + 1800) / 3600;
++		unit = " h left";
++	} else if (secs >= 60) {
++		v = (secs + 30) / 60;
++		unit = " min left";
++	} else {
++		v = secs < 5 ? 5 : (secs + 4) / 5 * 5;
++		unit = " s left";
++	}
++	do
++		d[k++] = (char)('0' + v % 10);
++	while ((v /= 10) && k < (short)sizeof(d));
++	while (k)
++		t[n++] = d[--k];
++	while (*unit)
++		t[n++] = *unit++;
++	if (n > size - 1)
++		n = size - 1;
++	for (k = 0; k < n; k++)
++		out[k] = t[k];
++	out[n] = 0;
++	return n;
++}
+diff --git a/common/ui/progbar.h b/common/ui/progbar.h
+index 421edab..f7a5898 100644
+--- a/common/ui/progbar.h
++++ b/common/ui/progbar.h
+@@ -48,4 +48,10 @@ short progbar_pen(short i);
+    0 to 1000): the search alone, no vq_color call */
+ void progbar_pens_from(short ground, const short (*palette)[3]);
+ 
++/* the time left in a job's words (D35, EPDF's): "3 h left" from an hour
++   on, "2 min left" from a minute, else "20 s left" in steps of 5 (5 at
++   the least), each rounded as EPDF's eta_words; secs 0, nothing known:
++   "". Into out (size bytes, cut to fit); the words' length */
++short progbar_left(char *out, short size, unsigned long secs);
++
+ #endif
+-- 
+2.43.0
+

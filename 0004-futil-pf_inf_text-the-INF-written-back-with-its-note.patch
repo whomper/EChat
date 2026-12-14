@@ -1,0 +1,490 @@
+From c9d0f99720a5e863b678b86f5f47feb411e82968 Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Mon, 14 Dec 2026 15:02:54 +0000
+Subject: [PATCH 4/4] futil: pf_inf_text, the INF written back with its notes
+ kept
+
+Guidelines 6.1: the program writes NAME.INF back keeping comments and
+unknown lines, an empty line after each setting, and writes it only when
+a setting changed. futil.c had the safe write (pf_save) and the read
+(pf_load) but nothing that kept the notes: each app wrote its own merge.
+EChat's (its config_text, e0f4066b4 "ECHAT.INF through futil.c, its
+notes and lines kept in place") is made general here, as futil's own
+writer, so no second copy is made in another file.
+
+pf_inf_text(&inf, old, len, &n) gives the INF's new text, made from the
+old one with the app's sections and settings (PF_INF in the new
+futil.h; the whole-file calls stay declared in each app's plat.h):
+- notes, empty lines, unknown lines and other programs' sections stay
+  where they are, as they were, their line ends too (CR/LF or LF);
+- the app's settings get "NAME=value" for their value now (names in any
+  case; a second line of the same name goes);
+- a line the app's drop() names is never written back (EChat's API pair,
+  kept encrypted);
+- a section's old heading can be written by its new name ([NETWORK]);
+- a setting the file lacks is added at the end of its section, its note
+  before it and an empty line after; a section the file lacks, at the
+  end; without a file, the app's head and every section.
+The app compares the text with the old one and calls pf_save only when
+it differs (6.1: nothing changed writes nothing). Values up to 159
+characters. No printf (futil.c links with plat.h alone); last in the
+file with its helpers.
+
+Who uses it: EChat, in place of its config_text, the same bytes out
+(checked on the build machine against the old code: 200000 random INFs,
+setting states and service counts, and each one's own text again: none
+differ). No other app calls it yet: every app writes its INF with its
+own merge (ECal's, EContact's, EMail's, EFTP's, EUpdate's, EWeb's...),
+whose sources aren't in this repo; they can move to it when they next
+move their settings (6.1's WINDOW=, PANES= and FONT= keys).
+
+tests/futil: a stand-in app of two sections: a file made new, its own
+text again unchanged, a value changed alone, a missing setting and
+section added, an old heading renamed, a dropped line, a second line,
+LF ends, lines before any section; 34 checks, 0 failed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/README.md                |   2 +-
+ common/src/futil.c              | 188 ++++++++++++++++++++++++++++++++
+ common/src/futil.h              |  57 ++++++++++
+ common/tests/futil/Makefile     |   6 +-
+ common/tests/futil/test_futil.c |  98 +++++++++++++++++
+ 5 files changed, 347 insertions(+), 4 deletions(-)
+ create mode 100644 common/src/futil.h
+
+diff --git a/common/README.md b/common/README.md
+index 8840719..472ee08 100644
+--- a/common/README.md
++++ b/common/README.md
+@@ -32,7 +32,7 @@ These files were the same code in ECal, EContact, EMail and EFTP when they moved
+ |---|---|---|
+ | `atari/` | `link.ld`, `nf.S`, `sting.S`, `dsprsa.c/.h` | linker script; NatFeats; STinG's calling glue; RSA on the Falcon's DSP |
+ | `atari/include/` | `ctype.h` `limits.h` `stdio.h` `string.h` `strings.h` | the parts of the freestanding C library headers every app shares |
+-| `src/` | `bidi.c/.h`, `ctime.c/.h`, `futil.c`, `secret.c/.h` | Hebrew right-to-left layout; dates and times; safe file writes (`pf_save` writes `NAME.IN$` and renames it over `NAME.INF`; `tests/futil`); password encryption |
++| `src/` | `bidi.c/.h`, `ctime.c/.h`, `futil.c`, `secret.c/.h` | Hebrew right-to-left layout; dates and times; safe file writes (`pf_save` writes `NAME.IN$` and renames it over `NAME.INF`; `tests/futil`) and the INF made again with its notes and unknown lines kept (`pf_inf_text`, `futil.h`; guidelines 6.1); password encryption |
+ | `ui/` | `dsp.c` | checks the DSP and turns it on for a Direct connection |
+ | `dsp/` | `rsa.a56`, `rsa_prog.h`, `mkh.py` | the DSP program (source, and as a C array); `ec.a56` since 18 Oct 2026, `jpeg.a56` since 20 Oct 2026, `dither.a56` since 21 Oct 2026 (below) |
+ | `tools/` | `elf2tos.py`, `mkroots.c`, `build-hcp.sh` | ELF to TOS program header; root certificates to `ROOTS.DAT`; `build-hcp.sh DIR` builds the `hcp` help compiler (th-otto/hypview at a fixed commit) for `make help` and the Release workflow |
+diff --git a/common/src/futil.c b/common/src/futil.c
+index 06b4467..b13b341 100644
+--- a/common/src/futil.c
++++ b/common/src/futil.c
+@@ -19,10 +19,15 @@
+  * file made as it comes (EUpdate: a member unpacked as it is read): the
+  * pieces go to NAME.IN$, and pf_wclose renames it over NAME, or removes
+  * it when the file is given up. pf_wwrite takes pf_save_turn every 32 KB.
++ *
++ * pf_inf_text makes NAME.INF's text again for the settings as they are
++ * now, from the text as read: notes and lines the app doesn't know kept
++ * where they are (the guidelines, 6.1; futil.h).
+  */
+ #include <stdlib.h>
+ #include <string.h>
+ #include "plat.h"
++#include "futil.h"
+ 
+ /* where pf_save writes first: the last letter of the extension '$'
+    (ECAL.IN$; '~' when it is '$' already), NAME.$$$ without one. An 8.3
+@@ -197,3 +202,186 @@ int pf_wclose(int h, const char *path, int keep)
+ 		pf_flush(path);
+ 	return 0;
+ }
++
++/* ---- pf_inf_text (last in the file, with its helpers: an app that starts calling it moves nothing else of
++   futil.o) ---- */
++
++typedef struct {
++	char *s;
++	long len, cap;
++	int bad;			/* no memory */
++} IBUF;
++
++static void ib_add(IBUF *b, const char *s, long n)
++{
++	if (b->bad || n <= 0)
++		return;
++	if (b->len + n + 1 > b->cap) {
++		long cap = b->cap ? b->cap : 512;
++		char *t;
++		while (b->len + n + 1 > cap)
++			cap *= 2;
++		t = realloc(b->s, cap);
++		if (!t) {
++			b->bad = 1;
++			return;
++		}
++		b->s = t;
++		b->cap = cap;
++	}
++	memcpy(b->s + b->len, s, n);
++	b->len += n;
++	b->s[b->len] = 0;
++}
++
++static void ib_adds(IBUF *b, const char *s)
++{
++	ib_add(b, s, (long)strlen(s));
++}
++
++/* "NAME =value" in l, NAME in any case */
++static int inf_is(const char *l, const char *name)
++{
++	for (; *name; l++, name++) {
++		char a = *l, c = *name;
++		if (a >= 'a' && a <= 'z')
++			a -= 32;
++		if (c >= 'a' && c <= 'z')
++			c -= 32;
++		if (a != c)
++			return 0;
++	}
++	while (*l == ' ' || *l == '\t')
++		l++;
++	return *l == '=';
++}
++
++/* the text so far ends with an empty line (or is empty) */
++static int inf_para_end(const IBUF *b)
++{
++	const char *e = b->s + b->len;
++	return !b->len || (b->len >= 2 && e[-1] == '\n' && e[-2] == '\n') ||
++	       (b->len >= 3 && e[-1] == '\n' && e[-2] == '\r' && e[-3] == '\n');
++}
++
++static void inf_eol(IBUF *b)
++{
++	if (b->len && b->s[b->len - 1] != '\n')
++		ib_adds(b, "\r\n");
++}
++
++/* the settings section s has that the file didn't (seen: those it had) */
++static void inf_add(const PF_INF *f, IBUF *b, short s, unsigned long seen)
++{
++	char name[32], v[160], note[160];
++	short k;
++	for (k = 0; k < 32 && f->name(f->u, s, k, name, sizeof(name)); k++) {
++		if (seen & (1UL << k) || !f->value(f->u, s, k, v, sizeof(v), note, sizeof(note)))
++			continue;
++		inf_eol(b);
++		ib_adds(b, "; ");
++		ib_adds(b, note);
++		ib_adds(b, "\r\n");
++		ib_adds(b, name);
++		ib_adds(b, "=");
++		ib_adds(b, v);
++		ib_adds(b, "\r\n\r\n");
++	}
++}
++
++char *pf_inf_text(const PF_INF *f, const char *old, long len, long *outlen)
++{
++	char name[32], v[160], note[160], line[256];
++	unsigned long seen[PF_INF_SECTS], had = 0;
++	short sect = 0, k, pre = 1, found;	/* pre: the lines before a section, section 0's */
++	const char *p = old, *end = old + len;
++	IBUF b;
++	memset(&b, 0, sizeof(b));
++	memset(seen, 0, sizeof(seen));
++	if (outlen)
++		*outlen = 0;
++	if (!old && f->head)
++		ib_adds(&b, f->head);
++	while (p && p < end) {
++		const char *e = p, *t;
++		long n, m;
++		while (e < end && *e != '\n')
++			e++;
++		n = e - p;
++		if (n && p[n - 1] == '\r')
++			n--;
++		for (t = p; t < p + n && (*t == ' ' || *t == '\t'); t++)
++			;
++		m = n - (t - p);
++		if (m > (long)sizeof(line) - 1)
++			m = sizeof(line) - 1;
++		memcpy(line, t, m);
++		line[m] = 0;
++		if (e < end)
++			e++;		/* the line's end, as the file has it */
++		if (line[0] == '[') {
++			if (sect >= 0 && !pre)
++				inf_add(f, &b, sect, seen[sect]);
++			pre = 0;
++			name[0] = 0;
++			sect = f->section(f->u, line, name, sizeof(name));
++			if (sect >= f->nsect || sect >= PF_INF_SECTS)
++				sect = -1;
++			if (sect >= 0) {
++				had |= 1UL << sect;
++				if (name[0]) {		/* its heading as it is now */
++					ib_adds(&b, "[");
++					ib_adds(&b, name);
++					ib_adds(&b, "]");
++					ib_add(&b, p + n, e - (p + n));
++					p = e;
++					continue;
++				}
++			}
++		} else if (sect >= 0 && line[0] != ';') {
++			if (f->drop && f->drop(f->u, sect, line)) {
++				p = e;		/* never written back */
++				continue;
++			}
++			found = 0;
++			for (k = 0; k < 32 && !found && f->name(f->u, sect, k, name, sizeof(name)); k++)
++				found = inf_is(line, name);
++			if (found) {
++				k--;
++				if (!(seen[sect] & (1UL << k))) {
++					seen[sect] |= 1UL << k;
++					f->value(f->u, sect, k, v, sizeof(v), note, sizeof(note));
++					ib_adds(&b, name);
++					ib_adds(&b, "=");
++					ib_adds(&b, v);
++					ib_add(&b, p + n, e - (p + n));
++				}
++				p = e;		/* (a second one goes) */
++				continue;
++			}
++		}
++		ib_add(&b, p, e - p);	/* a note, an empty line, another's: as it was */
++		p = e;
++	}
++	if (sect >= 0 && !pre)
++		inf_add(f, &b, sect, seen[sect]);
++	for (k = 0; k < f->nsect && k < PF_INF_SECTS; k++) {
++		if (had & (1UL << k))
++			continue;
++		inf_eol(&b);
++		if (!inf_para_end(&b))
++			ib_adds(&b, "\r\n");	/* an empty line before a section */
++		f->heading(f->u, k, name, sizeof(name));
++		ib_adds(&b, "[");
++		ib_adds(&b, name);
++		ib_adds(&b, "]\r\n\r\n");
++		inf_add(f, &b, k, seen[k]);
++	}
++	if (b.bad || !b.s) {
++		free(b.s);
++		return 0;
++	}
++	if (outlen)
++		*outlen = b.len;
++	return b.s;
++}
+diff --git a/common/src/futil.h b/common/src/futil.h
+new file mode 100644
+index 0000000..da6a6d7
+--- /dev/null
++++ b/common/src/futil.h
+@@ -0,0 +1,57 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/*
++ * futil.h - futil.c's INF writer: NAME.INF's text made again for the
++ * settings as they are now, from the text as read (the guidelines, 6.1:
++ * the program writes it back keeping comments and unknown lines). The
++ * whole-file calls (pf_load, pf_save, pf_wopen...) are declared in the
++ * app's plat.h, as before.
++ *
++ * The app knows its sections by number (0 also holds the lines before
++ * any "[SECTION]" line) and each section's settings by number (at most
++ * 32). Made from the old text:
++ *   - notes, empty lines, lines it doesn't know and the sections of
++ *     others stay where they are, as they were, their line ends too;
++ *   - a setting of its own gets "NAME=value" for its value now (once: a
++ *     second line of the same name goes), with the line's end it had;
++ *   - a line drop() names goes;
++ *   - a setting the file lacks is added at the end of its section, its
++ *     note before it and an empty line after ("; note", "NAME=value");
++ *   - a section the file lacks is added at the end, an empty line before
++ *     its heading and one after, then its settings.
++ * Without an old text (no file yet) it is head, then every section.
++ * Compare the result with the old text: the same text is no change, and
++ * nothing is written (6.1). The app saves it with pf_save.
++ *
++ *	static const PF_INF inf = { 0, 2, "; NAME settings\r\n\r\n", sect, head, name, value, 0 };
++ *	char *t = pf_inf_text(&inf, old, oldlen, &len);
++ */
++#ifndef AERA_FUTIL_H
++#define AERA_FUTIL_H
++
++#define PF_INF_SECTS 16		/* the most sections an app writes */
++
++typedef struct PF_INF {
++	void *u;		/* the app's, given to each call */
++	short nsect;		/* its sections: 0 to nsect - 1 */
++	const char *head;	/* a new file's first lines (CR/LF), or 0 */
++	/* a "[...]" line (its blanks before taken off): its section, or -1
++	   for another's. Words put in name are its heading as written back
++	   (a section's old name made new), else name is left "" */
++	short (*section)(void *u, const char *line, char *name, short size);
++	/* section s's heading words, for a file without it: OPTIONS */
++	void (*heading)(void *u, short s, char *name, short size);
++	/* setting k of section s: its name into name, 0 when there are no more */
++	short (*name)(void *u, short s, short k, char *name, short size);
++	/* setting k of section s as it is now: its value and its note; 1
++	   where a file without it gets it */
++	short (*value)(void *u, short s, short k, char *v, short vn, char *note, short nn);
++	/* or 0: 1 for a line of section s that is never written back */
++	short (*drop)(void *u, short s, const char *line);
++} PF_INF;
++
++/* the new text, malloc'ed and NUL-terminated, its length in *len; 0 when
++   there is no memory */
++char *pf_inf_text(const PF_INF *f, const char *old, long len, long *outlen);
++
++#endif
+diff --git a/common/tests/futil/Makefile b/common/tests/futil/Makefile
+index ce583e0..ca761c6 100644
+--- a/common/tests/futil/Makefile
++++ b/common/tests/futil/Makefile
+@@ -1,10 +1,10 @@
+ # SPDX-License-Identifier: GPL-2.0-or-later
+ # Copyright (C) 2026 AERA | Erez Yaary
+-# pf_save and pf_load (src/futil.c) on the build machine: make test
+-CFLAGS := -O2 -Wall -Wextra -fsanitize=address,undefined -Istub
++# pf_save, pf_load and pf_inf_text (src/futil.c) on the build machine: make test
++CFLAGS := -O2 -Wall -Wextra -fsanitize=address,undefined -Istub -I../../src
+ B      := build
+ 
+-$(B)/test_futil: test_futil.c ../../src/futil.c stub/plat.h | $(B)
++$(B)/test_futil: test_futil.c ../../src/futil.c ../../src/futil.h stub/plat.h | $(B)
+ 	cc $(CFLAGS) -o $@ test_futil.c ../../src/futil.c
+ $(B):
+ 	mkdir -p $@
+diff --git a/common/tests/futil/test_futil.c b/common/tests/futil/test_futil.c
+index 21e9864..60c78ed 100644
+--- a/common/tests/futil/test_futil.c
++++ b/common/tests/futil/test_futil.c
+@@ -6,6 +6,7 @@
+  * also where renaming over a file is refused (TOS); a save cut short
+  * after the old file went is finished by the next pf_load; with
+  * pf_save_turn set, a big file goes in 32 KB pieces with a turn between.
++ * pf_inf_text: an INF made again with its notes and unknown lines kept.
+  *   make test
+  */
+ #include <stdio.h>
+@@ -15,6 +16,7 @@
+ #include <unistd.h>
+ #include <sys/stat.h>
+ #include "plat.h"
++#include "futil.h"
+ 
+ static int tos_rename = 1, no_rename, fail_writes_to_tmp, failed, checks, looks, opens;
+ static char dir[] = "/tmp/futilXXXXXX";
+@@ -92,6 +94,101 @@ static void put(const char *name, const char *text)
+ 	fclose(f);
+ }
+ 
++/* pf_inf_text's app: [OPTIONS] with FONT, LOG and DIR (DIR only when set), [MAIL] with CHECK; [NET] is
++   [MAIL]'s old name; KEY= in [MAIL] is never written back */
++static const char *const opt_names[] = { "FONT", "LOG", "DIR" };
++static int log_on = 1, check_min = 15;
++static const char *dir_now = "";
++static short i_section(void *u, const char *l, char *name, short size)
++{
++	(void)u;
++	if (!strncmp(l, "[OPTIONS]", 9))
++		return 0;
++	if (!strncmp(l, "[MAIL]", 6))
++		return 1;
++	if (!strncmp(l, "[NET]", 5)) {
++		snprintf(name, size, "MAIL");
++		return 1;
++	}
++	return -1;
++}
++static void i_heading(void *u, short s, char *name, short size)
++{
++	(void)u;
++	snprintf(name, size, "%s", s ? "MAIL" : "OPTIONS");
++}
++static short i_name(void *u, short s, short k, char *name, short size)
++{
++	(void)u;
++	if ((s == 0 && k >= 3) || (s == 1 && k >= 1))
++		return 0;
++	snprintf(name, size, "%s", s ? "CHECK" : opt_names[k]);
++	return 1;
++}
++static short i_value(void *u, short s, short k, char *v, short vn, char *note, short nn)
++{
++	(void)u;
++	if (s == 1) {
++		snprintf(v, vn, "%d", check_min);
++		snprintf(note, nn, "minutes between checks");
++		return 1;
++	}
++	if (k == 0)
++		snprintf(v, vn, "System font,0");
++	else if (k == 1)
++		snprintf(v, vn, "%d", log_on);
++	else
++		snprintf(v, vn, "%s", dir_now);
++	snprintf(note, nn, k == 0 ? "the font" : k == 1 ? "write a log" : "the last folder");
++	return k != 2 || dir_now[0];
++}
++static short i_drop(void *u, short s, const char *l)
++{
++	(void)u;
++	return s == 1 && !strncmp(l, "KEY", 3);
++}
++static const PF_INF inf = { 0, 2, "; Test settings\r\n\r\n", i_section, i_heading, i_name, i_value, i_drop };
++
++static void inf_case(const char *what, const char *old, const char *want)
++{
++	long n = -1;
++	char *t = pf_inf_text(&inf, old, old ? (long)strlen(old) : 0, &n);
++	int ok = t && n == (long)strlen(want) && !strcmp(t, want);
++	check(ok, what);
++	if (!ok)
++		printf("  got  [%s]\n  want [%s]\n", t ? t : "(none)", want);
++	free(t);
++}
++
++static void inf_tests(void)
++{
++	static const char whole[] =
++		"; Test settings\r\n\r\n[OPTIONS]\r\n\r\n; the font\r\nFONT=System font,0\r\n\r\n"
++		"; write a log\r\nLOG=1\r\n\r\n[MAIL]\r\n\r\n; minutes between checks\r\nCHECK=15\r\n\r\n";
++	inf_case("pf_inf_text: no file: the head, then every section with its notes", 0, whole);
++	inf_case("  its own text again: the same, nothing to write", whole, whole);
++	log_on = 0;
++	inf_case("  a value changed: that line alone",
++		 "; mine\r\n[OPTIONS]\r\n; my note\r\nlog = 1\r\nFONT=System font,0\r\nOTHER=7\r\n"
++		 "[MAIL]\r\nCHECK=15\r\n",
++		 "; mine\r\n[OPTIONS]\r\n; my note\r\nLOG=0\r\nFONT=System font,0\r\nOTHER=7\r\n"
++		 "[MAIL]\r\nCHECK=15\r\n");
++	log_on = 1;
++	inf_case("  a setting missing: added with its note at its section's end; a section missing: at the end",
++		 "[OPTIONS]\r\nFONT=System font,0\r\n\r\n[OTHER]\r\nLOG=5\r\n",
++		 "[OPTIONS]\r\nFONT=System font,0\r\n\r\n; write a log\r\nLOG=1\r\n\r\n[OTHER]\r\nLOG=5\r\n"
++		 "\r\n[MAIL]\r\n\r\n; minutes between checks\r\nCHECK=15\r\n\r\n");
++	dir_now = "C:\\PICS";
++	inf_case("  an old section name made new (its heading alone), a line never written back gone, a second line of a name gone, LF ends kept",
++		 "[OPTIONS]\nFONT=x\nLOG=1\nLOG=0\nDIR=A:\\\n[NET]  \nKEY=secret\nCHECK=60\n",
++		 "[OPTIONS]\nFONT=System font,0\nLOG=1\nDIR=C:\\PICS\n[MAIL]\nCHECK=15\n");
++	dir_now = "";
++	inf_case("  the lines before any section are [OPTIONS]'s; no last line end",
++		 "LOG=0\r\n; a note\r\nFONTS=2",
++		 "LOG=1\r\n; a note\r\nFONTS=2\r\n\r\n[OPTIONS]\r\n\r\n; the font\r\nFONT=System font,0\r\n\r\n"
++		 "[MAIL]\r\n\r\n; minutes between checks\r\nCHECK=15\r\n\r\n");
++}
++
+ int main(void)
+ {
+ 	if (!mkdtemp(dir))
+@@ -194,6 +291,7 @@ int main(void)
+ 	unlink(at("A.C"));
+ 	unlink(at("X.IN$"));
+ 	rmdir(dir);
++	inf_tests();
+ 	printf("%d checks, %d failed\n", checks, failed);
+ 	return failed != 0;
+ }
+-- 
+2.43.0
+

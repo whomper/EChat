@@ -1,0 +1,154 @@
+From 1637ba6922bd9213f2ce76dd63c7dfc0892e90aa Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Mon, 14 Dec 2026 14:57:13 +0000
+Subject: [PATCH 2/4] popup: a label greyed and ticked at once, "~\x08Text"
+
+A menu bar shows a state that can't be changed now greyed and ticked at
+once (menu_ienable and menu_icheck); a pop-up couldn't: "~" or "\x08",
+not both, so a context menu that repeats the bar's ticks (guidelines
+3.3: the same words as the bar) lost the tick while greyed.
+
+"~\x08Text" is now both: the tick in the margin and the words where all
+text is, both dim; it can't be picked, as any greyed item. Additive only:
+every label the callers write today ("Text", "~Text", "\x08Text", the
+old contract's padding) is drawn as before, and the box's width is still
+the words' (the tick not counted under popup_m). No call changes; no new
+function. popup.o for the 68000: text 2560 -> 2586 bytes.
+
+Who uses it: EChat, its chat's context menu (Mute and Pin to top greyed
+while the service can't, ticked while the chat is muted or pinned, as its
+Chat menu shows them; eb6035b7e had to drop the tick). No other app is
+known to need it now: the menus in MENUS.md 3.3 have no greyed tick, and
+the apps' sources aren't here to show one. Candidates when they next
+touch them: the accessories' menu pop-ups that carry the bar's ticks and
+greying (ECal, EContact, EHypView: MENUS.md 1.7), and common's
+settings.c set_popup, whose greyed current choice shows no tick
+("~" and the words, and not ticked).
+
+tests/popup: the greyed tick drawn dim in the margin, its words 2 cells
+in and dim, the width unchanged, a plain tick not dim; 28 checks, 0
+failed. make size: 0 odd stack accesses.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/README.md                |  2 +-
+ common/tests/popup/test_popup.c | 17 +++++++++++++++++
+ common/ui/popup.c               | 12 +++++++-----
+ common/ui/popup.h               |  8 +++++---
+ 4 files changed, 30 insertions(+), 9 deletions(-)
+
+diff --git a/common/README.md b/common/README.md
+index c3d1fcc..8840719 100644
+--- a/common/README.md
++++ b/common/README.md
+@@ -138,7 +138,7 @@ same as before.
+ | `ui/settings.c/.h` | EMail 2.14 | the family's Settings dialog (guidelines 6.1): the band, the list of pages with its black bar, each page's heading and line, Cancel and OK, at the guidelines' places (SW 13, SX 15, PW 42, values at SX + 30, Cancel at W - 24, OK at W - 12), run by `dlg_do`; `settings_run(title, pages, n, page_width, height, user)` or `settings_dialog(&def)` (list width, first page, the object table's size, a `check` hook that can refuse OK). An app gives its pages' names and a function each that adds that page's objects with `set_text`, `set_tick`, `set_field`, `set_long`, `set_popup` (the pop-up button of 5.7, opened by `popup_m()` over the button, the choice ticked), `set_button`, `set_value`, `set_frame`, `set_y`; the values are its own variables, put back on Cancel, Esc and Undo. Hooks for the Hebrew keyboard's badge and for the app's own windows after a pop-up. In a window under MiNT and MagiC as `dialog.h` does it. `tests/settings`: `make test` (geometry, pages, values, keys, limits, in a window; ASan and UBSan); `make prof` and `python3 run.py WORK MACHINE` build SETDEMO.PRG (EMail 2.14's six pages and EHypView 1.39's two) and compare it in Hatari, pixel for pixel, with those releases' own Settings on TOS 1.04 and TOS 4.04; `--xaaes` under FreeMiNT and XaAES |
+ | `ui/mbar.c/.h` | EHypView | the menu bar, built at run time from the app's table of titles and items (`{ "Open...", "^O", C_OPEN }`): no resource file, the system font's size, shortcuts right-aligned, the Desk menu's separator and accessory slots added. `mbar_object()` and `mbar_command()` map between commands and objects. `tests/menu` walks the tree as the AES does, with AddressSanitizer |
+ | `ui/gemui.h` | | what `popup.c`, `aboutbox.c` and `iconify.c` take from the app's own drawing code (its `ui.h`): the screen's sizes, `fill`, `frame`, `hline`, `line_col`, `text_at` with `TX_BOLD`, `TX_INVERSE`, `TX_LTR`, `TX_DIM`, `clip_on`, `clip_off`, `font_sys_push/pop`, `st_ram`; the compiler checks the app keeps to it |
+-| `ui/popup.c/.h` | ECal + EContact | right-click menus and choice pop-ups: at the mouse, in the system font, click or press-drag-release, arrows, Return and Esc; `-` separators, `~` disabled, the check mark; `popup_area` for the app's repaint; `popup_alt()` opens above the row it is for when there is no room below. **Two label contracts (D15, 9 Nov 2026):** `popup_m()` / `popup_m_alt()` add the margin themselves, a label is its words (`"Text"`, `"~Text"`, `"\x08" "Text"`), every text 2 cells in and the tick in the margin; `popup()` / `popup_alt()` are unchanged, the label carries its padding (text 4 cells in). An app changes its calls and drops its padding in one commit when it syncs. `tests/popup`: `make test` (both contracts, ASan and UBSan), `make size` |
++| `ui/popup.c/.h` | ECal + EContact | right-click menus and choice pop-ups: at the mouse, in the system font, click or press-drag-release, arrows, Return and Esc; `-` separators, `~` disabled, the check mark; `popup_area` for the app's repaint; `popup_alt()` opens above the row it is for when there is no room below. **Two label contracts (D15, 9 Nov 2026):** `popup_m()` / `popup_m_alt()` add the margin themselves, a label is its words (`"Text"`, `"~Text"`, `"\x08" "Text"`, and `"~\x08" "Text"` greyed and ticked at once, as the menu bar shows a state that can't change now), every text 2 cells in and the tick in the margin; `popup()` / `popup_alt()` are unchanged, the label carries its padding (text 4 cells in). An app changes its calls and drops its padding in one commit when it syncs. `tests/popup`: `make test` (both contracts, ASan and UBSan), `make size` |
+ | `ui/aboutbox.c/.h` | ECal | the About box: `about_show(&ABOUT)` with the name, version, tagline, up to three lines of the app's own and its icon; in the small font, the licence line always and up to three of the app's (the trademarks it names); `about_ram()` for "TT RAM"; `about_icon16()` for the colour icon. In the same frame, `text_box(title, text)` shows plain text, and `crash_offer(app, where)`, at start-up after a crash TOS recorded, says so and offers to show the report from CRASH.LOG (guidelines 6.4) |
+ | `ui/aboutline.c/.h` | | the About box's status lines in the family's words (guidelines 1.3): `about_net_line(buf, n, net_stack(), ABOUT_DIRECT, ABOUT_ONLINE)` gives "STinG  •  Direct  •  online", `about_mem_line(buf, n)` "TT RAM  •  Free: 98.2 MB TT, 3.1 MB ST"; the app writes the line between them. `tests/about` checks the words on the build machine |
+ | `ui/fontsel.c/.h` | ECal | the family's Font dialog (guidelines 5.3), laid out as NVDI's WDIALOG selector: the **Family** list (one row per family, the system font first), beside it the **Style** list (Regular, Italic, Bold, Bold Italic, then the others by weight) and the **Size** list, then the Type line, a sample in the font chosen ("The quick brown fox jumps over the lazy dog"), OK and Cancel; 48 by 17 cells of the system font (decided 20 Oct 2026: no Hebrew samples, no Pt: field, a quarter smaller than the first). Only the system font and the fixed-width GDOS fonts with letters are listed ('i', 'W' and 'm' as wide at 12 points; not Symbol Monospaced, whose 'A' has no Unicode letter, nor a font named Symbol, Dingbats, Wingdings...); each is measured once and the answer kept in the app's `NAME.FNT` (`#FNT2`: `1 name<tab>id<tab>family<tab>style<tab>format`; earlier files' fixed-width answers are measured again for the letters). Families and styles from `vqt_xfntinfo` (`atari/gem.c`; NVDI's Courier 10 Pitch says "Roman") or from the name's trailing Bold, Italic, Light... The sizes are the ones `vst_point` gives for 6 to 36 points. Keys: Up and Down in the list with the ring (Shift: a page), Tab, Shift+Tab, Left and Right between the lists, a letter to a family, Return OK, Esc and Undo Cancel; a row is chosen by a press of the button, never where the pointer rests; the type line and sample wait until no key does. `fontsel_run(&fs)` with the app's current font, `NAME.FNT`'s path, whether the GDOS fonts are loaded (the program's are loaded there; an accessory's never: without them it lists `NAME.FNT`'s for the next start and says so), and its hooks: `apply` (OK: take it and save), `message` (EMail's PEOPLE answers). Every clip it sets on `vdi_h` is off before it returns. `fontsel_hebrew()` says where a font has its Hebrew; `fontsel_usable()` answers the font protocol. `tests/fontsel`: the names, the styles' order and `NAME.FNT`'s lines on the build machine |
+diff --git a/common/tests/popup/test_popup.c b/common/tests/popup/test_popup.c
+index ac01ea0..af020a2 100644
+--- a/common/tests/popup/test_popup.c
++++ b/common/tests/popup/test_popup.c
+@@ -77,6 +77,23 @@ int main(void)
+ 		check(popup_area.w == (5 + 4) * 8 + 3, "popup_m: a ticked longest label is as wide as its words + 4");
+ 	}
+ 
++	/* greyed and ticked at once ("~\x08"): the tick in the margin and the words where all text is, both grey; the
++	   width the words' */
++	{
++		static const char *const gt[] = { "Open", "~\x08" "Mute", "~Pin to top" };
++		stub_reset();
++		popup_m(100, 50, gt, 3);
++		px = popup_area.x;
++		check(text_x("Mute") == px + 16 && (flags_of("Mute") & TX_DIM), "popup_m: a greyed tick's words are 2 cells in, dim");
++		check(text_x("\x08") == px + 4 && (flags_of("\x08") & TX_DIM) && ticks() == 1,
++		      "popup_m: ... its tick half a cell in, dim, once");
++		check(text_x("Pin to top") == px + 16 && !(flags_of("Open") & TX_DIM), "popup_m: the others as before");
++		check(popup_area.w == (10 + 4) * 8 + 3, "popup_m: the width is still the longest words + 4 cells");
++		stub_reset();
++		popup_m(100, 50, nu, 5);
++		check(!(flags_of("\x08") & TX_DIM), "popup_m: a tick that isn't greyed isn't dim");
++	}
++
+ 	stub_reset();
+ 	popup(100, 50, old, 5);
+ 	px = popup_area.x;
+diff --git a/common/ui/popup.c b/common/ui/popup.c
+index 1d95b67..52af8f4 100644
+--- a/common/ui/popup.c
++++ b/common/ui/popup.c
+@@ -7,7 +7,7 @@
+  * Claude ST's popup. Drawn with the app's own primitives (gemui.h).
+  *
+  * Labels starting with '-' are separators, with '~' disabled items, and
+- * with '\x08' (the Atari check mark) checked ones.
++ * with '\x08' (the Atari check mark) checked ones; "~\x08" both.
+  *
+  * Two contracts for the labels (D15, 9 Nov 2026; popup.h):
+  *   popup(), popup_alt()      the old one: the label carries its own padding,
+@@ -100,16 +100,17 @@ static void item(const char *const *lab, short i, short on)
+ 		return;
+ 	}
+ 	fill(&r, on ? 1 : 0);
++	if (l[0] == '~')		/* greyed; "~\x08Text" greyed and ticked */
++		l++;
+ 	if (l[0] == '\x08') {
+ 		/* a check mark in the margin, where the first of the two
+ 		   spaces would be: the old contract's text stays where its
+ 		   padded unchecked text is, the new one's where all text is */
+-		text_at(px + cw / 2, y + (ih - ch) / 2, "\x08", 1, 1, on ? TX_INVERSE : 0);
++		text_at(px + cw / 2, y + (ih - ch) / 2, "\x08", 1, 1,
++			(on ? TX_INVERSE : 0) | (lab[i][0] == '~' ? TX_DIM : 0));
+ 		l++;
+ 		if (!margin)
+ 			x0 = px + 3 * cw;
+-	} else if (l[0] == '~') {
+-		l++;
+ 	}
+ 	text_at(x0, y + (ih - ch) / 2, l, strlen(l), (pw - 2 * cw) / cw,
+ 		TX_LTR | (on ? TX_INVERSE : 0) | (lab[i][0] == '~' ? TX_DIM : 0));
+@@ -165,7 +166,8 @@ static short run(short x, short y, short alt_y, const char *const *lab, short n)
+ 	if (n > MAXROWS)
+ 		n = MAXROWS;
+ 	for (i = 0; i < n; i++) {
+-		short l = (short)strlen(lab[i]) - (lab[i][0] == '~') - (margin && lab[i][0] == '\x08');
++		short g = lab[i][0] == '~';
++		short l = (short)strlen(lab[i]) - g - (margin && lab[i][g] == '\x08');
+ 		if (l > w)
+ 			w = l;
+ 	}
+diff --git a/common/ui/popup.h b/common/ui/popup.h
+index 38d2292..c6d584c 100644
+--- a/common/ui/popup.h
++++ b/common/ui/popup.h
+@@ -5,7 +5,9 @@
+  * the chosen item, or -1.
+  *
+  * A label: "-" a line, "~Text" greyed, "\x08Text" ticked (the Atari check
+- * mark), anything else a plain item. The box is as wide as the longest label
++ * mark), "~\x08Text" greyed and ticked (a state that can't be changed now,
++ * as the menu bar shows it with menu_ienable and menu_icheck: the tick
++ * grey too), anything else a plain item. The box is as wide as the longest label
+  * plus 4 cells; a key typed into a label ("Open   ^O") is the app's own
+  * spaces, so the labels of one menu have equal length.
+  *
+@@ -24,8 +26,8 @@
+  * For a choice pop-up: "\x08" in front of the current choice only (in C,
+  * "\x08" "At start": a word starting with 0-9, A-F or a-f would be read
+  * into the escape). No
+- * leading spaces, no trailing space after the words. A greyed item is not
+- * ticked. popup_m does not align keys: an app that shows a key in the label
++ * leading spaces, no trailing space after the words. A greyed choice that
++ * is the current one is "~\x08" and its words. popup_m does not align keys: an app that shows a key in the label
+  * ("Open   ^O") pads its labels to one length itself, so spaces after an
+  * item without a key are the app's column, not a trailing space.
+  *
+-- 
+2.43.0
+
