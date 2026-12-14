@@ -146,11 +146,16 @@ $(B)/test_net: tests/net/test_net.c src/net/net.h src/net/nets.c $(TG)/tg_net.c 
 test-net: $(B)/test_net
 	$(B)/test_net
 
-test: test-net test-tl test-mtp
+# ECHAT.LOG without content: the window rig's (standin_rig.py --keep-log) kept as the sample
+test-log:
+	python3 -I tests/log/check_log.py --selftest
+	python3 -I tests/log/check_log.py tests/log/ECHAT.LOG
+
+test: test-net test-tl test-mtp test-log
 
 clean:
 	rm -rf $(B)/test_* $(B)/bear $(B)/*.bin $(B)/*.txt $(B)/*.hex $(B)/mtplive binary dist
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari itest test test-tl test-mtp test-net clean dist help FORCE
+.PHONY: all atari itest test test-tl test-mtp test-net test-log clean dist help FORCE

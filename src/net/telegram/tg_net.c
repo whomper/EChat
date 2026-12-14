@@ -119,6 +119,7 @@ typedef struct {
 	uint64_t ack[ACKS];
 	int nack;
 	int got_salts, got_pong;
+	unsigned long t_start;		/* ms this connection's try began (the log) */
 	int inited;			/* initConnection went with a call this session */
 	int authed;			/* the file connection: the account's authorization imported */
 	int seal_waited;		/* the sealing waited a turn (rx_spent): not two */
@@ -236,6 +237,8 @@ static void status(ECN *n, const char *text)
 /* the connection failed: closed, and tried again after a pause that
    doubles each time (1 s to 60 s) until it is back; the alert comes once,
    not at every try */
+static void say(ECN *n, const char *s);
+
 static void failed(ECN *n, const char *why)
 {
 	char t[160];
@@ -255,6 +258,8 @@ static void failed(ECN *n, const char *why)
 		event_text(n, ECN_EV_ERROR, t);
 	}
 	n->retrying = 1;
+	snprintf(t, sizeof t, "the line failed: %s; again in %lu s", why, n->backoff / 1000UL);
+	say(n, t);
 	snprintf(t, sizeof t, "Offline: trying again in %lu s", n->backoff / 1000UL);
 	status(n, t);
 }
@@ -540,6 +545,18 @@ static void ask(ECN *n, int what, const char *hint)
 	ev.ask = what;
 	snprintf(ev.hint, sizeof ev.hint, "%s", hint ? hint : "");
 	push(n, &ev);
+	{	/* the sign-in's step, never what was typed or the hint's words */
+		static const char *const what_s[] = { "signed in", "the phone number", "the code", "the password",
+						      "a QR code shown", "a user name", "a server",
+						      "a new account's name" };
+		static int said = -1;
+		char t[60];
+		if (what != said && what >= 0 && what < (int)(sizeof what_s / sizeof what_s[0])) {
+			snprintf(t, sizeof t, what ? "sign-in: asking for %s" : "sign-in: %s", what_s[what]);
+			say(n, t);
+		}
+		said = what;
+	}
 }
 
 /* what goes before an API call on a connection: the first of a session
@@ -2529,6 +2546,10 @@ static void session_slices(ECN *n, unsigned ms)
 	state_save(n, 0);
 	if (n->home.got_salts && n->home.got_pong && !n->said_online) {
 		int back = n->retrying;		/* back after a lost line: not a new sign-in */
+		char t[80];
+		snprintf(t, sizeof t, "online: salts and pong came, %lu ms after the try began",
+			 n->h->ms() - n->home.t_start);
+		say(n, t);
 		n->said_online = 1;
 		n->retrying = 0;
 		n->backoff = 0;
@@ -2583,6 +2604,12 @@ static int conn_step(ECN *n, CONN *c, unsigned ms)
 {
 	int home = c == &n->home;
 	if (c->state == S_CONNECT) {
+		char t[120];
+		snprintf(t, sizeof t, "%s connection to DC %d (%s) over %s, %s", home ? "the" : "a file",
+			 c->m.dc, c->m.test ? "test" : "Telegram's own", n->kind == LINK_HTTP ? "HTTP, port 80" : "TCP",
+			 c->m.have_key ? "with the kept key" : "a new key to make");
+		say(n, t);
+		c->t_start = n->h->ms();
 		if (!c->linked) {
 			if (tg_link_init(&c->l, n->h, n->kind, c->server)) {
 				conn_failed(n, c, "there isn't the memory for the connection");
@@ -2625,6 +2652,14 @@ static int conn_step(ECN *n, CONN *c, unsigned ms)
 			conn_failed(n, c, c->lp.why);
 			return -1;
 		}
+	}
+	{
+		/* an answer due: the key exchange's step, or a call not yet
+		   answered (tg_link's timeout; an ack has none) */
+		int i, due = c->state == S_KEY;
+		for (i = 0; i < REQS && !due; i++)
+			due = c->req[i].kind != R_NONE;
+		tg_link_expect(&c->l, due);
 	}
 	if (tg_link_step(&c->l)) {
 		if (c->l.err == -404 && c->state == S_ONLINE) {

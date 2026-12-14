@@ -16,6 +16,7 @@
  *                 typed into Settings, kept encrypted in a .DAT file of
  *                 their own, never in ECHAT.INF: echat_api_*).
  */
+#include "conn.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,10 +84,24 @@ static const char *h_setting(const char *name)
 
 /* ---------------- the network ---------------- */
 
+static void h_log(const char *line);
+
+/* a connection opened; why it wasn't, and how long it took, into the log
+   (the stack's own words: STinG's or MiNTnet's error) */
 static int h_open(const char *host, int port)
 {
-	char err[80];
-	return net_open(host, (unsigned short)port, err, sizeof err);
+	char err[80], l[160];
+	unsigned long t0 = pf_ms();
+	int h;
+	err[0] = 0;
+	h = net_open(host, (unsigned short)port, err, sizeof err);
+	if (h < 0)
+		snprintf(l, sizeof l, "the stack couldn't open %s:%d: %s (%lu ms)", host, port,
+			 err[0] ? err : "no reason given", pf_ms() - t0);
+	else
+		snprintf(l, sizeof l, "%s:%d open through %s in %lu ms", host, port, net_stack(), pf_ms() - t0);
+	h_log(l);
+	return h;
 }
 
 static long h_read(int h, void *buf, long max)
@@ -276,9 +291,12 @@ static long h_file_read(const char *path, long offset, void *buf, long n)
 	return r < 0 ? -1 : r;
 }
 
+/* the services' lines (net.h: never a message, a code or a key): the
+   emulator's console, and ECHAT.LOG when Write a log is on (conn.c) */
 static void h_log(const char *line)
 {
 	pf_debug(line);
+	conn_log("net", " -- ", line, (long)strlen(line));
 }
 
 const ECN_HOST echat_host = {

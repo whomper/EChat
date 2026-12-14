@@ -23,6 +23,7 @@
 #include "gem.h"
 #include "bidi.h"
 #include "crash.h"
+#include "conn.h"
 #include "help.h"
 #include "av.h"
 #include "alert.h"
@@ -142,8 +143,8 @@ static short gdos_fonts = -1;		/* GDOS fonts loaded; -1 not yet */
 /* Hebrew in the system and bitmap fonts is the Atari character set's:
    the "Hebrew in fonts" setting went in 2.11 (17 Nov 2026; HEBFONT=
    read once and dropped) */
-/* Write a log (Options and Settings, LOG= in ECHAT.INF): CLAUDEST.LOG
-   at the quit, only when on; off until the user ticks it (the guidelines,
+/* Write a log (Options, LOG= in ECHAT.INF): ECHAT.LOG (set_logging),
+   only when on; off until the user ticks it (the guidelines,
    6.5: no log without its switch; 14 Nov 2026) */
 static short log_on;
 /* how the current font gets Hebrew: */
@@ -367,6 +368,7 @@ static struct {
 	short gateway;			/* through the Gateway (phase 1b): 0 for now */
 	short online, signed_in;
 	char status[64];		/* its own words, Atari characters */
+	char why[64];			/* its last error, until it is online (Account...) */
 	short nset;
 	char key[SVC_SETS][16], val[SVC_SETS][64];	/* its INF section, as read */
 } svc[NSVC];
@@ -390,38 +392,55 @@ static short loading_shown;
 static void save_config(void);
 static char home_dir[128];		/* ECHAT.PRG's own folder (app_dir) */
 
-/* each step of the quit in ECHAT.LOG beside the program, written and
-   closed at once, so a quit that bombs leaves the last step it reached
-   (the hub, 10 Nov 2026: EFTP and EMail bombed at quit, a program that
-   hooked a vector over the crash catcher; EFTP's quit_step). 0 starts the
-   file afresh; EChat keeps no other log of its own yet */
+/* ECHAT.LOG, the family's log (common's conn.c, EMail's way; the
+   guidelines' 6.5): written as it happens, its file closed within a
+   second (conn_log_idle, from gem.c's event wait), capped at 256 KB and
+   rolled over to ECHAT.OLD; only with Write a log on. What it holds:
+   EChat's start, the quit's steps, the longest waits, job times, and the
+   services' own lines (connections, DCs, waits, errors): never a
+   message, a name, a phone number, a code, a key or a path (tests/log) */
+static void elog(const char *s)
+{
+	conn_log("EChat", " -- ", s, (long)strlen(s));
+}
+
+/* Write a log switched (or read from ECHAT.INF): the log's file named or
+   not, and its first lines */
+static void set_logging(void)
+{
+	conn_log_flush();
+	if (log_on) {
+		char t[160];
+		short v = aes_version(), a = -1, b = -1, c = -1, d = -1;
+		strlcpy_(conn_logfile, home_dir, sizeof(conn_logfile));
+		strlcpy_(conn_logfile + strlen(conn_logfile), "ECHAT.LOG", sizeof(conn_logfile) - strlen(conn_logfile));
+		snprintf(t, sizeof(t), "EChat %s", APP_VERSION);
+		conn_log_start(t);
+		if ((v >= 0x0400 || get_cookie(0x3F414749L)) && !appl_getinfo(13, &a, &b, &c, &d))
+			a = b = c = d = -1;	/* (asked only where it exists: ?AGI or AES 4) */
+		snprintf(t, sizeof(t), "AES %04x, appl_getinfo(13) %d %d %d %d, %d planes, %d colours, NVDI %s",
+			 (unsigned)v, a, b, c, d, planes, ncolors, get_cookie(0x4E564449L) ? "yes" : "no");
+		elog(t);
+	} else
+		conn_logfile[0] = 0;
+}
+
+/* each step of the quit into the log at once, so a quit that bombs
+   leaves the last step it reached (the hub, 10 Nov 2026: EFTP and EMail
+   bombed at quit, a program that hooked a vector over the crash
+   catcher; EMail's quit_step) */
 static void quit_step(const char *what)
 {
-	char path[160];
-	long fh;
+	char l[160];
 	/* the emulator's console too, only with NATFEATS=1 (a rig's INF): row
 	   5's ARAnyM rig takes "QUITSTEP out of the AES" as the clean quit
 	   (--expect, common 915b6cd7; a bus error under MiNT shows only as an
 	   XaAES alert) */
-	strlcpy_(path, "QUITSTEP ", sizeof(path));
-	strlcpy_(path + 9, what ? what : "EChat quits", sizeof(path) - 10);
-	strcat(path, "\n");
-	nf_debug(path);
-	if (!log_on)
-		return;
-	strlcpy_(path, home_dir, sizeof(path));
-	strlcpy_(path + strlen(path), "ECHAT.LOG", sizeof(path) - strlen(path));
-	fh = what ? Fopen(path, 1) : -1;
-	if (fh < 0)
-		fh = Fcreate(path, 0);
-	if (fh < 0)
-		return;
-	if (!what)
-		what = "EChat quits";
-	Fseek(0, (short)fh, 2);
-	Fwrite((short)fh, strlen(what), what);
-	Fwrite((short)fh, 2, "\r\n");
-	Fclose((short)fh);
+	strlcpy_(l, "QUITSTEP ", sizeof(l));
+	strlcpy_(l + 9, what, sizeof(l) - 10);
+	strcat(l, "\n");
+	nf_debug(l);
+	conn_log("EChat", " -- quit: ", what, (long)strlen(what));
 }
 static void say_notice(const char *s);
 static char *put_num(char *p, u16 v);
@@ -863,9 +882,37 @@ static void heb_runs(short x, short y, const char *s, short n)
    bold the fast way, the plain text ORed a pixel to the right (text_fx);
    other bold the plain text struck again a pixel to the right
    (text_bold_strike); the guidelines' Speed, text */
+/* what was the VDI's light effect (fx 2: greyed, dim, muted) is the
+   family's grey: theme.c's P_DIM where the screen has 16 colours or
+   more; with fewer, the text thinned to a dark grey as ClaudeST's
+   (d4edac0d9): drawn, then the VDI's fill pattern 2 over its cells in
+   white, transparent. Never the VDI's dotted light text, which is hard
+   to read (decided 14 Dec 2026) */
 static void text(short x, short y, const char *s, short n, short fx, short color)
 {
-	short fast = color == 1 && text_fx_fast(fx, 1), bold = fx & 1;
+	short fast, bold;
+	if (fx & 2) {
+		fx &= ~2;
+		if (color == 1 && ncolors >= 16)
+			color = pen[P_DIM];
+		else if (color == 1 && n > 0) {
+			short p[4];
+			text(x, y, s, n, fx, color);
+			p[0] = x;
+			p[1] = y;
+			p[2] = x + n * cw - 1;
+			p[3] = y + ch - 1;
+			vswr_mode(vh, 2);
+			vsf_interior(vh, 2);	/* FIS_PATTERN */
+			vsf_style(vh, 2);
+			vsf_color(vh, 0);
+			vr_recfl(vh, p);
+			vsf_interior(vh, 1);
+			return;
+		}
+	}
+	fast = color == 1 && text_fx_fast(fx, 1);
+	bold = fx & 1;
 	vst_effects(vh, fx & ~1);
 	vst_color(vh, color);
 	if (n > 0 && heb_mode != HM_MAP && has_heb(s, n)) {
@@ -1241,29 +1288,53 @@ static PANEBAR *list_bar(void)
  * network's words ("Online"). With `full` the area has just been cleared;
  * otherwise it is updated in place, without erasing it first: the dot is
  * copied over its old picture, the text written in replace mode, padded
- * to its full width, and only the strips between them filled. The second
- * line is empty for now (ClaudeST's usage bar went with Claude.ai). */
+ * to its full width, and only the strips between them filled. Words too
+ * long for the first line go on to the second (status_lines). */
 static short st_dtx = -1, st_wend = -1;	/* where the status line's words start and end */
 
-/* the status line's words alone, in replace mode, padded to their end */
-static void draw_status_words(void)
+/* the status words in their two lines, from st_dtx, in replace mode,
+   each padded to n characters: what doesn't fit on the first goes on to
+   the second, broken at a space where there is one (decided 14 Dec
+   2026: the long ones, "Making this Atari's key with Telegram
+   (once)...", were cut) */
+static void status_lines(short n)
 {
 	char t[80];
-	short n, k;
-	if (sb_hidden || st_dtx < 0)
-		return;
-	n = (st_wend - st_dtx) / cw;
+	const char *s = status;
+	short k, len = strlen(status), line, y = status_y + (row_h - ch) / 2;
 	if (n > (short)sizeof(t) - 1)
 		n = sizeof(t) - 1;
 	if (n <= 0)
 		return;
-	k = strlen(status);
-	if (k > n)
-		k = n;
-	memcpy(t, status, k);
-	memset(t + k, ' ', n - k);
+	for (line = 0; line < 2; line++, y += row_h) {
+		k = len;
+		if (k > n) {
+			k = n;
+			if (line == 0) {	/* break at the last space that fits */
+				short b = n;
+				while (b > 0 && s[b] != ' ')
+					b--;
+				if (b > n / 3)
+					k = b;
+			}
+		}
+		memcpy(t, s, k);
+		memset(t + k, ' ', n - k);
+		text_white(st_dtx, y, t, n, 0, 1);
+		s += k;
+		len -= k;
+		while (len > 0 && *s == ' ')
+			s++, len--;
+	}
+}
+
+/* the status line's words alone */
+static void draw_status_words(void)
+{
+	if (sb_hidden || st_dtx < 0)
+		return;
 	vswr_mode(vh, 1);
-	text_white(st_dtx, status_y + (row_h - ch) / 2, t, n, 0, 1);
+	status_lines((st_wend - st_dtx) / cw);
 	vswr_mode(vh, 2);
 }
 
@@ -1272,12 +1343,11 @@ static void draw_status(short full)
 	if (sb_hidden)		/* it is in the sidebar */
 		return;
 	static short last_sb = -1;
-	short x = sx, right = wx + sb_w - 4, n, k, dtx, y2 = status_y + row_h;
+	short x = sx, right = wx + sb_w - 4, dtx, y2 = status_y + row_h;
 	short bottom = wy + wh - 1, edge = wx + sb_w - 1;
 	/* pixels are twice as tall as wide where the system font is 8x8 */
 	short sq = sys_ch >= 16 ? 1 : 2;
 	short dry = ch / 3 / sq, drx = ch / 3;
-	char t[80];
 
 	if (dry < 1)
 		dry = 1;
@@ -1296,8 +1366,10 @@ static void draw_status(short full)
 		fill(x, status_y - 1, edge, status_y - 1, 0);
 		fill(x, status_y, dtx - 1, y2 - 1, 0);		/* round the dot */
 		if (wend <= edge)
-			fill(wend, status_y, edge, y2 - 1, 0);
-		fill(x, y2, edge, bottom, 0);
+			fill(wend, status_y, edge, bottom, 0);
+		fill(x, y2, dtx - 1, bottom, 0);		/* (the second line's words: status_lines) */
+		if (y2 + row_h <= bottom)
+			fill(dtx, y2 + row_h, wend - 1, bottom, 0);
 	}
 	last_sb = sb_w;
 	if (ncolors >= 4)
@@ -1308,29 +1380,16 @@ static void draw_status(short full)
 		     1, 0, 0, 1);
 
 	vswr_mode(vh, 1);		/* replace: each character paints its cell */
-	n = (st_wend - dtx) / cw;
-	if (n > (short)sizeof(t) - 1)
-		n = sizeof(t) - 1;
-	if (n > 0) {
-		k = strlen(status);
-		if (k > n)
-			k = n;
-		memcpy(t, status, k);
-		memset(t + k, ' ', n - k);
-		text_white(dtx, status_y + (row_h - ch) / 2, t, n, 0, 1);
-	}
+	status_lines((st_wend - dtx) / cw);
 	vswr_mode(vh, 2);
 }
 
-/* grey words (DESIGN 5.1: times, service lines, the muted mark): TOS's
-   dark grey where the screen has it, else the light effect, as ClaudeST's
-   grey lines */
+/* grey words (DESIGN 5.1: times, service lines, the muted mark): the
+   family's P_DIM where the screen has 16 colours or more, else thinned
+   to a dark grey (text()'s fx 2) */
 static void grey_text(short x, short y, const char *s, short n)
 {
-	if (ncolors >= 16)
-		text(x, y, s, n, 0, tos_pen[9]);
-	else
-		text(x, y, s, n, 2, 1);
+	text(x, y, s, n, 2, 1);
 }
 
 /* a chat-list row's words, in its two lines (DESIGN 5.1): the name in
@@ -2394,7 +2453,7 @@ static void flush_dirty(void)
 		if (dirty & D_STATUS)
 			redraw(D_STATUS, wx, status_y - 1, sb_w, wy + wh - status_y + 1);
 		else if ((dirty & D_WORDS) && st_dtx >= 0)
-			redraw(D_WORDS, st_dtx, status_y, st_wend - st_dtx, row_h);
+			redraw(D_WORDS, st_dtx, status_y, st_wend - st_dtx, 2 * row_h);
 		if (dirty & D_TITLE)
 			redraw(D_TITLE, px, wy, pw, title_h + 1);
 		if (dirty & D_TEXT) {
@@ -4685,7 +4744,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 		   way ("Sending the photo: 12 KB of 30 KB", "Photo sent",
 		   "Checking your password...") leave it as it was */
 		if (!strncmp(svc[i].status, "Online", 6) || !strncmp(svc[i].status, "Signed in", 9))
-			svc[i].online = 1;
+			svc[i].online = 1, svc[i].why[0] = 0;
 		else if (!strncmp(svc[i].status, "Offline", 7) || !strncmp(svc[i].status, "Connecting", 10) ||
 			 !strncmp(svc[i].status, "Starting", 8) || !strncmp(svc[i].status, "Loading", 7) ||
 			 !strncmp(svc[i].status, "Making", 6) || !strncmp(svc[i].status, "Moving", 6))
@@ -4704,6 +4763,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 		break;
 	case ECN_EV_ERROR:		/* the family's alert */
 		to_atari(ev->text, t, sizeof(t), 0);
+		strlcpy_(svc[i].why, t, sizeof(svc[i].why));
 		if (qr_open < 0 && pw_open < 0)	/* over a dialog: the window under it is drawn after */
 			flush_dirty();
 		NF_LINE("ECHAT alert %s\n", t);
@@ -7895,7 +7955,8 @@ static void svc_sign_out(short i)
 
 /* Options > Account... (DESIGN 5.2, 5.4): signed out, the first service on
    that is connected asks again (the phone number's dialog); signed in,
-   Sign out (asked first); else Settings at the service's page */
+   Sign out (asked first); a service on but not connected yet, an alert
+   saying so and why; else Settings at the service's page */
 static void account_open(void)
 {
 	short i;
@@ -7913,6 +7974,16 @@ static void account_open(void)
 		svc_sign_out(i);
 		return;
 	}
+	for (i = 0; i < nsvc; i++)
+		if (svc[i].on && svc[i].acct && !svc[i].online) {
+			/* not connected yet: said so, with why where it failed, not
+			   Settings (decided 14 Dec 2026: the two looked the same) */
+			char a[200];
+			snprintf(a, sizeof(a), "[1][%s isn't connected yet.|Account opens once it is.%s%s][ OK ]",
+				 svc[i].net->title, svc[i].why[0] ? "|" : "", svc[i].why);
+			alert(1, "%s", a);
+			return;
+		}
 	sd_first = i < nsvc ? i + 1 : 0;
 	settings_open();
 }
@@ -8244,7 +8315,7 @@ static void handle_msg(short *msg)
 		case C_HELP: help(); break;
 		case C_KEYS: keys_dialog(); break;
 		case C_SET: settings_open(); break;
-		case C_LOG: log_on = !log_on; log_menu(); save_config(); break;
+		case C_LOG: log_on = !log_on; log_menu(); save_config(); set_logging(); break;
 		case C_COPY: reply_clip(CLIP_COPY); break;
 		case C_PASTE: reply_clip(CLIP_PASTE); break;
 		case C_QUIT: quit = 1; break;
@@ -8654,6 +8725,8 @@ int app_main(void)
 	config_read();		/* the settings as the file has them */
 	crash_install(home_dir, "EChat", APP_VERSION);
 	crash_cleanup = crash_quit;
+	crash_report = conn_log_append;	/* the report in ECHAT.LOG too */
+	conn_log_size = pf_handle_size;	/* the log's cap from the open handle (6.5) */
 	help_init();			/* memory the help viewer may read */
 	av_init("ECHAT");		/* the desktop's AV server, if there is one */
 	vh = v_opnvwk_(phys, work_out);
@@ -8709,6 +8782,7 @@ int app_main(void)
 	pb_vdi(vh);		/* the list's bar: its slider's move by the VDI (common's fast way) */
 	planes = work_out[4];
 	theme_init(ncolors >= 16, 0, 0);	/* the family's selection colour (D42): after planes */
+	set_logging();		/* (after planes: its first lines name them) */
 	win = wind_create(icon_kind(WKIND), dx, dy, dw, dh);
 	/* the place kept in WINDOW=, if it is on this screen and not under
 	   the smallest size; else the whole desk (D39, D43) */
@@ -8782,10 +8856,17 @@ int app_main(void)
 	}
 	ph_end();		/* the photo in work, if any, ended and its stack freed */
 
-	quit_step(0);
-	/* the four longest stretches between event calls (common's gem.c):
-	   where a real machine waits (the guidelines' Speed) */
-	quit_step(aes_slowest());
+	quit_step("EChat quits");
+	{
+		/* the four longest stretches between event calls (common's
+		   gem.c): where a real machine waits (the guidelines' Speed) */
+		char t[200];
+		const char *sl = aes_slowest();
+		if (*sl) {
+			snprintf(t, sizeof(t), "the longest waits this session: %s", sl);
+			elog(t);
+		}
+	}
 	{
 		short i;
 		for (i = 0; i < nsvc; i++)
@@ -8841,5 +8922,6 @@ int app_main(void)
 	}
 	appl_exit();
 	quit_step("out of the AES");
+	conn_log_flush();
 	return 0;
 }

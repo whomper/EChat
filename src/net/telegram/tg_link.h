@@ -45,6 +45,11 @@ typedef struct {
 	long http_len;			/* its Content-Length; -1 until the headers are in */
 	int http_status;
 	unsigned long t_last;		/* ms of the last byte either way, for the timeout */
+	int expect;			/* TCP: an answer is due (tg_link_expect: a call, a key step) */
+	unsigned long t_expect;		/* TCP: ms since which nothing came while one was due */
+	unsigned long t_open;		/* ms the socket opened */
+	unsigned long n_out, n_in;	/* bytes sent and received on this socket (the log) */
+	int got_any;			/* a byte came on this socket (the log: the first answer) */
 
 	int err;			/* the transport's error code (Telegram's, e.g. -404), or -1 */
 	char why[80];
@@ -63,5 +68,12 @@ void tg_link_drop(TG_LINK *l);
 /* nothing waiting to go and no answer awaited */
 int tg_link_idle(const TG_LINK *l);
 void tg_link_close(TG_LINK *l);
+
+/* the caller says whether an answer is due (a call sent and not yet
+   answered, a key exchange's step): over TCP, while one is, a line that
+   brings nothing for tg_link_timeout fails. An ack sent has none */
+void tg_link_expect(TG_LINK *l, int on);
+
+extern unsigned long tg_link_timeout;	/* ms a line may bring nothing: 60000 */
 
 #endif

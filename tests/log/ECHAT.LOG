@@ -1,0 +1,39 @@
+09:26:28.00 start -- EChat 0.2, 2026-12-14 09:26:28
+09:26:28.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+09:26:28.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
+09:26:49.50 TLS -- the DSP passed its self-test
+09:26:49.60 TLS -- RSA-2048 signature on the DSP, 95 ms (95 ms working, 0 turns 0 ms)
+09:26:49.83 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:26:51.62 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:26:53.31 net -- auth key made with DC 2: id c628638f6d35bbeb, clock off by 2 s
+09:26:53.31 net -- DC 2's key took 24410 ms
+09:27:10.66 net -- rpc_error 400 PHONE_CODE_INVALID
+09:27:36.41 net -- a file connection to DC 1
+09:27:36.44 Photo -- PIC.OVL loaded
+09:28:07.68 TLS -- RSA-2048 signature on the DSP, 105 ms (105 ms working, 0 turns 0 ms)
+09:28:08.06 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:28:09.65 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:28:11.36 net -- auth key made with DC 1: id ebc36342f6613e09, clock off by 1 s
+09:28:11.37 net -- DC 1's key took 34800 ms
+09:29:58.00 start -- EChat 0.2, 2026-12-14 09:29:58
+09:29:58.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+09:29:58.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
+09:30:26.00 start -- EChat 0.2, 2026-12-14 09:30:26
+09:30:26.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+09:30:26.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
+09:30:50.84 TLS -- the DSP passed its self-test
+09:30:50.95 TLS -- RSA-2048 signature on the DSP, 95 ms (95 ms working, 0 turns 0 ms)
+09:30:51.16 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:30:52.93 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:30:54.59 net -- auth key made with DC 2: id 077aabddb91e91dc, clock off by 1 s
+09:30:54.59 net -- DC 2's key took 27690 ms
+09:31:30.00 start -- EChat 0.2, 2026-12-14 09:31:30
+09:31:30.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+09:31:30.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
+09:31:55.68 TLS -- the DSP passed its self-test
+09:31:55.79 TLS -- RSA-2048 signature on the DSP, 95 ms (95 ms working, 0 turns 0 ms)
+09:31:56.02 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:31:57.85 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+09:31:59.59 net -- auth key made with DC 2: id f4c581bdba27f277, clock off by 0 s
+09:31:59.59 net -- DC 2's key took 28690 ms
+09:32:04.34 net -- rpc_error 401 SESSION_PASSWORD_NEEDED

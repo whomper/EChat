@@ -30,6 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../../src/net/net.h"
+#include "../../src/net/telegram/tg_link.h"
 
 static unsigned long ms_now(void)
 {
@@ -170,8 +171,8 @@ static const char *server;
 static const char *h_setting(const char *name)
 {
 	const char *v;
-	if (!strcmp(name, "test"))
-		return getenv("MTPLIVE_STANDIN") ? "0" : "1";
+	if (!strcmp(name, "test"))	/* MTPLIVE_MAIN=1: Telegram's own DCs (with MTPLIVE_KEYONLY: no account touched) */
+		return getenv("MTPLIVE_STANDIN") || getenv("MTPLIVE_MAIN") ? "0" : "1";
 	if (!strcmp(name, "transport"))
 		return (v = getenv("MTPLIVE_TRANSPORT")) ? v : "http";
 	if (!strcmp(name, "server"))
@@ -219,6 +220,10 @@ static int run(const char *what, unsigned long limit_ms)
 				printf("  status (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				out_seen += out_asked && !strcmp(ev.text, "Signed out");
 				online |= !strcmp(ev.text, "Online");
+				if (online && getenv("MTPLIVE_KEYONLY")) {	/* the key made and the session up: no more */
+					printf("key only: online, nothing asked of an account\n");
+					exit(0);
+				}
 			} else if (ev.type == ECN_EV_CHAT) {
 				char when[16];
 				time_t tt = (time_t)ev.chat.time;
@@ -427,6 +432,9 @@ int main(int argc, char **argv)
 	int bad = 0;
 	server = argc > 1 ? argv[1] : "149.154.167.40";
 	/* a DC 2 number, or with MTPLIVE_DC3=1 a DC 3 one: Telegram moves EChat there */
+	setvbuf(stdout, 0, _IOLBF, 0);	/* each line as it comes: a run the itest ends keeps them */
+	if (getenv("MTPLIVE_TIMEOUT_MS"))	/* the itest's silent line: the wait shortened */
+		tg_link_timeout = strtoul(getenv("MTPLIVE_TIMEOUT_MS"), 0, 10);
 	by_pw = getenv("MTPLIVE_PW") && getenv("MTPLIVE_PW")[0] == '1';
 	/* MTPLIVE_PW=1: a number whose account has a password (the stand-in's 99966 X 9yyy) */
 	snprintf(phone, sizeof phone, "99966%c%s%03d", getenv("MTPLIVE_DC3") ? '3' : '2', by_pw ? "9" : "1",

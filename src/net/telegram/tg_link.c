@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /* tg_link.c - MTProto's transport in slices (tg_link.h) */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "tg_link.h"
 
 #define BUFSZ (MTP_MAXPACKET + 1024)
-#define TIMEOUT_MS 60000UL
+/* how long a line may bring nothing: 60 s (the itest's live harness lowers it) */
+unsigned long tg_link_timeout = 60000UL;
+#define TIMEOUT_MS tg_link_timeout
 
 static uint32_t le32(const unsigned char *p)
 {
@@ -22,11 +25,31 @@ static void put_le32(unsigned char *p, uint32_t v)
 	p[3] = (unsigned char)(v >> 24);
 }
 
+/* a line into the log (net.h's log: never a message, a code or a key):
+   where the link is, then what happened */
+static void say(TG_LINK *l, const char *fmt, ...)
+{
+	char t[200];
+	int n;
+	va_list ap;
+	if (!l->h || !l->h->log)
+		return;
+	n = snprintf(t, sizeof t, "%s %s:%d: ", l->kind == LINK_HTTP ? "HTTP" : "TCP", l->host, l->port);
+	va_start(ap, fmt);
+	vsnprintf(t + n, sizeof t - (size_t)n, fmt, ap);
+	va_end(ap);
+	l->h->log(t);
+}
+
 static int fail(TG_LINK *l, const char *why)
 {
 	snprintf(l->why, sizeof l->why, "%s", why);
-	if (l->sock >= 0)
+	if (l->sock >= 0) {
+		say(l, "closed: %s (%lu bytes out, %lu in, %s, open %lu ms)", why, l->n_out, l->n_in,
+		    l->got_any ? "answers came" : "nothing came back", l->h->ms() - l->t_open);
 		l->h->close(l->sock);
+	} else
+		say(l, "%s", why);
 	l->sock = -1;
 	return -1;
 }
@@ -136,8 +159,17 @@ static int opened(TG_LINK *l)
 	if (l->sock < 0)
 		return fail(l, "Telegram's data centre doesn't answer"), 0;
 	l->started = 0;
-	l->t_last = l->h->ms();
+	l->t_last = l->t_open = l->t_expect = l->h->ms();
+	l->n_out = l->n_in = 0;
+	l->got_any = 0;
 	return 1;
+}
+
+void tg_link_expect(TG_LINK *l, int on)
+{
+	if (on && !l->expect)
+		l->t_expect = l->h->ms();
+	l->expect = on;
 }
 
 /* bytes given to the socket in one step: STiNG's TCP_send takes about 15 us
@@ -163,6 +195,7 @@ static int tcp_step(TG_LINK *l)
 		if (!k)
 			break;
 		l->started += (int)k;
+		l->n_out += (unsigned long)k;
 		l->t_last = now;
 	}
 	/* the queue is the stream itself: [length][packet]...; LINK_WRITE bytes
@@ -173,6 +206,7 @@ static int tcp_step(TG_LINK *l)
 		if (k < 0)
 			return fail(l, "the connection closed");
 		l->out_sent += (size_t)k;
+		l->n_out += (unsigned long)k;
 		if (k)
 			l->t_last = now;
 	}
@@ -190,7 +224,13 @@ static int tcp_step(TG_LINK *l)
 		if (!k)
 			break;
 		l->in_n += (size_t)k;
+		l->n_in += (unsigned long)k;
+		if (!l->got_any) {
+			l->got_any = 1;
+			say(l, "the first answer, %lu ms after the line opened", now - l->t_open);
+		}
 		l->t_last = now;
+		l->t_expect = now;
 		/* the newest packet's length is checked as soon as it is in */
 		if (l->in_n >= 4) {
 			len = le32(l->in);
@@ -199,8 +239,17 @@ static int tcp_step(TG_LINK *l)
 				snprintf(l->why, sizeof l->why, "Telegram's transport error %d", l->err);
 				return fail(l, l->why);
 			}
-			if (len > MTP_MAXPACKET)
+			if (len > MTP_MAXPACKET) {
+				/* not Telegram's: what came instead (a proxy's or a
+				   firewall's answer often starts "HTTP/1." in plain text) */
+				char t[40];
+				size_t i, k2 = l->in_n < 12 ? l->in_n : 12;
+				for (i = 0; i < k2; i++)
+					t[i] = l->in[i] >= 32 && l->in[i] < 127 ? (char)l->in[i] : '.';
+				t[k2] = 0;
+				say(l, "what came isn't Telegram's: it starts \"%s\"", t);
 				return fail(l, "a packet of a size that can't be");
+			}
 		}
 	}
 	return 0;
@@ -263,6 +312,7 @@ static int http_step(TG_LINK *l)
 			k = l->h->write(l->sock, l->out + l->out_sent, (long)(want < LINK_WRITE ? want : LINK_WRITE));
 			if (k < 0) {
 				/* a kept connection the server closed meanwhile: again on a new one */
+				say(l, "the kept connection was closed by the other end: a new one");
 				l->h->close(l->sock);
 				l->sock = -1;
 				if (l->out_sent == 0 && !l->retried) {
@@ -273,6 +323,7 @@ static int http_step(TG_LINK *l)
 				return fail(l, "the connection closed");
 			}
 			l->out_sent += (size_t)k;
+			l->n_out += (unsigned long)k;
 			if (k)
 				l->t_last = now;
 			if (l->out_sent < l->req_len)
@@ -307,6 +358,11 @@ static int http_step(TG_LINK *l)
 		if (!k)
 			break;
 		l->http_head += (size_t)k;
+		l->n_in += (unsigned long)k;
+		if (!l->got_any) {
+			l->got_any = 1;
+			say(l, "the first answer, %lu ms after the line opened", now - l->t_open);
+		}
 		l->t_last = now;
 		if (l->http_len < 0) {
 			size_t i;
@@ -318,6 +374,8 @@ static int http_step(TG_LINK *l)
 				if (l->http_head < 12 || memcmp(base, "HTTP/1.", 7))
 					return fail(l, "not an HTTP answer");
 				l->http_status = (base[9] - '0') * 100 + (base[10] - '0') * 10 + (base[11] - '0');
+				if (l->http_status != 200)
+					say(l, "HTTP status %d", l->http_status);
 				l->http_len = http_num((char *)base, hl, "content-length");
 				if (l->http_len < 0)
 					l->http_len = 0;
@@ -353,5 +411,13 @@ int tg_link_step(TG_LINK *l)
 		return r;
 	if ((l->http_busy || (l->out_packets && l->sock >= 0)) && l->h->ms() - l->t_last > TIMEOUT_MS)
 		return fail(l, "Telegram stopped answering");
+	/* TCP: an answer due (tg_link_expect) and nothing come for the
+	   timeout. Without this a line that took the bytes and brought
+	   nothing back (a connection never made, a port closed on the way)
+	   left "Connecting to Telegram..." on the screen for good, with
+	   nothing said (EChat 0.2) */
+	if (l->kind != LINK_HTTP && l->expect && l->sock >= 0 && l->h->ms() - l->t_expect > TIMEOUT_MS)
+		return fail(l, l->in_n || l->t_expect != l->t_open ? "Telegram doesn't answer" :
+			    "Telegram's data centre doesn't answer");
 	return 0;
 }

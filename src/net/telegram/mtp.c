@@ -290,6 +290,7 @@ int mtp_key_begin(MTP *m, MTP_KEYJOB *j, int exp_bits)
 	if (plain_send(m, body, tlw_len(&w)))
 		return -1;
 	j->state = K_RESPQ;
+	note(m, "key exchange 1/4: req_pq_multi sent");
 	return 0;
 }
 
@@ -516,6 +517,7 @@ int mtp_key_step(MTP *m, MTP_KEYJOB *j, const unsigned char *pkt, size_t n, unsi
 		if (k_respq(m, j, &r))
 			goto bad;
 		j->state = K_FACTOR;
+		note(m, "key exchange 2/4: resPQ came, our RSA key among the DC's");
 		return MTP_K_MORE;
 	case K_FACTOR:
 		k = mtp_factor_step(&j->f, budget, &j->p, &j->q);
@@ -530,11 +532,13 @@ int mtp_key_step(MTP *m, MTP_KEYJOB *j, const unsigned char *pkt, size_t n, unsi
 		if (k_reqdh(m, j))
 			goto bad;
 		j->state = K_DHPARAMS;
+		note(m, "key exchange 3/4: pq factored, req_DH_params sent");
 		return MTP_K_WAIT;
 	case K_DHPARAMS:
 		if (k_dhparams(m, j, &r))
 			goto bad;
 		j->state = K_GB;
+		note(m, "key exchange: the DC's DH parameters came and check out");
 		return MTP_K_MORE;
 	case K_GB:
 		k = k_gb(m, j);
@@ -547,6 +551,7 @@ int mtp_key_step(MTP *m, MTP_KEYJOB *j, const unsigned char *pkt, size_t n, unsi
 		if (k_authkey(m, j))
 			goto bad;
 		j->state = K_DHGEN;
+		note(m, "key exchange 4/4: our half computed, set_client_DH_params sent");
 		return MTP_K_WAIT;
 	case K_DHGEN:
 		if (k_dhgen(m, j, &r))
