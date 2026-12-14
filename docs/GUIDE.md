@@ -494,8 +494,8 @@ A tick for each service:
 - **Options > Font...**: the font of the list, the chat and the reply
   line ([Hebrew](#hebrew)).
 - **Options > Write a log**: ticked, EChat writes `ECHAT.LOG` next to the
-  program as it quits (its steps through the quit, for finding faults).
-  Off unless you tick it.
+  program as things happen (the connections and the steps through the
+  quit, for finding faults). Off unless you tick it.
 
 ### ECHAT.INF
 
@@ -506,7 +506,7 @@ changed. Most of it is set from the menus; a few lines only here:
 | Line | What it does |
 |---|---|
 | `FONT=System font,0` | the text font and its size in points (system font: 0, 8 small, 16 large); set in Options > Font... |
-| `LOG=0` | 1: write ECHAT.LOG at the quit (Options > Write a log) |
+| `LOG=0` | 1: write ECHAT.LOG as things happen (Options > Write a log) |
 | `BELL=1` | 0: no bell for a new message (Settings > Notices) |
 | `NOTIFY=1` | 0: no BGEM.NG notification (Settings > Notices) |
 | `NOTIFY_MUTED=0` | 1: muted chats notify too (Settings > Notices) |
@@ -522,8 +522,11 @@ changed. Most of it is set from the menus; a few lines only here:
 | `SERVER=host:port` | one address for every data centre, for testing EChat against a stand-in |
 | `DEVICE=` `SYSTEM=` `APP_VERSION=` | what Telegram's list of your devices calls this one (left out: Atari, TOS, EChat) |
 
-`NATFEATS=1` is for EChat's test rigs in an emulator. Lines EChat doesn't
-know are kept as they were.
+`NATFEATS=1` is for EChat's test rigs in an emulator. EChat writes the
+file back as it found it: your own `;` notes and the lines it doesn't
+know stay where they are, its own lines get their new values, and a
+setting the file lacks is added, with its note, at the end of its
+section.
 
 ## Hebrew
 
@@ -594,7 +597,7 @@ keep, next to `ECHAT.PRG`:
 | `TGSTATE.DAT` | how far EChat has read Telegram's updates, so that what came while it was away comes in at the next start |
 | `NEAR.DAT` | PIC.OVL's table of the screen's nearest colours |
 | `ECHAT.FNT` | the fonts the Font dialog found |
-| `ECHAT.LOG` | the quit's steps, with Options > Write a log ticked |
+| `ECHAT.LOG` | the connections and the steps through the quit, written as they happen, with Options > Write a log ticked |
 | `CRASH.LOG` | what happened, should EChat crash |
 
 EChat writes these names in lower case (`echat.inf`, `tgkey1.dat`), as
