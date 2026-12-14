@@ -5150,13 +5150,11 @@ static void pw_line_make(void)
 		strcpy(pw_line, "Checking your password...");
 	else if (!left)
 		snprintf(pw_line, sizeof(pw_line), "Checking your password... %d%%", pw_pct);
-	else if (left >= 3600)		/* D35's "2 min left", said roughly as EPDF's eta_words */
-		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu h left", (left + 1800) / 3600);
-	else if (left >= 60)
-		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu min left", (left + 30) / 60);
-	else
-		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu s left",
-			 left < 5 ? 5UL : (left + 4) / 5 * 5);
+	else {				/* D35's "2 min left": common's progbar_left */
+		char w[20];
+		progbar_left(w, sizeof(w), left);
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %s", w);
+	}
 	{
 		/* 46 characters always: a shorter line leaves no tail of the last */
 		size_t n = strlen(pw_line);
