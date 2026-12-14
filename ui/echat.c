@@ -42,6 +42,7 @@
 #include "panebar.h"
 #include "plat.h"
 #include "util.h"
+#include "futil.h"
 #include "text.h"
 #include "offdraw.h"
 #include "click.h"
@@ -5686,7 +5687,8 @@ static void net_begin(void)
  * of its section. A save whose text comes out the same writes nothing (6.1:
  * the INF is written only when a setting changed), so no list of the
  * settings to compare can leave one out (6.5: what the user sets goes to
- * disk at once). Read and written with futil.c's pf_load and pf_save. */
+ * disk at once). Read and written with futil.c's pf_load and pf_save, the
+ * text made again by its pf_inf_text (the family's INF writer). */
 static char *inf_old;		/* the file's text (pf_load), or the defaults' */
 static long inf_old_len;
 
@@ -5907,23 +5909,6 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 	return add;
 }
 
-/* a line of the file: its section's setting it is (into *k), else -1; -2
-   for a line never written back (a service's API_ID and API_HASH: kept
-   encrypted, from Settings, DESIGN 4.6) */
-static short inf_which(short sect, const char *l, short *k)
-{
-	char name[16];
-	const char *v;
-	if (sect < 0)
-		return -1;
-	if (sect >= 2 && (inf_key(l, "API_ID", &v) || inf_key(l, "API_HASH", &v)))
-		return -2;
-	for (*k = 0; inf_name(sect, *k, name); (*k)++)
-		if (inf_key(l, name, &v))
-			return 0;
-	return -1;
-}
-
 /* [NETWORK] */
 static short inf_is_network(const char *l)
 {
@@ -5938,106 +5923,64 @@ static short inf_is_network(const char *l)
 	return *l == ']';
 }
 
-/* the text so far ends with an empty line (or is empty) */
-static short inf_para_end(const SBUF *b)
+/* the INF made again by common's pf_inf_text (futil.c): EChat's sections
+   and settings, as these calls give them */
+static short inf_f_section(void *u, const char *l, char *name, short size)
 {
-	const char *e = b->s + b->len;
-	return !b->len || (b->len >= 2 && e[-1] == '\n' && e[-2] == '\n') ||
-	       (b->len >= 3 && e[-1] == '\n' && e[-2] == '\r' && e[-3] == '\n');
+	short s = inf_sect_of(l);
+	(void)u;
+	if (s == 2 && inf_is_network(l))
+		svc_upper(0, name, size);	/* [NETWORK]: the first service's, by its name now */
+	return s;
 }
 
-/* the settings section sect has that the file didn't (seen: those it had) */
-static void inf_add(SBUF *b, short sect, u32 seen)
+static void inf_f_heading(void *u, short s, char *name, short size)
 {
-	char name[16], v[80], note[128];
-	short k;
-	for (k = 0; inf_name(sect, k, name); k++) {
-		if (seen & (1UL << k) || !inf_value(sect, k, v, sizeof(v), note, sizeof(note)))
-			continue;
-		if (b->len && b->s[b->len - 1] != '\n')
-			sb_adds(b, "\r\n");
-		sb_printf(b, "; %s\r\n%s=%s\r\n\r\n", note, name, v);
-	}
+	(void)u;
+	if (s >= 2)
+		svc_upper(s - 2, name, size);
+	else
+		strlcpy_(name, s ? "SERVICES" : "OPTIONS", size);
 }
 
-/* the INF's whole text for the settings as they are now, made from old */
-static void config_text(SBUF *b, const char *old, long len)
+static short inf_f_name(void *u, short s, short k, char *name, short size)
 {
-	char name[16], v[80], note[128], line[256];
-	u32 seen[INF_SECTS];
-	short sect = 0, k, i, had = 0, pre = 1;	/* the lines before a section: [OPTIONS]'s */
-	const char *p = old, *end = old + len;
-	memset(seen, 0, sizeof(seen));
-	if (!old)
-		sb_adds(b, "; EChat settings, written by ECHAT.PRG. Lines starting with ; are notes.\r\n"
-			   "; Most of these are set in Options > Settings; see the guide.\r\n"
-			   "; 1 means on, 0 means off.\r\n\r\n");
-	while (p && p < end) {
-		const char *e = p, *t;
-		short n;
-		while (e < end && *e != '\n')
-			e++;
-		n = e - p;
-		if (n && p[n - 1] == '\r')
-			n--;
-		t = p;
-		while (t < p + n && (*t == ' ' || *t == '\t'))
-			t++;
-		k = n - (t - p);
-		if (k > (short)sizeof(line) - 1)
-			k = sizeof(line) - 1;
-		memcpy(line, t, k);
-		line[k] = 0;
-		if (e < end)
-			e++;		/* the line's end, as the file has it */
-		if (line[0] == '[') {
-			if (sect >= 0 && !pre)
-				inf_add(b, sect, seen[sect]);
-			pre = 0;
-			sect = inf_sect_of(line);
-			if (sect >= 0) {
-				had |= 1 << sect;
-				if (sect == 2 && inf_is_network(line)) {
-					/* [NETWORK]: the first service's, by its name now */
-					svc_upper(0, name, sizeof(name));
-					sb_printf(b, "[%s]%.*s", name, (int)(e - (p + n)), p + n);
-					p = e;
-					continue;
-				}
-			}
-		} else if (line[0] != ';' && (i = inf_which(sect, line, &k)) != -1) {
-			if (i == -2 || seen[sect] & (1UL << k)) {
-				p = e;		/* never written back, or twice */
-				continue;
-			}
-			seen[sect] |= 1UL << k;
-			inf_name(sect, k, name);
-			inf_value(sect, k, v, sizeof(v), note, sizeof(note));
-			sb_printf(b, "%s=%s%.*s", name, v, (int)(e - (p + n)), p + n);
-			p = e;
-			continue;
-		}
-		sb_add(b, p, e - p);	/* a note, an empty line, another's: as it was */
-		p = e;
-	}
-	if (sect >= 0 && !pre)
-		inf_add(b, sect, seen[sect]);
-	for (i = 0; i < 2 + nsvc; i++) {
-		if (had & (1 << i))
-			continue;
-		if (b->len && b->s[b->len - 1] != '\n')
-			sb_adds(b, "\r\n");
-		if (!inf_para_end(b))
-			sb_adds(b, "\r\n");	/* an empty line before a section */
-		if (i == 0)
-			strcpy(name, "OPTIONS");
-		else if (i == 1)
-			strcpy(name, "SERVICES");
-		else
-			svc_upper(i - 2, name, sizeof(name));
-		sb_printf(b, "[%s]\r\n\r\n", name);
-		inf_add(b, i, seen[i]);
-	}
+	(void)u;
+	(void)size;		/* (16 at most) */
+	return inf_name(s, k, name);
+}
+
+static short inf_f_value(void *u, short s, short k, char *v, short vn, char *note, short nn)
+{
+	(void)u;
+	return inf_value(s, k, v, vn, note, nn);
+}
+
+/* a service's API_ID and API_HASH are never written back: kept
+   encrypted, from Settings (DESIGN 4.6) */
+static short inf_f_drop(void *u, short s, const char *l)
+{
+	const char *v;
+	(void)u;
+	return s >= 2 && (inf_key(l, "API_ID", &v) || inf_key(l, "API_HASH", &v));
+}
+
+/* the INF's whole text for the settings as they are now, made from old
+   (0: no file yet); 0 when there is no memory */
+static char *config_text(const char *old, long len, long *outlen)
+{
+	PF_INF f;
+	f.u = 0;
+	f.nsect = 2 + nsvc;
+	f.head = "; EChat settings, written by ECHAT.PRG. Lines starting with ; are notes.\r\n"
+		 "; Most of these are set in Options > Settings; see the guide.\r\n"
+		 "; 1 means on, 0 means off.\r\n\r\n";
+	f.section = inf_f_section;
+	f.heading = inf_f_heading;
+	f.name = inf_f_name;
+	f.value = inf_f_value;
+	f.drop = inf_f_drop;
+	return pf_inf_text(&f, old, len, outlen);
 }
 
 /* a line as read: the section it opens, or a setting of the section */
@@ -6106,32 +6049,26 @@ static void load_config(void)
 			inf_line(line);
 		p = e + 1;
 	}
-	if (!inf_old) {
-		SBUF b;
-		sb_init(&b);
-		config_text(&b, 0, 0);
-		inf_old_len = b.len;
-		inf_old = sb_steal(&b);
-	}
+	if (!inf_old)
+		inf_old = config_text(0, 0, &inf_old_len);
 }
 
 static void save_config(void)
 {
-	char path[160];
-	SBUF b;
-	sb_init(&b);
-	config_text(&b, inf_old, inf_old_len);
-	if (!b.s || (b.len == inf_old_len && inf_old && !memcmp(b.s, inf_old, b.len))) {
-		sb_free(&b);
+	char path[160], *t;
+	long n;
+	t = config_text(inf_old, inf_old_len, &n);
+	if (!t || (n == inf_old_len && inf_old && !memcmp(t, inf_old, n))) {
+		free(t);
 		return;		/* nothing changed: no open, no write */
 	}
 	inf_path(path, sizeof(path), "echat.inf");
-	if (pf_save(path, b.s, b.len) == 0) {
+	if (pf_save(path, t, n) == 0) {
 		free(inf_old);
-		inf_old_len = b.len;
-		inf_old = sb_steal(&b);
-	}
-	sb_free(&b);
+		inf_old_len = n;
+		inf_old = t;
+	} else
+		free(t);
 }
 
 /* ------------------------------------------------------------------ */
