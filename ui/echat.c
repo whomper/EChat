@@ -6357,28 +6357,6 @@ static void keys_dialog(void);
 /* popup menus                                                         */
 /* ------------------------------------------------------------------ */
 
-static void wait_release(void)
-{
-	short mx, my, mb, ks, m[8], i;
-	AEVENT e;
-	for (;;) {
-		graf_mkstate(&mx, &my, &mb, &ks);
-		if (!(mb & 3))
-			break;
-		evnt_multi_(MU_TIMER, 0, 0, 0, 10, m, &e);
-	}
-	/* and a click the AES still holds, such as the one that chose the
-	   menu item: a list under the pointer would take it as a choice, and
-	   back in the window it lands where it was made, which after a new
-	   font can be another sidebar row. 0x101, one click: waiting for two,
-	   a zero timer comes first and the click is left to the main loop */
-	for (i = 0; i < 4; i++) {
-		evnt_multi_(MU_BUTTON | MU_TIMER, 0x101, 3, 0, 0, m, &e);
-		if (!(e.which & MU_BUTTON))
-			break;
-	}
-}
-
 /* what a popup covered, repainted at once (unless popup.c put it back) */
 static short popup_done(short r)
 {
@@ -6400,372 +6378,49 @@ static short menu_popup(short x, short y, short alt_y, const char *const *lab, s
 	return popup_done(popup_m_alt(x, y, alt_y, lab, n));
 }
 
-/* ------------------------------------------------------------------ */
-/* a small GEM-style dialog with one text field                        */
-/* ------------------------------------------------------------------ */
-
-static void toggle_hebrew(void);
-
-static short dlg_x, dlg_y, dlg_w, dlg_h;
-static short btn_y, btn_h, ok_x, btn_w;
-
-/* The own dialogs' AES objects (the guidelines, 5.6: "Buttons are the
- * AES's"; a tester, 27 Oct 2026): the box, its exit buttons and its
- * choices are a tree the AES draws (objc_draw), in its look, 3D where it
- * has one (dlg_3d); the text and the fields go over it with the VDI. A
- * dialog's place() builds it where the parts are now (own_begin,
- * own_add); its paint draws it first (own_frame). */
-enum { OWN_MAX = 12 };
-static OBJECT own_t[OWN_MAX];
-static short own_ax[OWN_MAX], own_ay[OWN_MAX], own_n;
-static short own_c[4];			/* the clip the paint keeps to */
-static short own_band_h;		/* the title band's height */
-static const char *own_band_name;
-
-/* the dialog's tree, and the name its title band shows (D22, CONTROLS 1:
-   a black band, row 0, the full width, white words a cell in, as the
-   family's G_BOXTEXT te_color 0x1071 looks). In a window of the AES's
-   the window's title says it: the band lies above the window (own_open's
-   head), so it is never seen there */
-static void own_begin_named(const char *name)
-{
-	memset(own_t, 0, sizeof(own_t));
-	own_t[0].ob_next = own_t[0].ob_head = own_t[0].ob_tail = -1;
-	own_t[0].ob_type = G_BOX;
-	own_n = 1;
-	own_band_name = name;
-}
-
-/* a button at x, y on the screen: an exit button, or a choice (RBUTTON) */
-static short own_add(short x, short y, short w, short h, short flags, const char *label)
-{
-	short i = own_n++;
-	OBJECT *o = &own_t[i];
-	o->ob_next = 0;
-	o->ob_head = o->ob_tail = -1;
-	o->ob_type = G_BUTTON;
-	o->ob_flags = SELECTABLE | flags;
-	o->ob_spec = (long)label;
-	o->ob_width = w;
-	o->ob_height = h;
-	own_ax[i] = x;
-	own_ay[i] = y;
-	if (own_t[0].ob_head < 0)
-		own_t[0].ob_head = i;
-	else
-		own_t[i - 1].ob_next = i;
-	own_t[0].ob_tail = i;
-	return i;
-}
-
-/* object i and what is in it, within the paint's clip */
-static void own_draw(short i)
-{
-	objc_draw(own_t, i, 8, own_c[0], own_c[1], own_c[2] - own_c[0] + 1, own_c[3] - own_c[1] + 1);
-}
-
-/* EChat's own dialogs (Keys: ClaudeST's, copied), drawn with the
- * VDI: over the screen on TOS and EmuTOS, as they always were; in a window
- * of the AES's where it runs several programs at once (MiNT, MagiC: the
- * guidelines, 3.5), with the dialog's name, a mover and a closer (as Esc).
- * A dialog gives its place() (its parts' places from dlg_x, dlg_y: a
- * window can be moved) and its paint(framed): all of it, framed with its
- * shadow over the screen, on white in a window, whose frame is the AES's.
- * In a window its heading, own_head high, would say the window's name
- * again (dlg_band's rule): the window starts below it, so dlg_y is
- * own_head above the window and the heading is never drawn. */
-static void (*own_place)(void);
-static void (*own_paint)(short framed);
-static short own_win;			/* 1: the open one is in a window */
-static short own_head;
-static short own_clipr[4];
-
-static void own_gem(void)
-{
-	vswr_mode(vh, 2);
-	vsf_perimeter(vh, 0);
-	vst_alignment(vh, 0, 5);
-}
-
-/* a piece of the dialog's window drawn again (dialog.c asks) */
-static void own_piece(short x, short y, short w, short h)
-{
-	short c[4], d;
-	dlg_area(&dlg_x, &dlg_y, &d, &d);
-	dlg_y -= own_head;
-	own_place();
-	own_gem();
-	c[0] = x;
-	c[1] = y;
-	c[2] = x + w - 1;
-	c[3] = y + h - 1;
-	text_clip(vh, c);
-	memcpy(own_c, c, sizeof(own_c));
-	own_paint(0);
-}
-
-/* the dialog (dlg_w by dlg_h at dlg_x, dlg_y) shown: the mouse is off on
-   return over the screen, on in a window */
-/* head: how far down the heading reaches (ch / 2 + 2 and its text) */
-static void *own_under;		/* the screen under it (dlg_under), on TOS */
-
-static void own_open(const char *name, short head, void (*place)(void), void (*paint)(short framed))
-{
-	own_band_h = head;
-	own_place = place;
-	own_paint = paint;
-	own_win = 0;
-	own_head = 0;
-	if (dlg_windowed()) {
-		short w = dlg_w, h = dlg_h - head;
-		own_head = head;
-		dlg_name(name);
-		dlg_open_area(own_piece, &dlg_x, &dlg_y, &w, &h);	/* and drawn */
-		if (dlg_in_window()) {
-			own_win = 1;
-			dlg_y -= head;
-			place();
-			return;
-		}
-		dlg_close();		/* no window to be had: as on TOS */
-		own_head = 0;
-	}
-	/* on 16 pixels across, so its text is on a byte (the guidelines'
-	   Speed: TOS 1.04 draws it 7 times as fast) */
-	dlg_x = (dlg_x + 8) & ~15;
-	if (dlg_x + dlg_w + 4 > scr_w)
-		dlg_x -= 16;
-	if (dlg_x < 0)
-		dlg_x = 0;
-	place();
-	wind_update(BEG_UPDATE);
-	wind_update(3);		/* BEG_MCTRL */
-	/* FMD_START only where the screen isn't kept: MyAES keeps the area
-	   the caller's from START to FINISH, and with what was under it put
-	   back there is no FINISH (own_close), as common's dialog.c */
-	own_under = dlg_under(dlg_x, dlg_y, dlg_w, dlg_h);
-	if (!own_under)
-		form_dial(FMD_START, dlg_x, dlg_y, dlg_w + 3, dlg_h + 3);
-	graf_mouse(M_OFF, 0);
-	own_gem();
-	own_clipr[0] = 0;
-	own_clipr[1] = 0;
-	own_clipr[2] = scr_w - 1;
-	own_clipr[3] = scr_h - 1;
-	text_clip(vh, own_clipr);
-	memcpy(own_c, own_clipr, sizeof(own_c));
-	paint(1);
-}
-
-/* a left press at mx, my: on one of the dialog's buttons (EXIT), it is
-   shown pressed while the pointer is over it, and acts only when let go
-   over it (C7, the guidelines' 5.8: buttons on the release); the button,
-   or -1 (let go elsewhere, or the press was on no button) */
-static short own_cut(void);
-
-static short own_press(short mx, short my)
-{
-	short i, in = 1, x, y, b, k, m[8];
-	AEVENT e;
-	for (i = 1; i < own_n; i++)
-		if ((own_t[i].ob_flags & EXIT) && mx >= own_ax[i] && mx < own_ax[i] + own_t[i].ob_width &&
-		    my >= own_ay[i] && my < own_ay[i] + own_t[i].ob_height)
-			break;
-	if (i >= own_n)
-		return -1;
-	for (;;) {
-		short want = in ? SELECTED : 0;
-		if ((own_t[i].ob_state & SELECTED) != want) {
-			own_t[i].ob_state = (own_t[i].ob_state & ~SELECTED) | want;
-			graf_mouse(M_OFF, 0);
-			if (own_cut())
-				own_draw(i);
-			graf_mouse(M_ON, 0);
-		}
-		graf_mkstate(&x, &y, &b, &k);
-		if (!(b & 1))
-			break;
-		in = x >= own_ax[i] && x < own_ax[i] + own_t[i].ob_width &&
-		     y >= own_ay[i] && y < own_ay[i] + own_t[i].ob_height;
-		evnt_multi_(MU_TIMER, 0, 0, 0, 20, m, &e);
-	}
-	if (in) {		/* what it does is drawn next: the button as it was */
-		own_t[i].ob_state &= ~SELECTED;
-		return i;
-	}
-	return -1;
-}
-
-/* before the dialog's loop draws part of it: 1, clipped to what of it
-   may be drawn now; 0 when nothing (in a window behind another program's:
-   the AES has it drawn when it shows) */
-static short own_cut(void)
-{
-	short x = dlg_x, y = dlg_y + own_head, w = dlg_w, h = dlg_h - own_head, c[4];
-	if (!own_win)
-		return 1;		/* the screen, as at the start */
-	if (!dlg_cut(&x, &y, &w, &h))
-		return 0;
-	own_gem();
-	c[0] = x;
-	c[1] = y;
-	c[2] = x + w - 1;
-	c[3] = y + h - 1;
-	text_clip(vh, c);
-	memcpy(own_c, c, sizeof(own_c));
-	return 1;
-}
-
-/* the dialog put away, the window under it drawn again */
-static void own_close(void)
-{
-	if (own_win) {
-		dlg_close();	/* the AES asks for what was under it */
-		own_win = 0;
-		return;
-	}
-	text_noclip(vh);
-	if (own_under) {
-		/* what it covered, put back as it was: nothing under it is drawn
-		   again (what changed meanwhile is dirty, and drawn after) */
-		dlg_under_back(own_under);
-		own_under = 0;
-		wind_update(2);
-		wind_update(END_UPDATE);
-		return;
-	}
-	wind_update(2);
-	wind_update(END_UPDATE);
-	{
-		short saved = text_dirty_row;
-		text_dirty_row = 0;
-		redraw(D_ALL, dlg_x, dlg_y, dlg_w + 3, dlg_h + 3);
-		text_dirty_row = saved;
-	}
-	form_dial(FMD_FINISH, dlg_x, dlg_y, dlg_w + 3, dlg_h + 3);
-}
-
-/* the box and its buttons, drawn by the AES: over the screen with a
-   form's outline, a line round it; in a window, whose frame is the
-   AES's, none */
-static void own_frame(short framed)
-{
-	OBJECT *r = own_t;
-	short i, k = framed ? 3 : 0;
-	r->ob_x = dlg_x + k;
-	r->ob_y = dlg_y + k;
-	r->ob_width = dlg_w - 2 * k;
-	r->ob_height = dlg_h - 2 * k;
-	r->ob_state = framed ? OUTLINED : 0;
-	r->ob_spec = framed ? 0x00011100L : 0x00001100L;	/* white inside */
-	for (i = 1; i < own_n; i++) {
-		own_t[i].ob_x = own_ax[i] - r->ob_x;
-		own_t[i].ob_y = own_ay[i] - r->ob_y;
-	}
-
-	own_t[own_n - 1].ob_flags |= LASTOB;
-	dlg_3d(own_t);
-	own_draw(0);
-	{
-		/* the band, the box's top row: its words in black on white,
-		   then the row turned over (as a selected list row: on TOS's
-		   screen the CPU's, where the AES's white-on-black G_BOXTEXT
-		   cost Settings 20 ms on an ST) */
-		short box[4], n = strlen(own_band_name);
-		box[0] = r->ob_x;
-		box[1] = r->ob_y;
-		box[2] = r->ob_x + r->ob_width - 1;
-		box[3] = r->ob_y + own_band_h - 1;
-		if (n > r->ob_width / cw - 2)
-			n = r->ob_width / cw - 2;
-		fill(box[0], box[1], box[2], box[3], 0);
-		text_white((box[0] + cw + 7) & ~7, box[1], own_band_name, n, 0, 1);
-		scr_xor(vh, box);
-		own_gem();	/* scr_xor leaves the writing mode as replace */
-	}
-}
-
 /* Help > Keys..., and the Help key's button when no help viewer runs:
- * EChat's keys, as in ClaudeST, ECal and EContact. Any key or click
- * closes it. */
-static const char *const keys_k[][2] = {
-	{ "Return", "send what you typed" },
-	{ "Shift+Return", "a new line in the message" },
-	{ "Tab", "the keys to the chat list" },
-	{ "Insert", "the chat's menu (or right-click)" },
-	{ "Shift+^S", "hide or show the chat list" },
-	{ "^T  ^S", "send a photo, save one" },
-	{ "F10", "Hebrew keyboard on or off" },
-	{ "\x01 \x02", "scroll the chat; Shift: a page" },
-	{ "Clr/Home", "the top; Shift: the end" },
-	{ "Shift+Del", "clear the reply line" },
-	{ "^R", "reply to their last message" },
-	{ "Esc", "empty the reply line; stop" },
-	{ "^C ^X ^V", "copy, cut, paste" },
-	{ "^,", "settings" },
-	{ "Help", "the user guide" },
-	{ "^U  ^Q", "close the window: quit" },
-};
-enum { KEYS_N = sizeof(keys_k) / sizeof(keys_k[0]), KEYCOL = 13 };
-static short keys_lh;
-
-static void keys_place(void)
-{
-	btn_y = dlg_y + dlg_h - btn_h - ch / 2 - 2;
-	ok_x = dlg_x + (dlg_w - btn_w) / 2;
-	own_begin_named("EChat's keys");
-	own_add(ok_x, btn_y, btn_w, btn_h, EXIT | DEFAULT, "OK");
-}
-
-static void keys_paint(short framed)
-{
-	short lh = keys_lh, i, y, x0 = dlg_x + 2 * cw;
-	short cols = dlg_w / cw - 4 - KEYCOL;		/* room for the words */
-	own_frame(framed);
-	y = dlg_y + ch + 3 + lh / 2;	/* below the band */
-	for (i = 0; i < KEYS_N && y + lh <= btn_y; i++, y += lh) {
-		short n = strlen(keys_k[i][1]);
-		text(x0, y, keys_k[i][0], strlen(keys_k[i][0]), 1, 1);
-		text(x0 + KEYCOL * cw, y, keys_k[i][1], n < cols ? n : cols, 0, 1);
-	}
-}
-
+ * EChat's keys in the family's Keys box, EMail's dlg_keys_box: common's
+ * builder and dlg_do, the title band, OK at W - 12 (CONTROLS 5.11), in a
+ * window where the AES runs several programs (3.5). Return, Esc, Undo or OK
+ * close it. ("\x01" is Shift's arrow, written apart from a letter that
+ * would read as a hex digit) */
 static void keys_dialog(void)
 {
-	short m[8], done = 0;
-	AEVENT e;
-
-	keys_lh = ch + (ch >= 16 ? 2 : 0);
-	btn_w = 10 * cw;
-	btn_h = ch + 6;
-	dlg_w = (KEYCOL + 36) * cw;
-	if (dlg_w > ww - 2 * cw)
-		dlg_w = ww - 2 * cw;
-	dlg_h = ch + keys_lh * (KEYS_N + 2) + btn_h + ch;
-	if (dlg_h > wh - 4) {		/* a low window: no space between rows */
-		keys_lh = ch;
-		dlg_h = ch + keys_lh * (KEYS_N + 2) + btn_h + ch;
-	}
-	if (dlg_h > wh - 4)
-		dlg_h = wh - 4;
-	dlg_x = wx + (ww - dlg_w) / 2;
-	dlg_y = wy + (wh - dlg_h) / 2;
-
-	own_open("EChat's keys", ch, keys_place, keys_paint);
-	if (!own_win)
-		graf_mouse(M_ON, 0);
-	wait_release();
-
-	while (!done) {
-		dlg_evnt(MU_KEYBD | MU_BUTTON, 0x101, 3, 0, 0, m, &e);
-		if (e.which & MU_KEYBD)
-			done = 1;
-		if ((e.which & MU_BUTTON) && own_press(e.mx, e.my) >= 0)
-			done = 1;	/* its OK, let go over it */
-		if (e.which & MU_BUTTON)
-			wait_release();
-	}
-	own_close();
+	static const char *const lines[] = {
+		"Return send            \x01" "Return  new line",
+		"Tab    the chat list   Insert  the chat's menu",
+		"^T  send a photo       ^S  save the photo",
+		"\x01" "^S hide the chat list ^R  reply",
+		"^M  mark as read       F10 Hebrew keyboard",
+		"Up Down  scroll        \x01" "Up \x01" "Down  a page",
+		"Clr/Home the top       \x01" "Clr/Home  the end",
+		"Esc stop               \x01" "Del empty the line",
+		"^C  copy   ^X  cut     ^V  paste",
+		"^,  settings           Help the guide",
+		"^U  close the window   ^W  next window",
+		"^Q  quit               Undo stop"
+	};
+	short i, n = (short)(sizeof(lines) / sizeof(lines[0])), ok, x, y, w, h;
+	DLGB b;
+	if (!db_alloc(&b, n + 4, 1, 0, 0, 0))
+		return;
+	db_begin(&b, 52, n + 6);
+	signin_band(&b, 52, "Keys");
+	for (i = 0; i < n; i++)
+		db_text(&b, 3, 3 + i, lines[i]);
+	ok = db_button(&b, 40, n + 4, 10, "OK", EXIT | DEFAULT);
+	db_end(&b);
+	dlg_name("Keys");
+	dlg_band(b.band);
+	flush_dirty();
+	dlg_open(b.tree, &x, &y, &w, &h);
+	objc_offset(b.tree, 0, &x, &y);
+	objc_offset(b.tree, ok, &w, &h);
+	/* the rigs: OK's right edge from the box's, in cells (2: at W - 12) */
+	NF_LINE("ECHAT keys box ok right %d\n", (x + b.tree[0].ob_width - w - b.tree[ok].ob_width) / cw);
+	dlg_do(b.tree, 0, ok);
+	dlg_close();
+	db_free(&b);
 }
 
 /* ------------------------------------------------------------------ */
