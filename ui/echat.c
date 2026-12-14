@@ -6767,7 +6767,14 @@ static void about(void)
 		if (svc[i].on && k < 3 && svc[i].net->about)
 			a.fine[k++] = svc[i].net->about;
 	}
-	about_net_line(conn, sizeof(conn), on ? net_stack() : "none", ABOUT_DIRECT, online ? ABOUT_ONLINE : ABOUT_OFFLINE);
+	/* line 1 as every app says it (1.3, aboutline.c; EMail's about.c):
+	   the stack ("No network" only without one), how, and "online" with a
+	   connection open, else "ready". With no service started the stack
+	   isn't looked for yet: it is now (net_init only asks; tcp_ok's
+	   status line is the services') */
+	if (!on)
+		net_init();
+	about_net_line(conn, sizeof(conn), net_stack(), ABOUT_DIRECT, online ? ABOUT_ONLINE : ABOUT_READY);
 	if (nitems) {
 		*put_num(chats, (u16)nitems) = 0;
 		strcat(chats, nitems == 1 ? " chat" : " chats");

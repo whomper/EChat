@@ -753,6 +753,7 @@ AERA family of Atari programs (ECal, EContact, EMail, EFTP, EHypView,
 ClaudeST, EWeb) and looks and works as they do.
 
 **EChat > About EChat...** shows the version, "Chats on your Atari",
-how EChat is connected (the network stack, Direct, online or offline),
+how EChat is connected (the network stack, Direct, and "online" with a
+connection open, else "ready"),
 how many chats are in the list, and the memory; and, in its small print,
 each service's own line.
