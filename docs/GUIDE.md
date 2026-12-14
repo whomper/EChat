@@ -386,7 +386,8 @@ chat says "Not sent" (or "Pick a chat first").
   Reply** does as ^R.
 - **Editing:** Left and Right move (in Hebrew the other way round), with
   Shift to the start or end, with Control a word at a time; Backspace and
-  Delete; **Shift+Delete** or **Esc** empties the line.
+  Delete; **Shift+Delete** empties the line. **Esc** never empties it:
+  it stops what is running, and drops the reply while the line is empty.
 - **The clipboard:** ^C copies the line, ^X cuts it, ^V pastes at the
   cursor (Edit > Copy, Edit > Paste). Text dropped on the window goes
   into the line as well. A message is up to 1000 characters; in pasted
@@ -553,7 +554,7 @@ EChat shows and types Hebrew as every AERA program does.
 | Insert | the menu of the framed chat (else the open one): Open, Mark as read, Mute, Pin to top |
 | Shift+^S | hide or show the chat list (View > Hide chat list) |
 | ^T | send a photo (File > Send photo...) |
-| ^S | save the viewer's photo (File > Save photo as...) |
+| ^S | save the viewer's photo (File > Save photo as...); with no photo open, nothing |
 | Up, Down | scroll the chat a line; with Shift, a page; with the keys in the list, move its frame |
 | Left, Right (the viewer) | the photo before or after |
 | Clr/Home | the chat's top; with Shift, its end |
@@ -562,7 +563,7 @@ EChat shows and types Hebrew as every AERA program does.
 | Shift+Delete | empty the reply line |
 | ^R | reply to their newest message (Chat > Reply) |
 | ^M | mark the open chat as read (Chat > Mark as read) |
-| Esc | empty the reply line, or drop the reply while the line is empty; stop what the service is doing and the photos; give the keys back from the list; close the photo viewer |
+| Esc | stop what the service is doing and the photos; drop the reply while the line is empty; give the keys back from the list; close the photo viewer. It never empties the reply line (Shift+Delete does) |
 | Undo | stop what the service is doing and the photos |
 | ^C ^X ^V | copy, cut, paste in the reply line |
 | F10 | the Hebrew keyboard, on and off |
