@@ -2429,7 +2429,9 @@ static void key_slices(ECN *n, CONN *c, unsigned ms)
    bytes (TLS.OVL's AES-IGE about 18 us a byte on a Falcon, its SHA-256
    about 20: some 20 ms a slice), so that a 64 KB file part is many short
    turns instead of seconds in one. A packet of more than one slice is
-   handled in the turn after its last slice */
+   handled in the turn after its last slice, and so is one whose opening
+   took half the turn's time (an update of a slice, its key's schedule
+   with it: 21 ms, then unpacked and read, 50 ms together on a Falcon) */
 #define RX_SLICE 512
 
 /* the packet being opened (or opened, its body waiting for the next turn)
@@ -2492,6 +2494,8 @@ static int conn_read(ECN *n, CONN *c, unsigned ms)
 			conn_failed(n, c, c->m.err);
 			return -1;
 		}
+		if (r == 1 && !big && n->h->ms() - t0 >= ms / 2)
+			big = 1;		/* (its opening took the turn: as a big one's) */
 		if (big)
 			n->rx_sliced = 1;	/* this turn's time is the packet's */
 		if (r == 1 && big) {		/* its last slice: what it says, the next turn */

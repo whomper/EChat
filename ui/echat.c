@@ -3095,7 +3095,7 @@ static short ph_dsp_job;
 static short ph_net_long;	/* this turn's service step was long: the next one waits (net_turn) */
 static short ph_hold;		/* and this turn's photo slice (or a photo's start: its first
 				   slice is coro_start's) waits for the next turn; 2 even
-				   after a turn that waited (the slider's) */
+				   after a turn that waited (the slider's, a long step's) */
 static short ph_held;		/* the last turn's did */
 static short ph_drew;		/* this turn drew the pane: no photo started in it (ph_work) */
 
@@ -5466,8 +5466,14 @@ static void net_turn(void)
 			unsigned long t0 = pf_ms();
 			svc[i].net->step(svc[i].acct, 20);
 			t0 = pf_ms() - t0;
-			if (ph_busy && t0 >= 15)
-				ph_net_long = ph_hold = 1;
+			/* (the slice waits even after a turn that waited: the
+			   next turn's step does, ph_net_long. A packet opened
+			   and a slice together were 55 ms of a stock Falcon's
+			   as a sent photo's came) */
+			if (ph_busy && t0 >= 15) {
+				ph_net_long = 1;
+				ph_hold = 2;
+			}
 			if (t0 >= 10)
 				long_step = 1;
 		}
@@ -8573,7 +8579,7 @@ int app_main(void)
 		ui_turn(ph_busy ? 0 : 40);	/* (no wait while a photo is in work) */
 		if (ph_hold && (!ph_held || ph_hold > 1)) {
 			ph_hold = 0;	/* (the turn went on the services or the drawing) */
-			ph_held = 1;	/* (never two turns in a row, but after the slider's) */
+			ph_held = 1;	/* (never two turns in a row, but for the slider's and a long step's) */
 		} else if (!quit) {
 			ph_hold = ph_held = 0;
 			ph_work();	/* a photo whose bytes came: decoded in turns */
