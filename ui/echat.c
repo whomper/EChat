@@ -479,7 +479,9 @@ static const MBAR_ITEM m_file[] = {
 	{ "Quit", "^Q", C_QUIT },
 	{ 0, 0, 0 }
 };
+/* Edit: the reply line's (MENUS 1.5), ^X as the keys have it */
 static const MBAR_ITEM m_edit[] = {
+	{ "Cut", "^X", C_CUT },
 	{ "Copy", "^C", C_COPY },
 	{ "Paste", "^V", C_PASTE },
 	{ 0, 0, 0 }
@@ -3714,7 +3716,7 @@ static void ph_ask(void)
 static void set_reply(short m);
 static short v_win = -1;
 static short v_icon;			/* iconified (WM_ICONIFY) */
-static char v_msg[ECN_ID], v_title[ECN_NAME + 24], v_name[16];
+static char v_msg[ECN_ID], v_title[ECN_NAME + 32], v_name[16];
 static unsigned char *v_jpg;		/* the photo as it came: what Save writes */
 static void (*v_jpg_free)(void *);	/* v_jpg the service's, handed over (net.h's take_data): its
 					   free_data; else 0, our own malloc */
@@ -3728,7 +3730,7 @@ static void viewer_save(void);
 /* the viewer's title: v_title, and while a Save waits for the photo to
    come, that it will be saved then (decided 13 Dec 2026: in the title,
    which the viewer doesn't cover as it covers the chat's header and its
-   notices on a 640 x 480 screen): " Photo: Dana Cohen, 09:53 (saved when
+   notices on a 640 x 480 screen): " EChat - Photo: Dana Cohen, 09:53 (saved when
    it has come) " */
 static void viewer_name(void)
 {
@@ -3827,10 +3829,10 @@ static void viewer_open(short m)
 	v_ph.h = h;
 	v_ph.st = PH_ASKED;
 	/* its name and the file's proposal: the sender and the time
-	   ("Photo: Dana Cohen, 09:53", dana0953.jpg: a name EChat gives, in
+	   (" EChat - Photo: Dana Cohen, 09:53 ", dana0953.jpg: a name EChat gives, in
 	   lower case, the guidelines' 6.6) */
 	when_text(g->time, t, sizeof(t), 1);
-	snprintf(v_title, sizeof(v_title), " Photo: %s, %s ", g->from[0] ? g->from : "You", t);
+	snprintf(v_title, sizeof(v_title), " EChat - Photo: %s, %s ", g->from[0] ? g->from : "You", t);
 	{
 		const char *f = g->from[0] ? g->from : "mine";
 		short k, n = 0;
@@ -5261,10 +5263,13 @@ static void pw_line_make(void)
 		strcpy(pw_line, "Checking your password...");
 	else if (!left)
 		snprintf(pw_line, sizeof(pw_line), "Checking your password... %d%%", pw_pct);
+	else if (left >= 3600)		/* D35's "2 min left", said roughly as EPDF's eta_words */
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu h left", (left + 1800) / 3600);
 	else if (left >= 60)
-		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu min %lu s left", left / 60, left % 60);
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu min left", (left + 30) / 60);
 	else
-		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu s left", left);
+		snprintf(pw_line, sizeof(pw_line), "Checking your password... %lu s left",
+			 left < 5 ? 5UL : (left + 4) / 5 * 5);
 	{
 		/* 46 characters always: a shorter line leaves no tail of the last */
 		size_t n = strlen(pw_line);
@@ -6964,8 +6969,11 @@ static void context_menu(short i, short x, short y)
 	y1 = y0 + lrow_h;
 	chat_menu[0] = "Open";
 	chat_menu[1] = "Mark as read";
-	chat_menu[2] = items[i].muted ? (can ? "Unmute" : "~Unmute") : (can ? "Mute" : "~Mute");
-	chat_menu[3] = items[i].pinned ? (can ? "Unpin" : "~Unpin") : (can ? "Pin to top" : "~Pin to top");
+	/* Mute and Pin to top ticked as the chat is, as the Chat menu has
+	   them (D14); greyed while its service can't (popup.c's label is
+	   greyed or ticked, not both) */
+	chat_menu[2] = !can ? "~Mute" : items[i].muted ? "\x08" "Mute" : "Mute";
+	chat_menu[3] = !can ? "~Pin to top" : items[i].pinned ? "\x08" "Pin to top" : "Pin to top";
 	NF_LINE("ECHAT chat menu %s %s\n", items[i].id, can ? "can mute" : "can't mute");
 	list_hold++;			/* its rows stay where they are */
 	set_menu_target(i);		/* highlight the item before the menu opens */
@@ -8114,8 +8122,6 @@ static void reply_clip(int what)
 }
 
 /* VA_START (common/ui/av.c), from the desktop or another program: the
-   window comes to the front (files are sent with Send photo, later) */
-/* VA_START (common/ui/av.c), from the desktop or another program: the
    window back from its icon and to the front (EWeb's av_start), and the
    files it names taken (take_files) */
 static void handle_msg(short *msg);
@@ -8167,6 +8173,7 @@ static void handle_msg(short *msg)
 		case C_KEYS: keys_dialog(); break;
 		case C_SET: settings_open(); break;
 		case C_LOG: log_on = !log_on; log_menu(); save_config(); set_logging(); break;
+		case C_CUT: reply_clip(CLIP_CUT); break;
 		case C_COPY: reply_clip(CLIP_COPY); break;
 		case C_PASTE: reply_clip(CLIP_PASTE); break;
 		case C_QUIT: quit = 1; break;

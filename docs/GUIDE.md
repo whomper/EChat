@@ -157,7 +157,7 @@ Telegram asks for a hundred thousand rounds of SHA-512. On a stock
 Falcon expect about 25 minutes, less on a TT or an accelerated Falcon.
 A dialog shows it while it runs: "Checking your password... 12%", then,
 once EChat has seen how fast it goes, the time left ("Checking your
-password... 22 min 40 s left"), the family's progress bar, and **Stop**.
+password... 23 min left"), the family's progress bar, and **Stop**.
 The status line says the same. When it is done Telegram is asked, the
 dialog closes, and EChat is signed in, or says "Telegram: that password
 isn't right." and asks again. **Stop** (also Return, Esc or Undo) ends
@@ -275,10 +275,10 @@ go over it). From the keyboard, **Tab** gives the keys to the list: a
 frame shows on the open chat's row (else the first), **Up** and **Down**
 move it, and **Return** opens the chat it is on. Tab again, Esc, or
 typing gives the keys back to the reply line. A right-click on a chat, or
-Insert, opens its menu: **Open**, **Mark as read**, **Mute** (or
-**Unmute**) and **Pin to top** (or **Unpin**). The same for the open
-chat are in the **Chat** menu, where Mute and Pin to top are ticked
-while the chat is muted or pinned. They are greyed while the service
+Insert, opens its menu: **Open**, **Mark as read**, **Mute** and **Pin
+to top**, ticked while the chat is muted or pinned: choose one again to
+undo it. The same for the open chat are in the **Chat** menu, ticked the
+same way. They are greyed while the service
 can't mute or pin; when it refuses, a notice says "Not muted" or "Not
 pinned".
 
@@ -389,7 +389,7 @@ chat says "Not sent" (or "Pick a chat first").
   Delete; **Shift+Delete** empties the line. **Esc** never empties it:
   it stops what is running, and drops the reply while the line is empty.
 - **The clipboard:** ^C copies the line, ^X cuts it, ^V pastes at the
-  cursor (Edit > Copy, Edit > Paste). Text dropped on the window goes
+  cursor (Edit > Cut, Edit > Copy, Edit > Paste). Text dropped on the window goes
   into the line as well. A message is up to 1000 characters; in pasted
   or dropped text line breaks become spaces, and what doesn't fit is
   left out ("Only the start fits").
@@ -421,8 +421,8 @@ you open another chat.
 ### The photo viewer
 
 A click on a photo, or **Open photo** in its menu, opens it in a window
-of its own, titled with who sent it and when ("Photo: Dana Cohen,
-09:53"). EChat asks for the photo's big size and makes it fit the screen;
+of its own, titled with who sent it and when ("EChat - Photo: Dana
+Cohen, 09:53"). EChat asks for the photo's big size and makes it fit the screen;
 until it is ready the window shows the chat's size of it, or
 "Loading...". **Left** and **Right** show the chat's photo before or
 after. **Esc**, **Undo**, ^U or the window's closer close it; ^W goes
@@ -434,7 +434,7 @@ photo as it came, a JPEG, through the family's file dialog, proposing a
 name from the sender and the time (`dana0953.jpg`). EChat says "Photo
 saved", or "Couldn't write that file. Is the disk write-protected or
 full?". Asked before the photo has come, the window's title says so
-("Photo: Dana Cohen, 09:53 (saved when it has come)") and the dialog
+("EChat - Photo: Dana Cohen, 09:53 (saved when it has come)") and the dialog
 opens once it has come; the title is as before once it is saved.
 
 ### Sending a photo

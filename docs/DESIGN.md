@@ -594,7 +594,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 - **The status area** is bottom left, ClaudeST's: a dot (green online, red offline, filled or hollow in mono) and
   the connection's words. While working it shows G 7.3's three phases ("Sending to the Gateway… 12 KB",
   "Receiving… 30 KB") or Direct's own ("Connecting to Telegram's DC 4…", "Checking your password… 3 min left").
-- **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute or Unmute, Save photo…,
+- **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute (ticked while muted), Save photo…,
   Copy text.
 - **Notices** appear in grey at the right of the title bar for a few seconds ("Photo sent"), as in ClaudeST.
 
@@ -602,10 +602,12 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 
 ```
  EChat         File                 Edit               View
- About EChat…  Send photo…     ^T   Copy          ^C   Chat list       ⇧^S
-               Save photo as…  ^S   Paste         ^V   Photos in chats   ✓
-               ─────────────        Select all    ^A   Older messages   ^Up
-               Quit            ^Q   Find in chat… ^F
+ About EChat…  Send photo…     ^T   Cut           ^X   Chat list       ⇧^S
+               Save photo as…  ^S   Copy          ^C   Photos in chats   ✓
+               ─────────────        Paste         ^V   Older messages   ^Up
+               Close window    ^U   Select all    ^A
+               Next window     ^W   Find in chat… ^F
+               Quit            ^Q
                                                         Options
  Chat                               Help                Account…
  Reply                     ^R       EChat help  Help    Settings…         ^,
