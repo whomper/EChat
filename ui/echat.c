@@ -4111,17 +4111,16 @@ static short photo_file(const char *path)
 
 /* files handed over by VA_START or dropped on the window (guidelines 4.1,
    4.2; ClaudeST's av_start): a photo goes to the open chat as Send
-   photo... sends it; any other file gets the family's answer, a stop
-   alert saying what EChat takes (EPDF's "can't read this file as a PDF") */
+   photo... sends it; any other file gets the family's answer, common's
+   alert_refused: a stop alert saying what EChat takes (6.2) */
 static void take_files(const char *s)
 {
 	char path[200];
-	const char *p = s, *name;
+	const char *p = s;
 	while ((p = av_arg(p, path, sizeof(path))) != 0) {
-		name = strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path;
 		if (!photo_file(path)) {
 			NF_LINE("ECHAT took file refused\n");
-			alert(1, "[3][EChat can't send %.24s:|it sends photos, JPEG|and PNG files, only.][ OK ]", name);
+			alert_refused("EChat", "send", path, "it sends photos, JPEG|and PNG files, only.");
 			continue;
 		}
 		if (!can_send_photo()) {
