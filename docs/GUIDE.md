@@ -293,12 +293,15 @@ that chat. Each chat rings and notifies once, until it is read. Muted
 chats stay quiet unless Settings says otherwise
 ([Notices](#notices)).
 
-### The status line
+### The status bar
 
-At the bottom left, under the list: a dot and the connection's words.
-The dot is green while the service is online or signed in and red when
-it isn't (in monochrome: filled, or a ring). The words are the
-service's own, as it goes:
+Along the whole foot of the window, on a grey ground (white in
+monochrome): the connection's words, and, while something is sent or
+fetched in parts, a thin bar along its bottom that fills as it goes
+("Sending the photo: 12 KB of 30 KB", "Checking your password...
+40%"). Words too long for the window end with "..."; an error's whole
+words are in the log ([Write a log](#the-other-options)). The words are
+the service's own, as it goes:
 
 | Words | What is happening |
 |---|---|
@@ -319,8 +322,7 @@ service's own, as it goes:
 | No service switched on: Options > Settings > Services | every service is unticked |
 
 With more than one service on, the words start with the service's name
-("Telegram: Online"). The status line is part of the chat list: while
-the list is hidden, so is the status.
+("Telegram: Online"). The bar stays while the chat list is hidden.
 
 Iconified, the window shows EChat's icon, with "offline" under it while
 EChat isn't online.
@@ -501,8 +503,13 @@ A tick for each service:
 - **Options > Font...**: the font of the list, the chat and the reply
   line ([Hebrew](#hebrew)).
 - **Options > Write a log**: ticked, EChat writes `ECHAT.LOG` next to the
-  program as things happen (the connections and the steps through the
-  quit, for finding faults). Off unless you tick it.
+  program as things happen, for finding faults: the machine and its
+  screen, each connection opened (through which stack, how long it took),
+  the key's four steps, what came back from Telegram's data centre and
+  when, why a line closed and when EChat tries again, the sign-in's steps
+  without what you typed, and the steps through the quit. It never holds
+  a message, a name, a phone number, a code, a key or a path. Off unless
+  you tick it.
 
 ### ECHAT.INF
 
@@ -646,6 +653,23 @@ sign in again.
 - **"EChat crashed last time ... What happened is in CRASH.LOG, next to
   ECHAT.PRG."** with **Show** and **OK**: Show shows the log. Please send
   it in with a report of what you did.
+
+### Stuck on "Connecting to Telegram..."
+
+If the status bar stays on "Connecting to Telegram..." or says
+"Offline: trying again in ...", tick **Options > Write a log**, quit, start
+EChat again, wait a minute and look in `ECHAT.LOG`:
+
+- "the stack couldn't open ...": STinG or MiNTnet has no route out:
+  check its setup (a ping from the Atari).
+- "closed: Telegram's data centre doesn't answer (... nothing came
+  back ...)": the line opened but nothing came back on port 443, as where
+  a router or a proxy holds it: try `TRANSPORT=http` in `[TELEGRAM]` of
+  [ECHAT.INF](#echatinf).
+- "what came isn't Telegram's: it starts ...": something on the way (a
+  proxy, a captive page) answered instead: as above.
+- "key exchange 1/4" with no "2/4" after it: the data centre didn't take
+  the first step: send the log in with a report.
 
 ### Telegram's alerts
 
