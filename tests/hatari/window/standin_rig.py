@@ -39,6 +39,7 @@ ROOT = os.path.join(HERE, "..", "..", "..")
 COMMON = os.path.join(ROOT, "common")
 sys.path.insert(0, os.path.join(COMMON, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests", "standin"))
+sys.path.insert(0, os.path.join(ROOT, "tests", "log"))
 import machines  # noqa: E402
 import standin  # noqa: E402
 
@@ -53,6 +54,7 @@ API_ID, API_HASH = "12345", "0123456789abcdef0123456789abcdef"
 
 INF = """[OPTIONS]\r
 NATFEATS=1\r
+LOG=1\r
 TZ=Europe/London\r
 PHOTO_DIR=C:\\SEND\\\r
 [SERVICES]\r
@@ -539,13 +541,34 @@ def zbar(png, box):
     return out
 
 
+def log_ok(work, spec):
+    """the three runs' ECHAT.LOG (LOG=1) together, checked for content (tests/log/check_log.py);
+    --keep-log: the result kept as tests/log/ECHAT.LOG, make test's sample"""
+    import check_log
+    out = os.path.join(work, spec.replace(":", "-") + "-ECHAT.LOG")
+    with open(out, "wb") as f:
+        for kind in ("standin", "standin-qr", "standin-pw"):
+            p = os.path.join(work, spec.replace(":", "-") + "-" + kind, "hd", "ECHAT.LOG")
+            if os.path.exists(p):
+                f.write(open(p, "rb").read())
+    ok = check_log.check(out)
+    if KEEP_LOG and ok:
+        shutil.copy(out, os.path.join(ROOT, "tests", "log", "ECHAT.LOG"))
+    return ok
+
+
+KEEP_LOG = "--keep-log" in sys.argv
+if KEEP_LOG:
+    sys.argv.remove("--keep-log")
+
+
 def main():
     transport = opt("--transport", "tcp")
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     specs = sys.argv[2:] or ["Falcon-4"]
     bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport) &
-                                    run_pw(sys.argv[1], s, transport))]
+                                    run_pw(sys.argv[1], s, transport) & log_ok(sys.argv[1], s))]
     print("window with the stand-in: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
     sys.exit(1 if bad else 0)
 

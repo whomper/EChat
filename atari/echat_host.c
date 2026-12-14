@@ -16,6 +16,7 @@
  *                 typed into Settings, kept encrypted in a .DAT file of
  *                 their own, never in ECHAT.INF: echat_api_*).
  */
+#include "conn.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -276,9 +277,12 @@ static long h_file_read(const char *path, long offset, void *buf, long n)
 	return r < 0 ? -1 : r;
 }
 
+/* the services' lines (net.h: never a message, a code or a key): the
+   emulator's console, and ECHAT.LOG when Write a log is on (conn.c) */
 static void h_log(const char *line)
 {
 	pf_debug(line);
+	conn_log("net", " -- ", line, (long)strlen(line));
 }
 
 const ECN_HOST echat_host = {

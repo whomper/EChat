@@ -2626,6 +2626,14 @@ static int conn_step(ECN *n, CONN *c, unsigned ms)
 			return -1;
 		}
 	}
+	{
+		/* an answer due: the key exchange's step, or a call not yet
+		   answered (tg_link's timeout; an ack has none) */
+		int i, due = c->state == S_KEY;
+		for (i = 0; i < REQS && !due; i++)
+			due = c->req[i].kind != R_NONE;
+		tg_link_expect(&c->l, due);
+	}
 	if (tg_link_step(&c->l)) {
 		if (c->l.err == -404 && c->state == S_ONLINE) {
 			key_refused(n, c);
