@@ -4298,7 +4298,7 @@ static void send_photo_file(void)
 	int r;
 	size = pf_size(send_path);
 	if (size <= 0) {
-		alert(1, "[1][That file can't be read.][ OK ]");
+		alert(1, "[3][EChat can't read that file.|Check the disk, or pick|another photo.][ OK ]");
 		return;
 	}
 	if (size > 10L * 1024 * 1024) {
@@ -4880,8 +4880,9 @@ static void net_event(short i, const ECN_EVENT *ev)
 			   the service's page, opened after this turn (not in its poll) */
 			if (alert(1, "[1][%s][Settings...| OK ]", t) == 1)
 				settings_due = i + 1;
-		} else
-			alert(1, "[1][%s][ OK ]", t);	/* wrapped, Hebrew in order */
+		} else	/* (a stop alert: the service's step failed, 6.2; the one
+			   above offers Settings, and a stop alert has OK alone) */
+			alert(1, "[3][%s][ OK ]", t);	/* wrapped, Hebrew in order */
 		break;
 	case ECN_EV_SIGNIN:
 		if (qr_open == i && ev->ask != ECN_ASK_QR)
@@ -5645,9 +5646,9 @@ static short crypto_ready(void)
 		set_status("Offline");
 		flush_dirty();
 		if (err[0] && !strstr(err, "missing"))
-			alert(1, "[1][%s][ OK ]", err);
+			alert(1, "[3][%s][ OK ]", err);
 		else
-			alert(1, "[1][EChat needs TLS.OVL 1.28 or later|beside ECHAT.PRG: copy it from|EChat's release.][ OK ]");
+			alert(1, "[3][EChat needs TLS.OVL 1.28 or later|beside ECHAT.PRG: copy it from|EChat's release.][ OK ]");
 	}
 	return crypto_ok;
 }
@@ -7700,7 +7701,7 @@ static void settings_open(void)
 			i = sd_keys_svc;
 			secret_ready();
 			if (echat_api_save(svc_keys_file(i), sd_id, sd_hash) < 0)
-				alert(1, "[1][The API ID and hash couldn't be|kept: ECHAT.KEY can't be written.|They are used until EChat quits.][ OK ]");
+				alert(1, "[3][The API ID and hash couldn't|be kept: ECHAT.KEY can't be|written. They are used until|EChat quits. Check that the|disk isn't locked or full.][ OK ]");
 			NF_LINE("ECHAT api %s\n", echat_api_isset() ? "set" : "not set");
 			if (svc[i].on && svc[i].acct && sd_on[i]) {
 				svc_stop(i);	/* signing in again with the new pair */
@@ -7768,7 +7769,7 @@ static void svc_sign_out(short i)
 		return;
 	}
 	if (net->sign_out(svc[i].acct) != ECN_OK) {
-		alert(1, "[1][%s can't sign out now:|try again in a moment.][ OK ]", net->title);
+		alert(1, "[3][%s can't sign out now:|try again in a moment.][ OK ]", net->title);
 		return;
 	}
 	NF_LINE("ECHAT signed out %s\n", net->name);
@@ -8615,14 +8616,14 @@ int app_main(void)
 	}
 
 	if (!alloc_buffers()) {
-		alert(1, "[3][EChat: not enough memory.][ Quit ]");
+		alert(1, "[3][EChat hasn't the memory it|needs to start. Quit a program|or take out an accessory,|then start EChat again.][ Quit ]");
 		v_clsvwk(vh);
 		appl_exit();
 		return 1;
 	}
 
 	if (mbar_build(&mb, bar, sys_cw, sys_ch, scr_w, scr_h)) {
-		alert(1, "[3][EChat: not enough memory.][ Quit ]");
+		alert(1, "[3][EChat hasn't the memory it|needs to start. Quit a program|or take out an accessory,|then start EChat again.][ Quit ]");
 		v_clsvwk(vh);
 		appl_exit();
 		return 1;
@@ -8662,7 +8663,7 @@ int app_main(void)
 	open_w = dw;
 	open_h = dh;
 	if (win < 0) {
-		alert(1, "[3][EChat: no window available.][ Quit ]");
+		alert(1, "[3][EChat can't open its window:|the AES has no more. Close|a window, then start EChat|again.][ Quit ]");
 		menu_bar(mb.tree, 0);
 		v_clsvwk(vh);
 		appl_exit();

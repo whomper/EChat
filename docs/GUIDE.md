@@ -636,9 +636,10 @@ sign in again.
   there yet ([The Gateway](#the-gateway)).
 - **"EChat needs a screen 640 pixels wide: ST medium or high, or a TT or
   Falcon mode."**: change the screen mode on the desktop first.
-- **"EChat: not enough memory."**, **"EChat: no window available."** or
-  **"EChat can't open its screen: the VDI has no memory for it."**:
-  close a program or remove an accessory, then start EChat again.
+- **"EChat hasn't the memory it needs to start."**, **"EChat can't open
+  its window: the AES has no more."** or **"EChat can't open its screen:
+  the VDI has no memory for it."**: close a program or a window, or
+  remove an accessory, then start EChat again.
 - **"ECHAT.PRG is for the ST, TT and Falcon. On the FireBee, install
   EChat's FireBee package."**: EChat was started on a FireBee, which it
   doesn't run on yet.
@@ -662,8 +663,9 @@ again (or start EChat again).
   [Your API ID and API hash](#your-api-id-and-api-hash-once). Telegram
   stays "Online" but can't sign in until they are set.
 - **"The API ID and hash couldn't be kept: ECHAT.KEY can't be written.
-  They are used until EChat quits."**: EChat's folder is write-protected
-  or full; EChat never keeps them unencrypted.
+  They are used until EChat quits. Check that the disk isn't locked or
+  full."**: EChat's folder is write-protected or full; EChat never keeps
+  them unencrypted.
 - **"Telegram: Telegram's data centre doesn't answer."**, **"Telegram:
   the connection closed."**, **"Telegram: Telegram closed the
   connection."** or **"Telegram: Telegram stopped answering."**: check
