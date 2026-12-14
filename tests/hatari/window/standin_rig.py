@@ -132,9 +132,16 @@ class Rig:
         time.sleep(0.15)
 
     def key(self, scan, shift=False):
+        # down, 0.1 s, up (the family's speed.py's key()): a keypress sends
+        # its make and break together, and while FAKESTNG's serial bridge
+        # streams (a big photo coming) Hatari can overrun the keyboard ACIA
+        # and lose one of them: a lost break left "s" auto-repeating under
+        # the viewer, a lost Control make turned ^S into "s" (14 Dec 2026)
         if shift:
             self.cmd("hatari-event keydown 42")
-        self.cmd("hatari-event keypress 0x%02x" % scan)
+        self.cmd("hatari-event keydown 0x%02x" % scan)
+        time.sleep(0.1)
+        self.cmd("hatari-event keyup 0x%02x" % scan)
         if shift:
             self.cmd("hatari-event keyup 42")
 

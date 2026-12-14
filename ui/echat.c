@@ -7,7 +7,7 @@
  * A single GEM window, ClaudeST's (its st/claudest.c, copied: the family's
  * window, never drawn from words; decided 9 Nov 2026): the chat list on the
  * left, the open chat on the right with the reply line underneath, the
- * status area at the bottom left. Its menus, About box, Font dialog,
+ * family's status bar across the foot (common's statbar.c). Its menus, About box, Font dialog,
  * Settings, Hebrew, help, iconify and keys are ClaudeST's and common's.
  * ClaudeST's bridge (its line protocol to the Gateway) is replaced by
  * EChat's services: the window knows only src/net/net.h. It runs every
@@ -49,6 +49,7 @@
 #include "notify.h"
 #include "filepick.h"
 #include "progbar.h"
+#include "statbar.h"
 #include "bell.h"
 
 /* a line for the rigs on the emulator's console (NATFEATS=1 in ECHAT.INF;
@@ -189,7 +190,11 @@ static short on_byte(short x, short floor)
 }
 static short rows, cols;
 static short list_y, list_rows;		/* the chat list: its first row, the rows shown */
+/* the family's status bar across the window's foot, under both panes
+   (common's statbar.c; decided 14 Dec 2026): status_y its top line, where
+   the panes end */
 static short status_y;
+static STATBAR sbar;
 
 /* conversation text: paragraphs separated by '\n'.
  * "\x10R" starts a message header line (R = role: 'U' yours, 'A' theirs,
@@ -326,15 +331,15 @@ static short send_x0 = -1, send_y0, send_x1, send_y1;	/* the Send button, as dra
 #define D_TITLE   2
 #define D_TEXT    4
 #define D_INPUT   8
-#define D_STATUS  16
+#define D_STATUS  16		/* the status bar, all of it */
 #define D_LIST    32		/* the list only, not the heading above it */
-#define D_WORDS   64		/* the status line's words only */
+#define D_WORDS   64		/* the status bar's words and ribbon: what changed (statbar_text) */
 /* the whole window, its frame, header and status too: uncovered, resized
-   or new. D_ALL alone is its four parts, each in its own area: a new chat
+   or new. D_ALL alone is its five parts, each in its own area: a new chat
    or another area of the sidebar (F2: an ST's 320 ms whole, the status
    and header unchanged; the guidelines' Speed, 300 ms) */
 #define D_WHOLE   128
-#define D_ALL     15
+#define D_ALL     31
 static short dirty;
 static short text_dirty_row = 0x7fff;	/* first text row needing redraw */
 /* what each row of the text pane shows (draw_text keeps it, blit_scroll
@@ -393,6 +398,7 @@ static const TZONE *zone;
 static short loading_shown;
 
 static void save_config(void);
+static short config_due;	/* ECHAT.INF to be written in an idle turn */
 static char home_dir[128];		/* ECHAT.PRG's own folder (app_dir) */
 
 /* ECHAT.LOG, the family's log (common's conn.c, EMail's way; the
@@ -555,6 +561,7 @@ static void log_menu(void)
    them where several are on; a pause asked for, while it lasts; none on,
    where to switch one on */
 static void status_update(void);
+static void status_bar(void);
 
 static void status_words(const char *s)
 {
@@ -569,7 +576,7 @@ static void status_words(const char *s)
 static void set_status(const char *s)
 {
 	status_words(s);
-	dirty |= D_STATUS;
+	dirty |= D_WORDS;
 }
 
 
@@ -1065,40 +1072,8 @@ static short inl_fx(void)
 	return ncolors >= 4 ? 0 : 8;
 }
 
-/* n / d on the 68000's own divide, for a quotient under 65,536 (a long
- * divide is a library call: ~2 ms a pixel of the usage ring on an ST) */
-static inline unsigned short divu16(unsigned long n, unsigned short d)
-{
-	__asm__("divu.w %2,%0" : "=d"(n) : "0"(n), "dm"(d));
-	return (unsigned short)n;
-}
-
-/* a*b on the 68000's own 16-bit multiply */
-#define MULU16(a, b) ((unsigned long)(unsigned short)(a) * (unsigned short)(b))
-
-/* degrees clockwise from 12 o'clock to the point (x, y), y pointing up;
- * a close integer approximation of atan2, good to about a degree. For
- * the ring's points (|x|, |y| under 64): every product and quotient fits
- * the 68000's 16-bit multiply and divide */
-static short cw_angle(short x, short y)
-{
-	unsigned short ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
-	short a;
-	if (!ax && !ay)
-		return 0;
-	if (ax <= ay)
-		a = divu16(MULU16(45 * ax, ay) + (MULU16(ax, ay - ax) << 4), MULU16(ay, ay));
-	else
-		a = 90 - divu16(MULU16(45 * ay, ax) + (MULU16(ay, ax - ay) << 4), MULU16(ax, ax));
-	if (x >= 0)
-		return y >= 0 ? a : 180 - a;
-	return y < 0 ? 180 + a : 360 - a;
-}
-
 /* bitmaps for ring(): the filled part and the track, one bit per pixel */
 #define MK_W 4				/* words per row: up to 64 pixels */
-#define MK_H 64
-static unsigned short mk_fill[MK_W * MK_H], mk_track[MK_W * MK_H];
 
 /* copy a one-bit bitmap to the screen in `color`: mode 1 (replace) also
  * paints its 0 bits white, mode 2 (transparent) leaves them alone */
@@ -1127,92 +1102,18 @@ static void blit_mask(unsigned short *m, short w, short h, short x, short y,
 	vrt_cpyfm(vh, mode, pxy, &src, &dst, colors);
 }
 
-/* a ring (or with thick >= rx, a disc) centred on cx,cy, rx pixels wide
- * and ry tall (pixels aren't square in medium resolution). The first pct
- * percent, clockwise from the top, is filled with colour fc; the rest is
- * the track: solid colour tc, or with `outline` a dotted pattern that
- * looks grey, for screens with too few colours for a real grey. It is worked out off screen
- * and copied over in one go; `opaque` also repaints the background of its
- * box white, so it replaces an older ring without first being erased. */
-/* the shapes ring() worked out last, kept: the status line's ring and dot
- * and the list's dots come back the same at every redraw, and working one
- * out is ~130 ms on an 8 MHz ST (the start's first redraw; 13 Nov
- * 2026: the start made faster) */
-enum { RING_KEEP = 4 };
-static struct {
-	short rx, ry, thick, pct, outline, track;	/* rx 0: empty */
-	unsigned short fill[MK_W * MK_H], trk[MK_W * MK_H];
-} ring_kept[RING_KEEP];
-static short ring_next;
-
-static void ring(short cx, short cy, short rx, short ry, short thick, short pct,
-		 short fc, short tc, short outline, short opaque)
-{
-	/* every sum fits 16 bits (rx, ry under 64: x*x + y*y under 8,192),
-	   so the 68000 works them in its own registers; x*x by running sums */
-	short ri = rx - thick;
-	short ro2 = rx * rx + rx, ri2 = ri > 0 ? ri * ri - ri : -1, lim = pct * 36;
-	short dy, x, w = 2 * rx + 1, h = 2 * ry + 1, track = 0, k;
-	if (rx < 1 || ry < 1 || w > MK_W * 16 || h > MK_H)
-		return;
-	for (k = 0; k < RING_KEEP; k++)
-		if (ring_kept[k].rx == rx && ring_kept[k].ry == ry && ring_kept[k].thick == thick &&
-		    ring_kept[k].pct == pct && ring_kept[k].outline == outline)
-			break;
-	if (k < RING_KEEP) {
-		track = ring_kept[k].track;
-		memcpy(mk_fill, ring_kept[k].fill, h * MK_W * 2);
-		memcpy(mk_track, ring_kept[k].trk, h * MK_W * 2);
-		goto drawn;
-	}
-	memset(mk_fill, 0, sizeof(mk_fill));
-	memset(mk_track, 0, sizeof(mk_track));
-	for (dy = -ry; dy <= ry; dy++) {
-		short y = (long)dy * rx / ry;	/* in the units of x */
-		short d2 = rx * rx + y * y;	/* x*x + y*y, x from -rx */
-		unsigned short *rf = mk_fill + (dy + ry) * MK_W;
-		unsigned short *rt = mk_track + (dy + ry) * MK_W;
-		for (x = -rx; x <= rx; d2 += 2 * x + 1, x++) {
-			short bx = x + rx;
-			if (d2 > ro2 || d2 <= ri2)
-				continue;
-			/* a whole ring needs no angle: under 64 pixels every point's
-			   is below 360 (tests: the same masks as the angle gives) */
-			if (pct >= 100 || (pct > 0 && cw_angle(x, -y) * 10 < lim))
-				rf[bx >> 4] |= 0x8000 >> (bx & 15);
-			else if (!outline || ((x + dy) & 1)) {	/* outline: a dotted grey */
-				rt[bx >> 4] |= 0x8000 >> (bx & 15);
-				track = 1;
-			}
-		}
-	}
-	k = ring_next;
-	ring_next = (ring_next + 1) % RING_KEEP;
-	ring_kept[k].rx = rx;
-	ring_kept[k].ry = ry;
-	ring_kept[k].thick = thick;
-	ring_kept[k].pct = pct;
-	ring_kept[k].outline = outline;
-	ring_kept[k].track = track;
-	memcpy(ring_kept[k].fill, mk_fill, h * MK_W * 2);
-	memcpy(ring_kept[k].trk, mk_track, h * MK_W * 2);
-drawn:
-	if (opaque && track) {
-		blit_mask(mk_track, w, h, cx - rx, cy - ry, 1, tc);
-		blit_mask(mk_fill, w, h, cx - rx, cy - ry, 2, fc);
-	} else if (opaque) {
-		blit_mask(mk_fill, w, h, cx - rx, cy - ry, 1, fc);
-	} else {
-		if (track)
-			blit_mask(mk_track, w, h, cx - rx, cy - ry, 2, tc);
-		blit_mask(mk_fill, w, h, cx - rx, cy - ry, 2, fc);
-	}
-}
 
 /* the list's own scroll bar (guideline 5.1): AES objects from
    common/ui/panebar.c at the sidebar's right, from the line under the
    list's heading down to the status lines; the rows end left of it */
 static PANEBAR lbar;
+
+/* the status bar placed at the window's foot: drawn whole by the next
+   redraw, the words and ribbon as they are then */
+static void place_bar(void)
+{
+	statbar_place(&sbar, win, wx, status_y, ww);
+}
 
 static void layout(void)
 {
@@ -1251,7 +1152,9 @@ static void layout(void)
 	tw = px + pw - cw - tx;
 	sx = on_byte(wx + cw, wx);
 	ty = wy + title_h + 2;
-	th = wh - title_h - input_h - 4;
+	status_y = wy + wh - statbar_height();	/* the status bar's top line */
+	place_bar();
+	th = status_y - wy - title_h - input_h - 4;
 	cols = tw / cw;
 	rows = th / ch;
 	if (cols < 10)
@@ -1263,17 +1166,16 @@ static void layout(void)
 	   lines each (DESIGN 5.1) */
 	lrow_h = 2 * ch + (ch >= 16 ? 6 : 3);
 	list_y = wy + title_h + 3;
-	status_y = wy + wh - 2 * row_h;	/* two lines, as ClaudeST's status area */
-	list_rows = (status_y - 2 - list_y) / lrow_h;
+	list_rows = (status_y - list_y) / lrow_h;
 	if (list_rows < 1)
 		list_rows = 1;
 	/* the bar's own frame is the lines the list meets: the sidebar's
-	   edge, the line over the list and the one over the status (the
+	   edge, the line over the list and the status bar's top line (the
 	   guidelines, 5.7: one line, never two side by side) */
 	lbar.r.w = pb_width();
 	lbar.r.x = wx + sb_w + 1 - lbar.r.w;
 	lbar.r.y = wy + title_h;
-	lbar.r.h = status_y - 2 - lbar.r.y + 1;
+	lbar.r.h = status_y - lbar.r.y + 1;
 #ifdef AES_PROFILE
 	{
 		/* where the list's bar is, for the speed rig's clicks */
@@ -1290,107 +1192,6 @@ static PANEBAR *list_bar(void)
 	lbar.shown = list_rows;
 	lbar.top = list_top;
 	return &lbar;
-}
-
-/* The status area at the bottom of the sidebar (ClaudeST's): a dot for
- * the connection (green or red; filled or hollow in monochrome) and the
- * network's words ("Online"). With `full` the area has just been cleared;
- * otherwise it is updated in place, without erasing it first: the dot is
- * copied over its old picture, the text written in replace mode, padded
- * to its full width, and only the strips between them filled. Words too
- * long for the first line go on to the second (status_lines). */
-static short st_dtx = -1, st_wend = -1;	/* where the status line's words start and end */
-
-/* the status words in their two lines, from st_dtx, in replace mode,
-   each padded to n characters: what doesn't fit on the first goes on to
-   the second, broken at a space where there is one (decided 14 Dec
-   2026: the long ones, "Making this Atari's key with Telegram
-   (once)...", were cut) */
-static void status_lines(short n)
-{
-	char t[80];
-	const char *s = status;
-	short k, len = strlen(status), line, y = status_y + (row_h - ch) / 2;
-	if (n > (short)sizeof(t) - 1)
-		n = sizeof(t) - 1;
-	if (n <= 0)
-		return;
-	for (line = 0; line < 2; line++, y += row_h) {
-		k = len;
-		if (k > n) {
-			k = n;
-			if (line == 0) {	/* break at the last space that fits */
-				short b = n;
-				while (b > 0 && s[b] != ' ')
-					b--;
-				if (b > n / 3)
-					k = b;
-			}
-		}
-		memcpy(t, s, k);
-		memset(t + k, ' ', n - k);
-		text_white(st_dtx, y, t, n, 0, 1);
-		s += k;
-		len -= k;
-		while (len > 0 && *s == ' ')
-			s++, len--;
-	}
-}
-
-/* the status line's words alone */
-static void draw_status_words(void)
-{
-	if (sb_hidden || st_dtx < 0)
-		return;
-	vswr_mode(vh, 1);
-	status_lines((st_wend - st_dtx) / cw);
-	vswr_mode(vh, 2);
-}
-
-static void draw_status(short full)
-{
-	if (sb_hidden)		/* it is in the sidebar */
-		return;
-	static short last_sb = -1;
-	short x = sx, right = wx + sb_w - 4, dtx, y2 = status_y + row_h;
-	short bottom = wy + wh - 1, edge = wx + sb_w - 1;
-	/* pixels are twice as tall as wide where the system font is 8x8 */
-	short sq = sys_ch >= 16 ? 1 : 2;
-	short dry = ch / 3 / sq, drx = ch / 3;
-
-	if (dry < 1)
-		dry = 1;
-	dtx = on_byte(x + 2 * drx + cw / 2, x + 2 * drx);	/* the connection's words */
-	st_dtx = dtx;
-	st_wend = right;
-	if (st_wend < dtx)
-		st_wend = dtx;
-	if (!full && sb_w != last_sb)	/* the layout moved */
-		fill(wx, status_y - 1, edge, bottom, 0);
-	else if (!full) {
-		/* the strips the drawing below doesn't paint */
-		short wend = dtx + (st_wend - dtx) / cw * cw;
-		if (x > wx + 1)
-			fill(wx + 1, status_y - 1, x - 1, bottom, 0);
-		fill(x, status_y - 1, edge, status_y - 1, 0);
-		fill(x, status_y, dtx - 1, y2 - 1, 0);		/* round the dot */
-		if (wend <= edge)
-			fill(wend, status_y, edge, bottom, 0);
-		fill(x, y2, dtx - 1, bottom, 0);		/* (the second line's words: status_lines) */
-		if (y2 + row_h <= bottom)
-			fill(dtx, y2 + row_h, wend - 1, bottom, 0);
-	}
-	last_sb = sb_w;
-	if (ncolors >= 4)
-		ring(x + drx, status_y + row_h / 2, drx, dry, drx, 100,
-		     online ? tos_pen[3] : tos_pen[2], 0, 0, 1);
-	else
-		ring(x + drx, status_y + row_h / 2, drx, dry, online ? drx : 2, 100,
-		     1, 0, 0, 1);
-
-	vswr_mode(vh, 1);		/* replace: each character paints its cell */
-	status_lines((st_wend - dtx) / cw);
-	vswr_mode(vh, 2);
 }
 
 /* grey words (DESIGN 5.1: times, service lines, the muted mark): the
@@ -1506,11 +1307,11 @@ static void draw_sidebar(void)
 	   doesn't touch isn't given to the VDI (a row's redraw: the boxes
 	   beside the bar and the edge's line, each a call of TOS's for
 	   nothing) */
-	fill_in(wx, wy, lbar.r.x - 1, wy + wh - 1, 0);
+	fill_in(wx, wy, lbar.r.x - 1, status_y - 1, 0);
 	fill_in(lbar.r.x, wy, wx + sb_w - 1, lbar.r.y - 1, 0);
-	fill_in(lbar.r.x, lbar.r.y + lbar.r.h, wx + sb_w - 1, wy + wh - 1, 0);
+	fill_in(lbar.r.x, lbar.r.y + lbar.r.h, wx + sb_w - 1, status_y - 1, 0);
 	if (clip[0] <= wx + sb_w && clip[2] >= wx + sb_w)
-		line(wx + sb_w, wy, wx + sb_w, wy + wh - 1, 1);
+		line(wx + sb_w, wy, wx + sb_w, status_y - 1, 1);
 
 	/* the list's heading, on the title's row, where ClaudeST has its
 	   brand */
@@ -1576,8 +1377,8 @@ static void draw_sidebar(void)
 		text(x, y + (row_h - ch) / 2 - 1, e, n, 2, 1);
 	}
 
-	/* what of the bar and the status the clip holds: a row drawn alone
-	   (a scroll's, the cursor's) draws neither */
+	/* what of the bar the clip holds: a row drawn alone (a scroll's,
+	   the cursor's) draws none of it */
 	if (clip[2] >= lbar.r.x && row_visible(lbar.r.y, lbar.r.y + lbar.r.h - 1)) {
 		GRECT c;
 		c.x = clip[0];
@@ -1585,10 +1386,6 @@ static void draw_sidebar(void)
 		c.w = clip[2] - clip[0] + 1;
 		c.h = clip[3] - clip[1] + 1;
 		pb_draw(list_bar(), &c);
-	}
-	if (row_visible(status_y - 2, wy + wh - 1)) {
-		line(wx, status_y - 2, wx + sb_w - 1, status_y - 2, 1);
-		draw_status(1);
 	}
 }
 
@@ -1968,8 +1765,8 @@ static void draw_text(short from_row)
 	}
 	ph_flush();
 	y = ty + rows * ch;
-	if (row_visible(y, wy + wh - input_h - 1))
-		fill(px, y, px + pw - 1, wy + wh - input_h - 1, 0);
+	if (row_visible(y, status_y - input_h - 1))
+		fill(px, y, px + pw - 1, status_y - input_h - 1, 0);
 }
 
 /* move the text area up by n lines on screen (down for n < 0), if the
@@ -2216,9 +2013,9 @@ static void in_fit(void)
 
 static void draw_input(void)
 {
-	short y = wy + wh - input_h;
+	short y = status_y - input_h;
 	short x1 = px + cw / 2, x2 = px + pw - cw / 2 - 1 - 7 * cw;
-	short y1 = y + 2, y2 = wy + wh - 3;
+	short y1 = y + 2, y2 = status_y - 3;
 	const char *prompt = "> ";
 	short ry = y;
 	short pl = strlen(prompt);
@@ -2226,7 +2023,7 @@ static void draw_input(void)
 	short tyy, k, cr;
 	short tx0 = on_byte(x1 + cw / 2, x1);
 
-	fill(px, y, px + pw - 1, wy + wh - 1, 0);
+	fill(px, y, px + pw - 1, status_y - 1, 0);
 	line(px, y, px + pw - 1, y, 1);
 	if (reply_id[0]) {
 		/* "Reply to Dana x" over the field (5.1): a click on the x, or
@@ -2367,19 +2164,13 @@ static void redraw_areas(short mask, short (*areas)[4], short na)
 			text_clip(vh, clip);
 			if (mask & (D_SIDEBAR | D_LIST))
 				draw_sidebar();
-			else if (mask & D_WORDS)
-				draw_status_words();
-			else if (mask & D_STATUS) {
-				/* the status drawn again in place (its ring, the
-				   connection's words): off the screen and shown at
-				   once (common offdraw), else on it as before */
-				short off = clip[3] - clip[1] < OFF_ROWS &&
-					    off_begin(vh, clip[0], clip[1], clip[2] - clip[0] + 1, clip[3] - clip[1] + 1);
-				draw_status(0);
-				if (off) {
-					off_end();
-					text_clip(vh, clip);
-				}
+			if ((mask & D_STATUS) && clip[3] >= status_y) {
+				GRECT c;
+				c.x = clip[0];
+				c.y = clip[1];
+				c.w = clip[2] - clip[0] + 1;
+				c.h = clip[3] - clip[1] + 1;
+				statbar_draw(&sbar, &c);	/* (it leaves the clip as it was) */
 			}
 			if (mask & D_TITLE)
 				draw_title();
@@ -2448,32 +2239,37 @@ static void flush_dirty(void)
 		in_fit();	/* the reply line's rows, before anything is drawn */
 	if (!dirty)
 		return;
+	/* the status bar's words and ribbon first, the letters that changed
+	   and the ribbon's new part (common's statbar_text, statbar_progress):
+	   what is drawn whole below draws them as they are now */
+	if (dirty & D_WORDS) {
+		if (dirty & (D_WHOLE | D_STATUS))
+			place_bar();	/* (drawn whole below: the words only kept) */
+		status_bar();
+	}
 	if (dirty & D_WHOLE) {
 		text_dirty_row = 0;
 		redraw(D_ALL, wx, wy, ww, wh);
 	} else {
-		/* the list only: the status area has its own update below */
 		if (sb_hidden)
-			dirty &= ~(D_SIDEBAR | D_LIST | D_STATUS | D_WORDS);
+			dirty &= ~(D_SIDEBAR | D_LIST);
 		if (dirty & D_SIDEBAR)
-			redraw(D_SIDEBAR, wx, wy, sb_w, status_y - 2 - wy);
+			redraw(D_SIDEBAR, wx, wy, sb_w, status_y - wy);
 		else if (dirty & D_LIST)
-			redraw(D_LIST, wx, list_y - 2, sb_w, status_y - list_y);
+			redraw(D_LIST, wx, list_y - 2, sb_w, status_y - list_y + 2);
 		if (dirty & D_STATUS)
-			redraw(D_STATUS, wx, status_y - 1, sb_w, wy + wh - status_y + 1);
-		else if ((dirty & D_WORDS) && st_dtx >= 0)
-			redraw(D_WORDS, st_dtx, status_y, st_wend - st_dtx, 2 * row_h);
+			redraw(D_STATUS, wx, status_y, ww, wy + wh - status_y);
 		if (dirty & D_TITLE)
 			redraw(D_TITLE, px, wy, pw, title_h + 1);
 		if (dirty & D_TEXT) {
 			short r0 = text_dirty_row < rows ? text_dirty_row : rows;
 			short y0 = ty + r0 * ch;
 			text_diff = 1;
-			redraw(D_TEXT, px, y0, pw, wy + wh - input_h - y0);
+			redraw(D_TEXT, px, y0, pw, status_y - input_h - y0);
 			text_diff = 0;
 		}
 		if (dirty & D_INPUT)
-			redraw(D_INPUT, px, wy + wh - input_h, pw, input_h);
+			redraw(D_INPUT, px, status_y - input_h, pw, input_h);
 	}
 	if (dirty & D_TEXT)
 		slider_due = 1;
@@ -4248,7 +4044,9 @@ static void send_photo_open(void)
 	dirty |= D_ALL | D_WHOLE;
 	if (!send_path[0] || send_path[strlen(send_path) - 1] == '\\')
 		return;
-	save_config();		/* (its folder kept) */
+	config_due = 1;		/* its folder kept: written in an idle turn, not
+				   in the photo's (the INF's writer, 13 ms of
+				   Falcon-4:256's "a photo sent" under NVDI) */
 	send_photo_file();
 }
 
@@ -4872,6 +4670,9 @@ static void net_event(short i, const ECN_EVENT *ev)
 			icon_window(0);
 		break;
 	case ECN_EV_ERROR:		/* the family's alert */
+		/* its whole words in the log: the status bar cuts long ones, an
+		   alert's lines may be cut too */
+		conn_log("EChat", " !! ", ev->text, (long)strlen(ev->text));
 		to_atari(ev->text, t, sizeof(t), 0);
 		strlcpy_(svc[i].why, t, sizeof(svc[i].why));
 		if (qr_open < 0 && pw_open < 0)	/* over a dialog: the window under it is drawn after */
@@ -4963,7 +4764,7 @@ static short waiting(void)
 static void status_update(void)
 {
 	char t[sizeof(status)];
-	short i, on = 0, was = online;
+	short i, on = 0;
 	for (i = 0; i < nsvc; i++)
 		on += svc[i].on;
 	if (wait_text[0] && (long)(wait_until - tos_ms()) > 0)
@@ -4981,9 +4782,51 @@ static void status_update(void)
 	online = on && last_svc >= 0 && svc[last_svc].on && svc[last_svc].online;
 	if (strcmp(t, status))
 		status_words(t);
-	/* the dot as it was: only the words drawn again (a photo's "Sending
-	   the photo: 32 KB of 90 KB", the whole status 18 ms on a Falcon) */
-	dirty |= online == was && st_dtx >= 0 ? D_WORDS : D_STATUS;
+	/* only the letters that changed drawn again (a photo's "Sending the
+	   photo: 32 KB of 90 KB": statbar_text) */
+	dirty |= D_WORDS;
+}
+
+/* the status bar brought to the status words (the letters that changed)
+   and, where they say how far a job has come ("Sending the photo: 12 KB
+   of 30 KB", "Checking your password... 40%"), its ribbon (the guidelines
+   5.9: its new part); none otherwise ("Making this Atari's key with
+   Telegram (once)..." says no fraction). Both in one pass (statbar_show) */
+static short pens_found;	/* the ribbon's pens found (ribbon_pens, ui_turn) */
+
+/* the ribbon's pens, on the bar's ground (5.9): found a few at a time in
+   idle turns (ui_turn), what is left of them when a bar is first drawn */
+static void ribbon_pens(void)
+{
+	if (pens_found)
+		return;
+	while (!progbar_pens_step(vh, statbar_ground(), 256))
+		;
+	pens_found = 1;
+}
+
+static void status_bar(void)
+{
+	long done = -1, whole = 0;
+	const char *p = strstr(status, " KB of "), *q;
+	if (p) {
+		for (q = p; q > status && q[-1] >= '0' && q[-1] <= '9'; q--)
+			;
+		if (q < p)
+			done = atol(q);
+		if (p[7] >= '0' && p[7] <= '9')
+			whole = atol(p + 7);
+	} else if ((p = strchr(status, '%')) != 0) {
+		for (q = p; q > status && q[-1] >= '0' && q[-1] <= '9'; q--)
+			;
+		if (q < p) {
+			done = atol(q);
+			whole = 100;
+		}
+	}
+	if (done >= 0)
+		ribbon_pens();
+	statbar_show(&sbar, status, done, done >= 0 ? whole : 0);
 }
 
 /* ---- signing in (DESIGN 5.4): common's builder and dialog loop, as its
@@ -5359,7 +5202,7 @@ static void pw_dialog(short i)
 	pw_tree = b.tree;
 	pw_open = i;
 	pw_end = pw_poked = 0;
-	progbar_pens(vh, 0);
+	ribbon_pens();		/* (its bar's) */
 	dlg_name(title);
 	dlg_band(b.band);
 	flush_dirty();
@@ -6702,6 +6545,8 @@ void ec_ui_font_sys_push(void)
 	sys_saved_pt = cur_font_pt;
 	sys_saved_cw = cw;
 	sys_saved_ch = ch;
+	if (cur_font_id == 1 && cw == sys_cw && ch == sys_ch)
+		return;		/* the system font at the AES's size already (statbar.c's every step) */
 	use_sys();
 }
 
@@ -6709,6 +6554,8 @@ void ec_ui_font_sys_pop(void)
 {
 	if (!sys_depth || --sys_depth)
 		return;
+	if (cur_font_id == sys_saved_id && cur_font_pt == sys_saved_pt && cw == sys_saved_cw && ch == sys_saved_ch)
+		return;		/* (push changed nothing) */
 	set_font(sys_saved_id, sys_saved_pt);
 	cw = sys_saved_cw;
 	ch = sys_saved_ch;
@@ -7018,7 +6865,7 @@ static void chat_set_open(short what)
 static short list_hit(short mx, short my)
 {
 	short r;
-	if (mx < wx || mx >= lbar.r.x || my < list_y || my >= status_y - 2)
+	if (mx < wx || mx >= lbar.r.x || my < list_y || my >= status_y)
 		return -1;
 	r = (my - list_y) / lrow_h;
 	if (r >= list_rows || list_top + r >= nitems || items[list_top + r].heading)
@@ -7275,7 +7122,7 @@ static void set_divider_watch(void)
 	if (sb_hidden)		/* no divider: a box no pointer reaches */
 		evnt_set_m1(0, -8, -8, 1, 1);
 	else
-		evnt_set_m1(over_divider, divider_x() - 2, wy, 5, wh);
+		evnt_set_m1(over_divider, divider_x() - 2, wy, 5, status_y - wy);
 }
 
 /* the divider's two columns turned over (common scr_xor: by the CPU on
@@ -7287,7 +7134,7 @@ static void xor_divider(short x)
 	p[0] = x;
 	p[1] = wy;
 	p[2] = x + 1;
-	p[3] = wy + wh - 1;
+	p[3] = status_y - 1;
 	scr_xor(vh, p);
 }
 
@@ -7409,7 +7256,7 @@ static void handle_click(short mx, short my)
 		return;
 	}
 	if (mx < wx + sb_w) {
-		if (my >= list_y && my < status_y - 2) {
+		if (my >= list_y && my < status_y) {
 			short r = (my - list_y) / lrow_h;
 			i = list_top + r;
 			if (i < nitems && r < list_rows && !items[i].heading) {
@@ -7430,8 +7277,8 @@ static void handle_click(short mx, short my)
 		}
 		return;
 	}
-	if (reply_x0 >= 0 && mx >= reply_x0 && mx < reply_x0 + cw && my >= wy + wh - input_h &&
-	    my < wy + wh - input_h + ch + 4) {
+	if (reply_x0 >= 0 && mx >= reply_x0 && mx < reply_x0 + cw && my >= status_y - input_h &&
+	    my < status_y - input_h + ch + 4) {
 		set_reply(-1);		/* the reply bar's x */
 		return;
 	}
@@ -8294,7 +8141,7 @@ static void handle_msg(short *msg)
 			panes[0].r.x = wx;
 			panes[0].r.y = list_y;
 			panes[0].r.w = sb_w;
-			panes[0].r.h = status_y - 2 - list_y;
+			panes[0].r.h = status_y - list_y;
 			panes[0].id = 1;
 			n = 1;
 		}
@@ -8464,6 +8311,17 @@ static void ui_turn(unsigned long timer)
 		about_prepare(&a);
 		about_ready = 1;
 		NF_LINE("ECHAT about prepared\n");	/* (the speed rig's About row after it) */
+	} else if ((ev.which & MU_TIMER) && config_due && !dirty && ticks - last_user > 75) {
+		config_due = 0;	/* the send folder kept (send_photo) */
+		save_config();
+	} else if ((ev.which & MU_TIMER) && about_ready && !pens_found && !dirty && ticks - last_user > 75) {
+		/* the ribbon's pens (common's progbar_pens_step): on 256 colours
+		   every pen asked of the VDI, 30 ms of a stock Falcon's under
+		   NVDI and 256 vq_color calls. 16 pens an idle turn (some 2 ms),
+		   after the About box's map, so that neither the start nor the
+		   first ribbon (a photo sent) has them */
+		if (progbar_pens_step(vh, statbar_ground(), 16))
+			pens_found = 1;
 	}
 	heap_trim();	/* what a dialog or a copy let go, back to GEMDOS */
 	bell_poll();	/* the bell ended: the sound settings back */
@@ -8736,6 +8594,8 @@ int app_main(void)
 	ph_end();		/* the photo in work, if any, ended and its stack freed */
 
 	quit_step("EChat quits");
+	if (config_due)
+		save_config();	/* (what an idle turn hadn't written yet) */
 	{
 		/* the four longest stretches between event calls (common's
 		   gem.c): where a real machine waits (the guidelines' Speed) */

@@ -1,41 +1,87 @@
-09:14:58.00 start -- EChat 0.2, 2026-12-14 09:14:58
-09:14:58.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
-09:14:58.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
-09:15:13.27 TLS -- the DSP passed its self-test
-09:15:13.38 TLS -- RSA-2048 signature on the DSP, 100 ms (100 ms working, 0 turns 0 ms)
-09:15:13.58 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
-09:15:15.36 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
-09:15:17.03 net -- auth key made with DC 2: id c245781a02f7a7c2, clock off by 0 s
-09:15:17.03 net -- DC 2's key took 18130 ms
-09:15:34.48 net -- rpc_error 400 PHONE_CODE_INVALID
-09:15:59.01 net -- a file connection to DC 1
-09:15:59.04 Photo -- PIC.OVL loaded
-09:16:05.74 TLS -- RSA-2048 signature on the DSP, 100 ms (100 ms working, 0 turns 0 ms)
-09:16:05.95 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
-09:16:07.75 TLS -- RSA-2048 signature on the 68030 (DSP busy), 5 ms
-09:16:09.43 net -- auth key made with DC 1: id aa781664007a85f1, clock off by 0 s
-09:16:09.43 net -- DC 1's key took 10265 ms
-09:16:09.95 net -- the file connection is authorized
-09:17:16.60 net -- the file connection: Telegram doesn't answer
-09:19:34.00 start -- EChat 0.2, 2026-12-14 09:19:34
-09:19:34.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
-09:19:34.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
-09:20:04.00 start -- EChat 0.2, 2026-12-14 09:20:04
-09:20:04.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
-09:20:04.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
-09:20:27.13 TLS -- the DSP passed its self-test
-09:20:27.24 TLS -- RSA-2048 signature on the DSP, 100 ms (100 ms working, 0 turns 0 ms)
-09:20:27.42 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
-09:20:29.22 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
-09:20:30.89 net -- auth key made with DC 2: id fe7942a4b0a7b3f2, clock off by 0 s
-09:20:30.89 net -- DC 2's key took 25990 ms
-09:21:06.00 start -- EChat 0.2, 2026-12-14 09:21:06
-09:21:06.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
-09:21:06.30 TLS -- TLS.OVL 1.32 loaded from TLS.OVL, 185 KB, 55 ms
-09:21:51.92 TLS -- the DSP passed its self-test
-09:21:52.03 TLS -- RSA-2048 signature on the DSP, 100 ms (100 ms working, 0 turns 0 ms)
-09:21:52.25 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
-09:21:54.04 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
-09:21:55.73 net -- auth key made with DC 2: id 36880a524ddf672d, clock off by -1 s
-09:21:55.73 net -- DC 2's key took 48830 ms
-09:22:00.20 net -- rpc_error 401 SESSION_PASSWORD_NEEDED
+12:51:58.00 start -- EChat 0.2, 2026-12-14 12:51:58
+12:51:58.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+12:51:58.29 TLS -- TLS.OVL 1.32 loaded from tls.ovl, 185 KB, 55 ms
+12:51:58.88 net -- the connection to DC 2 (Telegram's own) over TCP, a new key to make
+12:51:58.89 net -- key exchange 1/4: req_pq_multi sent
+12:51:58.90 net -- 127.0.0.1:46405 open through STinG in 10 ms
+12:51:59.01 net -- TCP 127.0.0.1:46405: the first answer, 95 ms after the line opened
+12:51:59.01 net -- key exchange 2/4: resPQ came, our RSA key among the DC's
+12:52:10.40 TLS -- the DSP passed its self-test
+12:52:10.50 TLS -- RSA-2048 signature on the DSP, 95 ms (95 ms working, 0 turns 0 ms)
+12:52:10.50 net -- key exchange 3/4: pq factored, req_DH_params sent
+12:52:10.76 net -- key exchange: the DC's DH parameters came and check out
+12:52:10.80 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+12:52:12.38 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+12:52:13.93 net -- key exchange 4/4: our half computed, set_client_DH_params sent
+12:52:14.01 net -- auth key made with DC 2: id cbd66a4703266189, clock off by 0 s
+12:52:14.01 net -- DC 2's key took 15125 ms
+12:52:14.16 net -- online: salts and pong came, 15270 ms after the try began
+12:52:14.16 net -- sign-in: asking for the phone number
+12:52:30.80 net -- sign-in: asking for the code
+12:52:37.54 net -- rpc_error 400 PHONE_CODE_INVALID
+12:52:37.55 EChat !! Telegram: that code isn't right.
+12:52:40.66 net -- sign-in: asking for a new account's name
+12:52:48.15 net -- sign-in: signed in
+12:53:07.05 net -- a file connection to DC 1
+12:53:07.07 Photo -- PIC.OVL loaded
+12:53:07.19 net -- a file connection to DC 1 (Telegram's own) over TCP, a new key to make
+12:53:07.19 net -- key exchange 1/4: req_pq_multi sent
+12:53:07.20 net -- 127.0.0.1:46405 open through STinG in 10 ms
+12:53:07.29 net -- TCP 127.0.0.1:46405: the first answer, 80 ms after the line opened
+12:53:07.29 net -- key exchange 2/4: resPQ came, our RSA key among the DC's
+12:54:07.30 net -- TCP 127.0.0.1:46405: closed: Telegram doesn't answer (48 bytes out, 88 in, answers came, open 60095 ms)
+12:54:07.32 net -- the file connection: Telegram doesn't answer
+12:55:28.16 net -- the connection to DC 2 (Telegram's own) over TCP, with the kept key
+12:55:28.21 net -- 127.0.0.1:46405 open through STinG in 20 ms
+12:55:28.25 net -- TCP 127.0.0.1:46405: the first answer, 35 ms after the line opened
+12:55:28.32 net -- online: salts and pong came, 150 ms after the try began
+12:56:04.00 start -- EChat 0.2, 2026-12-14 12:56:04
+12:56:04.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+12:56:04.31 TLS -- TLS.OVL 1.32 loaded from tls.ovl, 185 KB, 55 ms
+12:56:04.94 net -- the connection to DC 2 (Telegram's own) over TCP, with the kept key
+12:56:05.00 net -- 127.0.0.1:46405 open through STinG in 15 ms
+12:56:05.05 net -- TCP 127.0.0.1:46405: the first answer, 35 ms after the line opened
+12:56:05.11 net -- online: salts and pong came, 170 ms after the try began
+12:56:05.12 net -- sign-in: signed in
+12:56:34.00 start -- EChat 0.2, 2026-12-14 12:56:34
+12:56:34.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+12:56:34.29 TLS -- TLS.OVL 1.32 loaded from tls.ovl, 185 KB, 55 ms
+12:56:34.88 net -- the connection to DC 2 (Telegram's own) over TCP, a new key to make
+12:56:34.89 net -- key exchange 1/4: req_pq_multi sent
+12:56:34.91 net -- 127.0.0.1:33505 open through STinG in 15 ms
+12:56:35.01 net -- TCP 127.0.0.1:33505: the first answer, 90 ms after the line opened
+12:56:35.01 net -- key exchange 2/4: resPQ came, our RSA key among the DC's
+12:56:45.30 TLS -- the DSP passed its self-test
+12:56:45.41 TLS -- RSA-2048 signature on the DSP, 95 ms (95 ms working, 0 turns 0 ms)
+12:56:45.41 net -- key exchange 3/4: pq factored, req_DH_params sent
+12:56:45.60 net -- key exchange: the DC's DH parameters came and check out
+12:56:45.64 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+12:56:47.40 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+12:56:48.96 net -- key exchange 4/4: our half computed, set_client_DH_params sent
+12:56:49.09 net -- auth key made with DC 2: id e20b3183a8852d89, clock off by 1 s
+12:56:49.09 net -- DC 2's key took 14205 ms
+12:56:49.24 net -- online: salts and pong came, 14350 ms after the try began
+12:56:49.24 net -- sign-in: asking for the phone number
+12:56:54.79 net -- sign-in: signed in
+12:57:24.00 start -- EChat 0.2, 2026-12-14 12:57:24
+12:57:24.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+12:57:24.29 TLS -- TLS.OVL 1.32 loaded from tls.ovl, 185 KB, 55 ms
+12:57:24.88 net -- the connection to DC 2 (Telegram's own) over TCP, a new key to make
+12:57:24.89 net -- key exchange 1/4: req_pq_multi sent
+12:57:24.91 net -- 127.0.0.1:44871 open through STinG in 15 ms
+12:57:25.01 net -- TCP 127.0.0.1:44871: the first answer, 95 ms after the line opened
+12:57:25.01 net -- key exchange 2/4: resPQ came, our RSA key among the DC's
+12:57:54.03 TLS -- the DSP passed its self-test
+12:57:54.13 TLS -- RSA-2048 signature on the DSP, 95 ms (95 ms working, 0 turns 0 ms)
+12:57:54.13 net -- key exchange 3/4: pq factored, req_DH_params sent
+12:57:54.32 net -- key exchange: the DC's DH parameters came and check out
+12:57:54.36 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+12:57:56.16 TLS -- RSA-2048 signature on the 68030 (DSP busy), 0 ms
+12:57:57.76 net -- key exchange 4/4: our half computed, set_client_DH_params sent
+12:57:57.85 net -- auth key made with DC 2: id d16958115e21349a, clock off by 0 s
+12:57:57.85 net -- DC 2's key took 32965 ms
+12:57:58.00 net -- online: salts and pong came, 33110 ms after the try began
+12:57:58.00 net -- sign-in: asking for the phone number
+12:58:04.84 net -- sign-in: asking for the code
+12:58:07.56 net -- rpc_error 401 SESSION_PASSWORD_NEEDED
+12:58:07.95 net -- sign-in: asking for the password
