@@ -449,6 +449,13 @@ over 10 MB: EChat sends photos of up to 10 MB. Pick a smaller one."
 Esc or Undo stops it on its way. The item is greyed while no chat is
 open or its service can't send photos.
 
+A JPEG or PNG photo dropped on EChat's window, or handed to EChat by the
+desktop or another program (VA_START), is sent the same way to the chat
+that is open, with the reply line as its caption; with no chat open,
+EChat says "Open a chat first". Any other file is refused: "EChat can't
+send NAME: it sends photos, JPEG and PNG files, only." EChat's window
+comes back from its icon and to the front first.
+
 ## Settings
 
 **Options > Settings...** (^,) is the family's Settings dialog: its pages
