@@ -667,7 +667,10 @@ EChat again, wait a minute and look in `ECHAT.LOG`:
   a router or a proxy holds it: try `TRANSPORT=http` in `[TELEGRAM]` of
   [ECHAT.INF](#echatinf).
 - "what came isn't Telegram's: it starts ...": something on the way (a
-  proxy, a captive page) answered instead: as above.
+  proxy, a captive page, a router's or a provider's filter on port 443)
+  answered instead. EChat then uses `TRANSPORT=http` by itself until it
+  quits ("HTTP on port 80 from now on"); put it in
+  [ECHAT.INF](#echatinf) to start that way.
 - "key exchange 1/4" with no "2/4" after it: the data centre didn't take
   the first step: send the log in with a report.
 

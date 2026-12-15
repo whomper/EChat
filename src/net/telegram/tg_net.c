@@ -242,6 +242,7 @@ static void say(ECN *n, const char *s);
 static void failed(ECN *n, const char *why)
 {
 	char t[160];
+	int switched = 0;
 	n->home.state = S_FAILED;
 	if (n->home.linked) {
 		tg_link_close(&n->home.l);
@@ -251,13 +252,26 @@ static void failed(ECN *n, const char *why)
 		tg_link_close(&n->home.lp);
 		n->home.lp.err = 0;
 	}
+	/* TCP on port 443 answered by something that isn't Telegram (a
+	   router's or a provider's filter, which speaks TLS there): Telegram's
+	   HTTP transport on port 80 from now on, as TRANSPORT=http would have
+	   it, until EChat quits. A server with its own port (a stand-in) keeps it */
+	if (n->kind == LINK_TCP && n->home.linked && n->home.l.not_tg && !strchr(n->home.server, ':')) {
+		n->kind = LINK_HTTP;
+		n->home.l.kind = LINK_HTTP;
+		n->home.l.port = 80;
+		n->home.l.not_tg = 0;
+		say(n, "TCP on port 443 brought what isn't Telegram's: HTTP on port 80 from now on");
+		switched = 1;		/* no alert: what it would say is being dealt with */
+	}
 	n->backoff = n->backoff ? (n->backoff * 2 > 60000UL ? 60000UL : n->backoff * 2) : 1000UL;
 	n->retry_at = n->h->ms() + n->backoff;
-	if (!n->retrying) {
+	if (!n->retrying && !switched) {
 		snprintf(t, sizeof t, "Telegram: %s.", why);
 		event_text(n, ECN_EV_ERROR, t);
 	}
-	n->retrying = 1;
+	if (!switched)		/* (an HTTP line that fails too still says why) */
+		n->retrying = 1;
 	snprintf(t, sizeof t, "the line failed: %s; again in %lu s", why, n->backoff / 1000UL);
 	say(n, t);
 	snprintf(t, sizeof t, "Offline: trying again in %lu s", n->backoff / 1000UL);

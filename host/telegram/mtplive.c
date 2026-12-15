@@ -326,7 +326,8 @@ static int run(const char *what, unsigned long limit_ms)
 				pw_wrong += strstr(ev.text, "password isn't right") != 0;
 				/* a lost line is tried again by the adapter: the run goes on */
 				done = !strstr(ev.text, "code isn't right") && !strstr(ev.text, "password isn't right") &&
-				       !strstr(ev.text, "connection") && !strstr(ev.text, "doesn't answer");
+				       !strstr(ev.text, "connection") && !strstr(ev.text, "doesn't answer") &&
+				       !strstr(ev.text, "isn't Telegram's");
 			} else if (ev.type == ECN_EV_SIGNIN) {
 				const char *give = 0;
 				switch (ev.ask) {

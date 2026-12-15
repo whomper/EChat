@@ -90,6 +90,39 @@ print("itest a line that never answers: %s" % ("PASS" if ok else "FAIL"))
 if not ok:
     print(out)
 bad += not ok
+# a filter on port 443 that answers in TLS (an alert: 15 03 03 00 02 ...), whose first bytes read as
+# some 200 KB to come (EChat 0.3 waited for them, saying nothing): refused at once, its bytes named
+tlsf = socket.socket()
+tlsf.bind(("127.0.0.1", 0))
+tlsf.listen(4)
+def alert():
+    while True:
+        try:
+            c, _ = tlsf.accept()
+        except OSError:
+            return
+        held.append(c)
+        try:
+            c.recv(64)
+            c.sendall(bytes([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]))
+        except OSError:
+            pass
+threading.Thread(target=alert, daemon=True).start()
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_TIMEOUT_MS="20000")
+env.pop("TG_API_ID", None)
+p = subprocess.Popen([sys.argv[1], "127.0.0.1:%d" % tlsf.getsockname()[1]], env=env, stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT, text=True)
+try:
+    out = p.communicate(timeout=6)[0]
+except subprocess.TimeoutExpired:
+    p.kill()
+    out = p.communicate()[0]
+tlsf.close()
+ok = "it starts 15 03 03 00 02 02 28" in out and "Offline: trying again" in out
+print("itest a filter that answers in TLS: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(out)
+bad += not ok
 # an answer slow to come (the code's sign-in, 5 s): the silence's ping answered, the line kept, the answer taken
 # (a run that signs in and out, so that Ann's chat stays as the other runs expect it)
 standin.SLOW[0] = 5.0

@@ -163,6 +163,7 @@ static int opened(TG_LINK *l)
 	l->probed = l->probe_due = 0;
 	l->n_out = l->n_in = 0;
 	l->got_any = 0;
+	l->said_len = 0;
 	return 1;
 }
 
@@ -243,16 +244,29 @@ static int tcp_step(TG_LINK *l)
 				snprintf(l->why, sizeof l->why, "Telegram's transport error %d", l->err);
 				return fail(l, l->why);
 			}
-			if (len > MTP_MAXPACKET) {
-				/* not Telegram's: what came instead (a proxy's or a
-				   firewall's answer often starts "HTTP/1." in plain text) */
-				char t[40];
+			if (len > MTP_MAXPACKET || len < 4 || len % 4) {
+				/* not Telegram's, whose packets are whole words: what
+				   came instead. A proxy's or a firewall's answer often
+				   starts "HTTP/1." in plain text; a filter's on port 443
+				   speaks TLS (16 03 or 15 03 ...), whose first bytes read
+				   as some 200 KB to come, and the line waited for them
+				   saying nothing (EChat 0.3) */
+				char t[40], x[40];
 				size_t i, k2 = l->in_n < 12 ? l->in_n : 12;
 				for (i = 0; i < k2; i++)
 					t[i] = l->in[i] >= 32 && l->in[i] < 127 ? (char)l->in[i] : '.';
 				t[k2] = 0;
-				say(l, "what came isn't Telegram's: it starts \"%s\"", t);
-				return fail(l, "a packet of a size that can't be");
+				for (i = 0; i < 8 && i < l->in_n; i++)
+					snprintf(x + 3 * i, sizeof x - 3 * i, "%02x ", l->in[i]);
+				x[3 * i - 1] = 0;
+				say(l, "what came isn't Telegram's: it starts %s (\"%s\")", x, t);
+				l->not_tg = 1;
+				return fail(l, "what came isn't Telegram's");
+			}
+			if (!l->said_len) {	/* (a line that stalls after its first answer: on what) */
+				l->said_len = 1;
+				say(l, "the first packet: %lu bytes, %lu of them in", (unsigned long)len,
+				    (unsigned long)(l->in_n - 4 < len ? l->in_n - 4 : len));
 			}
 		}
 	}

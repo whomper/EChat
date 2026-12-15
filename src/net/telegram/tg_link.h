@@ -54,6 +54,8 @@ typedef struct {
 	int got_any;			/* a byte came on this socket (the log: the first answer) */
 
 	int err;			/* the transport's error code (Telegram's, e.g. -404), or -1 */
+	int not_tg;			/* TCP: what came isn't Telegram's (a filter on port 443) */
+	int said_len;			/* TCP: the first packet's length logged */
 	char why[80];
 } TG_LINK;
 
