@@ -6,8 +6,8 @@
  * supergroups) with the access hashes later calls need, and
  * messages.dialogs read into chat-list rows. A chat's id in net.h is the
  * peer's kind and number: "u42" a user, "g42" a basic group, "s42" a
- * supergroup. Broadcast channels are left out (decided 10 Dec 2026: not in
- * phase 1).
+ * supergroup or a broadcast channel (Telegram's channels share the numbers);
+ * a channel's row says it is one, and whether the account may post in it.
  */
 #ifndef TG_CHATS_H
 #define TG_CHATS_H
@@ -17,21 +17,36 @@
 
 typedef struct {
 	uint64_t id, hash;		/* hash: the access hash (users, supergroups) */
-	char kind;			/* 'u', 'g', 's'; 'b' a broadcast channel (kept, never listed) */
+	char kind;			/* 'u', 'g', 's'; 'b' a broadcast channel */
 	char self;			/* the account's own user */
+	char post;			/* a broadcast channel the account may post in (its creator, an
+					   admin with post_messages) */
 	char name[ECN_NAME];		/* a user's first and last name, a group's title */
 } TG_PEER;
+
+/* a chat-list answer (messages.dialogs or messages.dialogsSlice) once its
+   chats and users are read: whether more may come, and where the page after
+   it starts (messages.getDialogs' offset_date, offset_id, offset_peer): its
+   last dialog in Telegram's order that isn't pinned (the pinned ones come
+   first, on the first page only), the date of its top message, its peer
+   with the access hash an InputPeer needs */
+typedef struct {
+	int ready;			/* set when an answer has been read (the adapter clears it) */
+	int slice;			/* a dialogsSlice: part of the list; 0: the whole list */
+	long count;			/* a slice's count: the account's dialogs in all */
+	int dialogs;			/* the dialogs in this answer (folders too) */
+	int have;			/* the next page's offset below was found */
+	int64_t date;
+	uint32_t id;
+	char kind;
+	uint64_t peer, hash;
+} TG_PAGE;
 
 typedef struct {
 	TG_PEER *p;
 	int n, max;
-	/* the last dialog of the last page read: where the next page starts
-	   (messages.getDialogs' offset_date, offset_id, offset_peer) */
 	int64_t now;			/* Unix time, for a mute's end (the adapter sets it) */
-	int64_t off_date;
-	uint32_t off_id;
-	char off_kind;
-	uint64_t off_peer;
+	TG_PAGE page;			/* the last chat-list answer read */
 } TG_PEERS;
 
 int tg_peers_init(TG_PEERS *ps, int max);
@@ -132,8 +147,11 @@ typedef struct {
 	TG_LAST *last;
 	TG_MSG *msg;
 	int ndlg, nlast, nmsg, next;
+	int ndlgs;			/* the dialogs in the answer (ndlg: those kept) */
+	long count;			/* a dialogsSlice's count; -1 the whole list */
 	int rows;			/* given out so far */
 	uint8_t *own;			/* the answer's bytes, freed with the job (0: the caller's) */
+	int tag;			/* the caller's (the adapter's page of a chat's history) */
 	/* a difference (updates.Difference): its state, then each of its other
 	   updates, given to these as the giving out begins and after its
 	   messages (the reader at the object; set them after tg_job_begin) */

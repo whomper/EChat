@@ -124,7 +124,11 @@ static int read_chat(TG_PEERS *ps, TLR *r)
 		read_string(r, p->name, sizeof p->name);
 		tl_took(&o);
 	} else if (o.ctor == TLC_channel) {
+		int creator = tl_field(&o, TLF_channel_creator);
 		int broadcast = tl_field(&o, TLF_channel_broadcast);
+		/* a min channel (in an update, a forward) has no usable access
+		   hash and leaves the account's rights out: what is kept stays */
+		int min = tl_field(&o, TLF_channel_min), post = 0;
 		uint64_t id;
 		tl_field(&o, TLF_channel_id);
 		id = tlr_long(r);
@@ -132,12 +136,25 @@ static int read_chat(TG_PEERS *ps, TLR *r)
 		p = put(ps, broadcast ? 'b' : 's', id);
 		p->kind = broadcast ? 'b' : 's';
 		if (tl_field(&o, TLF_channel_access_hash)) {
-			p->hash = tlr_long(r);
+			uint64_t h = tlr_long(r);
+			if (!min || !p->hash)
+				p->hash = h;
 			tl_took(&o);
 		}
 		tl_field(&o, TLF_channel_title);
 		read_string(r, p->name, sizeof p->name);
 		tl_took(&o);
+		if (tl_field(&o, TLF_channel_admin_rights)) {	/* an admin: may post, if its rights say so */
+			TLOBJ a;
+			if (tl_open(&a, r, TLT_ChatAdminRights))
+				return -1;
+			post = tl_field(&a, TLF_chatAdminRights_post_messages);
+			if (tl_close(&a))
+				return -1;
+			tl_took(&o);
+		}
+		if (!min)
+			p->post = (char)(creator || post);
 	}
 	return tl_close(&o);
 }
@@ -323,29 +340,67 @@ static void first_line(char *s)
 		}
 }
 
-/* a dialog as a chat-list row, once the users, chats and last messages are
-   in: 1 and *row filled, 0 for one not listed (a broadcast channel) */
-static int dialog_row(TG_PEERS *ps, const TG_DLG *g, TG_LAST *last, int nlast, ECN_CHAT *row)
+/* a dialog's top message among those the answer brought: its index, or nlast */
+static int top_of(const TG_DLG *g, const TG_LAST *last, int nlast)
 {
-	TG_PEER *p;
 	int k;
 	for (k = 0; k < nlast; k++)
 		if (last[k].id == g->top && last[k].peer == g->id && last[k].kind == g->kind)
 			break;
-	ps->off_id = g->top;		/* the next page starts after this one */
-	ps->off_kind = g->kind;
-	ps->off_peer = g->id;
-	if (k < nlast)
-		ps->off_date = last[k].date;
+	return k;
+}
+
+/* the answer's page (ps->page): whether it is the whole list, and where the
+   next page starts, once its chats and users are in (their access hashes) */
+static void page_read(TG_PEERS *ps, const TG_JOB *j)
+{
+	TG_PAGE *pg = &ps->page;
+	int i, k, at = -1;
+	memset(pg, 0, sizeof *pg);
+	pg->ready = 1;
+	pg->slice = j->count >= 0;
+	pg->count = j->count;
+	pg->dialogs = j->ndlgs;
+	/* the last dialog in Telegram's order that isn't pinned and whose top
+	   message came (its date is the offset); only pinned ones: the last */
+	for (i = j->ndlg - 1; i >= 0 && at < 0; i--)
+		if (!(j->dlg[i].flags & ECN_CHAT_PINNED) && top_of(&j->dlg[i], j->last, j->nlast) < j->nlast)
+			at = i;
+	for (i = j->ndlg - 1; i >= 0 && at < 0; i--)
+		if (top_of(&j->dlg[i], j->last, j->nlast) < j->nlast)
+			at = i;
+	if (at < 0)
+		return;
+	k = top_of(&j->dlg[at], j->last, j->nlast);
+	pg->date = j->last[k].date;
+	pg->id = j->dlg[at].top;
+	pg->kind = j->dlg[at].kind;
+	pg->peer = j->dlg[at].id;
+	if (pg->kind != 'g') {		/* a user's or a channel's InputPeer needs its access hash */
+		TG_PEER *p = tg_peer(ps, pg->kind, pg->peer);
+		if (!p)
+			return;
+		pg->hash = p->hash;
+	}
+	pg->have = 1;
+}
+
+/* a dialog as a chat-list row, once the users, chats and last messages are
+   in: 1 and *row filled */
+static int dialog_row(TG_PEERS *ps, const TG_DLG *g, TG_LAST *last, int nlast, ECN_CHAT *row)
+{
+	TG_PEER *p;
+	int k = top_of(g, last, nlast), channel;
 	p = tg_peer(ps, g->kind, g->id);
-	if (p && p->kind == 'b')
-		return 0;		/* a broadcast channel: not in phase 1 */
+	channel = p && p->kind == 'b';
 	memset(row, 0, sizeof *row);
 	row->flags = g->flags;
 	row->unread = g->unread;
 	tg_chat_id(g->kind, g->id, row->id);
 	strcpy(row->title, p ? p->name : "?");
-	if (g->kind != 'u')
+	if (channel)			/* posts, no senders; written in only by its admins */
+		row->flags |= ECN_CHAT_CHANNEL | (p->post ? 0 : ECN_CHAT_READONLY);
+	else if (g->kind != 'u')
 		row->flags |= ECN_CHAT_GROUP;
 	if (k < nlast) {
 		TG_LAST *l = &last[k];
@@ -354,7 +409,9 @@ static int dialog_row(TG_PEERS *ps, const TG_DLG *g, TG_LAST *last, int nlast, E
 		row->time = l->date;
 		first_line(l->text);
 		name[0] = 0;
-		if (l->out)
+		if (channel)
+			;		/* the channel's own post: no name before it */
+		else if (l->out)
 			strcpy(name, "You");
 		else if (g->kind != 'u' && from)
 			copy_utf8(name, sizeof name, from->name, strcspn(from->name, " "));
@@ -712,12 +769,18 @@ int tg_job_begin(TG_JOB *j, int what, const uint8_t *data, size_t len, uint8_t *
 		} else if (c == TLC_messages_dialogsSlice) {
 			j->fd = TLF_messages_dialogsSlice_dialogs, j->fm = TLF_messages_dialogsSlice_messages;
 			j->fc = TLF_messages_dialogsSlice_chats, j->fu = TLF_messages_dialogsSlice_users;
+			tl_field(&j->o, TLF_messages_dialogsSlice_count);
+			j->count = (long)tlr_int(&j->r);
+			tl_took(&j->o);
 		} else {
 			return tl_close(&j->o) ? (j->err = 1, -1) : 0;	/* not modified */
 		}
+		if (c == TLC_messages_dialogs)
+			j->count = -1;
 		tl_field(&j->o, j->fd);
 		if (j->r.err || vector_head(&j->r, &j->left))
 			return job_fail(j);
+		j->ndlgs = (int)j->left;
 		j->max = j->left < TG_JOB_MAX ? (int)j->left : TG_JOB_MAX;
 		j->dlg = malloc(sizeof *j->dlg * (size_t)(j->max ? j->max : 1));
 		j->last = malloc(sizeof *j->last * (size_t)(j->max ? j->max : 1));
@@ -837,6 +900,8 @@ int tg_job_step(TG_JOB *j, TG_PEERS *ps, void (*chat)(void *u, const ECN_CHAT *c
 			} else if (tl_close(&j->o)) {
 				return job_fail(j);
 			}
+			if (j->what == TG_JOB_DIALOGS)
+				page_read(ps, j);
 			j->phase = TG_JOB_EMIT;
 			j->next = 0;
 			return 1;

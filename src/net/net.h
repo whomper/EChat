@@ -98,8 +98,13 @@ enum {
 					   couldn't be fetched, and text says why. The core may
 					   keep data past the next poll without a copy: take_data */
 	ECN_EV_WAIT,			/* the network asks for a pause: seconds */
-	ECN_EV_ERROR			/* text, for an alert; code the network's */
+	ECN_EV_ERROR,			/* text, for an alert; code the network's */
+	ECN_EV_PAGE			/* a page of a chat's messages (open, open_newer) has come
+					   whole, after its ECN_EV_MESSAGEs: msg.chat; ask which way
+					   (ECN_PAGE_...); code the messages it held, seconds the
+					   count asked for (fewer: the chat's start, or its newest) */
 };
+enum { ECN_PAGE_NEWEST, ECN_PAGE_OLDER, ECN_PAGE_NEWER };
 
 typedef struct {
 	char id[ECN_ID];
@@ -109,7 +114,10 @@ typedef struct {
 	int unread;
 	unsigned flags;			/* ECN_CHAT_... */
 } ECN_CHAT;
-enum { ECN_CHAT_GROUP = 1, ECN_CHAT_PINNED = 2, ECN_CHAT_MUTED = 4, ECN_CHAT_ONLINE = 8 };
+/* CHANNEL: a broadcast channel (its posts have no sender of their own);
+   READONLY: the account can't write in it (a channel it doesn't run) */
+enum { ECN_CHAT_GROUP = 1, ECN_CHAT_PINNED = 2, ECN_CHAT_MUTED = 4, ECN_CHAT_ONLINE = 8, ECN_CHAT_CHANNEL = 16,
+       ECN_CHAT_READONLY = 32 };
 
 typedef struct {
 	char chat[ECN_ID], id[ECN_ID], reply_to[ECN_ID];
@@ -167,7 +175,10 @@ typedef struct {
 	int (*sign_in)(ECN *n, int ask, const char *text);
 	int (*sign_out)(ECN *n);
 
-	int (*list)(ECN *n, int offset, int count);			/* chat rows */
+	/* chat rows: offset 0 the first page (asked again, its rows come
+	   changed), offset > 0 the page after the last one given; ECN_E_NOTYET
+	   while a page is on its way, ECN_E_END when there are no more */
+	int (*list)(ECN *n, int offset, int count);
 	int (*open)(ECN *n, const char *chat, const char *before, int count);	/* messages */
 	int (*mark_read)(ECN *n, const char *chat, const char *upto);
 	int (*send_text)(ECN *n, const char *chat, const char *reply_to, const char *utf8);
@@ -191,11 +202,16 @@ typedef struct {
 	   copies it, as before). NULL calls: the network hands nothing over */
 	void *(*take_data)(ECN *n, const ECN_EVENT *ev);
 	void (*free_data)(void *data);
+	/* a chat's messages after the message `after`, count of them (the
+	   core kept fewer than the chat has and dropped its newest end: they
+	   are asked for again as the user scrolls back down); NULL: none */
+	int (*open_newer)(ECN *n, const char *chat, const char *after, int count);
 } ECN_NET;
 enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };
 
 /* calls answer 0 when the work started, or one of these */
-enum { ECN_OK = 0, ECN_E_NOTYET = -1, ECN_E_NOTSUP = -2, ECN_E_STATE = -3, ECN_E_MEMORY = -4 };
+enum { ECN_OK = 0, ECN_E_NOTYET = -1, ECN_E_NOTSUP = -2, ECN_E_STATE = -3, ECN_E_MEMORY = -4,
+       ECN_E_END = -5 };
 
 /* the networks this build knows (src/net/nets.c), and one by name */
 extern const ECN_NET *const ecn_nets[];

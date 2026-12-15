@@ -213,11 +213,12 @@ C = dict(
     peerUser=0x59511722, peerChat=0x36c6019a, peerChannel=0xa2a5371e, peerNotifySettings=0x99622c0c,
     chat=0x41cbf256, channel=0x7ad15240, chatPhotoEmpty=0x37c1011c, inputPeerEmpty=0x7f3b18ea,
 )
-# what a signed-in account finds: people, a group, a broadcast channel (which EChat leaves out);
-# words of our own, English only (no Hebrew in the fixtures)
+# what a signed-in account finds: people, a group, two broadcast channels (one it only reads, one it
+# runs: an admin who may post); words of our own, English only (no Hebrew in the fixtures)
 PEOPLE = [(2001, "Ann", "Levi"), (2002, "Tom", "Baker"), (2003, "Dana", "Cohen")]
 GROUP = (3001, "Atari Club")
 CHANNEL = (4001, "Falcon News")
+ADMIN_CHANNEL = (4002, "Club Notices")
 # each chat's messages, oldest first: (message id, from user (0: the account), out?, minutes ago, text, reply to)
 HISTORY = {
     ("u", 2001): [(9, 2001, False, 20, "Are you coming tonight?", 0), (10, 0, True, 15, "Yes, what time?", 9),
@@ -227,7 +228,35 @@ HISTORY = {
                   (12, 2002, False, 30, "Has anyone got a DSP56001 manual?\nMine is lost.", 0)],
     ("u", 2003): [(8, 2003, False, 700, "Our club's stand at the fair", 0), (13, 0, True, 600, "See you on Monday", 0)],
     ("c", 4001): [(14, 0, False, 900, "The new accelerator ships in spring", 0)],
+    ("c", 4002): [(15, 0, True, 1100, "The next meeting is on Friday", 0)],
 }
+# many(n): the account's list made long (the paging's tests): n quiet chats of made-up people, each older
+# than the last, and a pen pal's chat of LONG_N messages (the history's paging); many(0) takes them out
+MANY_PEOPLE = {}
+LONG = (2950, "Rosa", "Mendes")
+LONG_N = 400
+MANY_FIRST = ["Abe", "Bea", "Cy", "Di", "Ed", "Flo", "Gus", "Ida", "Jon", "Kay", "Lou", "Max"]
+MANY_LAST = ["Amos", "Bell", "Carr", "Dale", "Eden", "Ford", "Gale", "Hart", "Ives", "Judd"]
+
+
+def many(n):
+    for uid in list(MANY_PEOPLE):
+        HISTORY.pop(("u", uid), None)
+    MANY_PEOPLE.clear()
+    if not n:
+        return
+    MANY_PEOPLE[LONG[0]] = LONG[1:]
+    # the pen pal's letters, oldest first: hers, and every third one ours; the newest 1000 minutes ago
+    HISTORY[("u", LONG[0])] = [(20000 + k, 0 if k % 3 == 0 else LONG[0], k % 3 == 0, 1000 + 3 * (LONG_N - k),
+                                "Letter number %d" % k, 0) for k in range(1, LONG_N + 1)]
+    for k in range(n):
+        uid = 2201 + k
+        MANY_PEOPLE[uid] = (MANY_FIRST[k % len(MANY_FIRST)], MANY_LAST[k // len(MANY_FIRST) % len(MANY_LAST)])
+        HISTORY[("u", uid)] = [(30000 + k, uid, False, 3000 + 60 * k, "A quiet chat, number %d" % k, 0)]
+
+
+def user_hash(uid):
+    return uid * 7919
 NEXT_ID = [100]
 QR_HOME = [2]
 # the itest's: the salt changed as the packet with this part of a file being
@@ -333,7 +362,7 @@ MUTED = {}              # peer -> mute_until
 
 def user_obj(uid, first, last, phone="", self_=False):
     flags = 1 << 0 | 1 << 1 | 1 << 2 | (1 << 4 if phone else 0) | (1 << 10 if self_ else 0)
-    return (i32(C["user"]) + i32(flags) + i32(0) + i64(uid) + i64(uid * 7919) + tlbytes(first.encode()) +
+    return (i32(C["user"]) + i32(flags) + i32(0) + i64(uid) + i64(user_hash(uid)) + tlbytes(first.encode()) +
             tlbytes(last.encode()) + (tlbytes(phone.encode()) if phone else b""))
 
 
@@ -357,38 +386,90 @@ def vec(items):
     return i32(C["vector"]) + i32(len(items)) + b"".join(items)
 
 
-def chats_users(me):
+def channel_obj(pid, title, admin, now):
+    """a broadcast channel (flags.5) with its access hash (13); one the account runs carries its
+    admin_rights (14: chatAdminRights, post_messages and edit_messages)"""
+    return (i32(C["channel"]) + i32(1 << 5 | 1 << 13 | (1 << 14 if admin else 0)) + i32(0) + i64(pid) +
+            i64(pid * 31) + tlbytes(title.encode()) + i32(C["chatPhotoEmpty"]) + i32(now - 86400) +
+            (i32(0x5fb224d5) + i32(1 << 1 | 1 << 2) if admin else b""))
+
+
+def chats_users(me, keys=()):
+    """the account's chats and people; the long list's (many()) only those in keys"""
+    c, u = chats_and_users(me, keys)
+    return vec(c) + vec(u)
+
+
+def users_chats(me, keys=()):
+    """the same in Updates' order: users, then chats"""
+    c, u = chats_and_users(me, keys)
+    return vec(u) + vec(c)
+
+
+def chats_and_users(me, keys=()):
     now = int(time.time())
     chats = [i32(C["chat"]) + i32(0) + i64(GROUP[0]) + tlbytes(GROUP[1].encode()) + i32(C["chatPhotoEmpty"]) +
              i32(4) + i32(now - 86400) + i32(1),
-             i32(C["channel"]) + i32(1 << 5 | 1 << 13) + i32(0) + i64(CHANNEL[0]) + i64(CHANNEL[0] * 31) +
-             tlbytes(CHANNEL[1].encode()) + i32(C["chatPhotoEmpty"]) + i32(now - 86400)]
+             channel_obj(CHANNEL[0], CHANNEL[1], False, now),
+             channel_obj(ADMIN_CHANNEL[0], ADMIN_CHANNEL[1], True, now)]
     users = [user_obj(*p) for p in PEOPLE] + [user_obj(me["id"], me["first"], me["last"], "", True)]
-    return vec(chats) + vec(users)
+    users += [user_obj(pid, *MANY_PEOPLE[pid]) for kind, pid in keys if kind == "u" and pid in MANY_PEOPLE]
+    return chats, users
 
 
-def dialogs(me):
+def dialog_order():
+    """the account's dialogs in Telegram's order: (pinned, date, top message id, kind, peer), the pinned
+    ones first, then by their top message's date, newest first"""
+    now = int(time.time())
+    ds = [(pid in PINNED, now - msgs[-1][3] * 60, msgs[-1][0], kind, pid) for (kind, pid), msgs in HISTORY.items()]
+    return sorted(ds, key=lambda d: (d[0], d[1], d[2], d[3], d[4]), reverse=True)
+
+
+def dialogs(me, offset=None, limit=100):
+    """messages.getDialogs' answer as Telegram gives it: with no offset, the pinned dialogs first and the
+    rest after them; with one (date, id, kind, peer: a page's last dialog), the dialogs after it in the
+    order, pinned ones never again. The whole list fits: messages.dialogs; else messages.dialogsSlice
+    with the count of all"""
+    order = dialog_order()
+    if offset is None:
+        page = order[:limit]
+    else:
+        rest = sorted([d for d in order if not d[0]], key=lambda d: d[1:], reverse=True)
+        page = [d for d in rest if d[1:] < offset][:limit]
     ds, ms = [], []
-    for (kind, pid), msgs in HISTORY.items():
-        mid = msgs[-1][0]
+    for _pinned, _date, mid, kind, pid in page:
+        msgs = HISTORY[(kind, pid)]
         ms.append(msg_obj(kind, pid, msgs[-1]))
         ds.append(i32(C["dialog"]) + i32(1 << 2 if pid in PINNED else 0) + peer_obj(kind, pid) + i32(mid) +
                   i32(mid) + i32(mid) + i32(UNREAD.get(pid, 0)) + i32(0) + i32(0) + i32(0) +
                   (i32(C["peerNotifySettings"]) + i32(1 << 2) + i32(MUTED[pid]) if pid in MUTED else
                    i32(C["peerNotifySettings"]) + i32(0)))
-    return i32(C["messages_dialogs"]) + i32(0) + vec(ds) + vec(ms) + chats_users(me)
+    body = vec(ds) + vec(ms) + chats_users(me, [(d[3], d[4]) for d in page])
+    if offset is None and len(order) <= limit:
+        return i32(C["messages_dialogs"]) + i32(0) + body
+    return i32(0xd1747044) + i32(0) + i32(len(order)) + body     # messages.dialogsSlice: flags, count
 
 
-def read_input_peer(r):
+class PeerInvalid(Exception):
+    """an InputPeer whose access hash isn't the peer's (Telegram: PEER_ID_INVALID, CHANNEL_INVALID)"""
+
+
+def read_input_peer(r, empty=False):
     cid = r.int()
     if cid == 0xdde8a54c:
-        pid, _ = r.long(), r.long()
+        pid, h = r.long(), r.long()
+        if h != user_hash(pid) and h != 0x5eed:
+            raise PeerInvalid("PEER_ID_INVALID")
         return "u", pid
     if cid == 0x35a95cb9:
         return "g", r.long()
     if cid == 0x27bcbbfc:
-        pid, _ = r.long(), r.long()
+        pid, h = r.long(), r.long()
+        if h != pid * 31:
+            raise PeerInvalid("CHANNEL_INVALID")
         return "c", pid
+    if cid == C["inputPeerEmpty"] and empty:
+        return None
     raise ValueError("an InputPeer the stand-in doesn't know: %08x" % cid)
 
 
@@ -466,6 +547,7 @@ class DC:
         self.qr_moves = {}          # a moved QR sign-in's token -> the DC it is to be imported at
         self.exports = {}           # exportAuthorization's id -> (bytes, phone, the DC it is for)
         self.imported = set()       # keys signed in by importAuthorization (file connections)
+        self.posted = set()         # accounts Falcon News has posted to, once read (channels.readHistory)
 
     def home_of(self, phone):
         """the account's DC: its number's (99966 X yyyy belongs to DC X)"""
@@ -762,17 +844,35 @@ class Session:
             if not phone:
                 self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
                 return
-            kind, pid = read_input_peer(r)
-            offset_id, _, _, limit = r.int(), r.int(), r.int(), r.int()
+            try:
+                kind, pid = read_input_peer(r)
+            except PeerInvalid as e:
+                self.error(mid, 400, str(e))
+                return
+            offset_id, _, add_offset, limit = r.int(), r.int(), r.int(), r.int()
+            add_offset -= (add_offset & 0x80000000) << 1        # (an int: negative ones too)
+            self.dc.calls.append(("history", kind, pid, offset_id, add_offset, limit))
             if DROP[0] > 0:
                 DROP[0] -= 1
                 self.dc.calls.append(("dropped",))
                 self.drop = True
                 return
-            msgs = [m for m in HISTORY.get((kind, pid), []) if not offset_id or m[0] < offset_id][::-1][:limit]
+            whole = HISTORY.get((kind, pid), [])
+            # Telegram's: newest first, from the first message before offset_id (0: the newest), moved by
+            # add_offset (negative: that many newer ones first), limit of them
+            desc = whole[::-1]
+            at = next((i for i, m in enumerate(desc) if m[0] < offset_id), len(desc)) if offset_id else 0
+            at += add_offset            # the window [at, at + limit), cut at the newest
+            msgs = desc[max(0, at):max(0, at + max(0, min(limit, 100)))]
             home = self.dc.dc_of.get(self.kid, 2)
-            self.result(mid, i32(C["messages_messages"]) + vec([msg_obj(kind, pid, m, home) for m in msgs]) +
-                        vec([]) + chats_users(self.dc.accounts[phone]))
+            mv = vec([msg_obj(kind, pid, m, home) for m in msgs])
+            cu = chats_users(self.dc.accounts[phone], [(kind, pid)])
+            if kind == "c":             # messages.channelMessages: flags, pts, count, messages, topics
+                self.result(mid, i32(0xc776ba4e) + i32(0) + i32(1) + i32(len(whole)) + mv + vec([]) + cu)
+            elif len(whole) > limit:    # messages.messagesSlice: flags, count, messages, topics
+                self.result(mid, i32(0x5f206716) + i32(0) + i32(len(whole)) + mv + vec([]) + cu)
+            else:
+                self.result(mid, i32(C["messages_messages"]) + mv + vec([]) + cu)
         elif cid in (0x63c66506, 0xad8c9a23):   # messages.getMessages, channels.getMessages: by id
             phone = self.dc.signed.get(self.kid)
             if not phone:
@@ -932,13 +1032,25 @@ class Session:
                 if rf:
                     raise ValueError("reply_to's extra fields")
             text = r.bytes().decode()
-            r.long()                    # random_id
+            rid = r.long()              # random_id
+            if kind == "c" and pid != ADMIN_CHANNEL[0]:
+                self.dc.calls.append(("refused", kind, pid))
+                self.error(mid, 403, "CHAT_WRITE_FORBIDDEN")
+                return
             with self.dc.lock:
                 NEXT_ID[0] += 1
                 nid = NEXT_ID[0]
                 HISTORY.setdefault((kind, pid), []).append((nid, 0, True, 0, text, reply))
-                self.dc.new_event(phone, kind, pid, (nid, 0, True, 0, text, reply))
+                if kind != "c":         # (a channel's messages have their own pts, not the account's)
+                    self.dc.new_event(phone, kind, pid, (nid, 0, True, 0, text, reply))
             self.dc.calls.append(("sent", kind, pid, text))
+            if kind == "c":             # a channel's post comes back whole: updateMessageID, updateNewChannelMessage
+                home = self.dc.dc_of.get(self.kid, 2)
+                ups = [i32(0x4e90bfd6) + i32(nid) + i64(rid),
+                       i32(0x62ba04d9) + msg_obj(kind, pid, HISTORY[(kind, pid)][-1], home) + i32(nid) + i32(1)]
+                self.result(mid, i32(0x74ae4240) + vec(ups) + users_chats(self.dc.accounts[phone], [(kind, pid)]) +
+                            i32(int(time.time())) + i32(0))
+                return
             self.result(mid, i32(C["updateShortSentMessage"]) + i32(1 << 1) + i32(nid) + i32(self.dc.pts[phone]) +
                         i32(1) + i32(int(time.time())))
             if kind == "u":             # a second later the other side answers: a pushed update
@@ -1038,6 +1150,21 @@ class Session:
             user = (i32(C["user"]) + i32(1 << 0 | 1 << 1 | 1 << 2 | 1 << 10) + i32(0) + i64(a["id"]) +
                     i64(0x5eed) + tlbytes(a["first"].encode()) + tlbytes(a["last"].encode()))
             self.result(mid, i32(C["auth_authorization"]) + i32(0) + user)
+        elif cid == 0xcc104937:         # channels.readHistory: a channel read; Falcon News posts again a second later
+            if r.int() != 0xf35aec28:
+                raise ValueError("an InputChannel the stand-in doesn't know")
+            pid, h = r.long(), r.long()
+            upto = r.int()
+            if h != pid * 31:
+                self.error(mid, 400, "CHANNEL_INVALID")
+                return
+            UNREAD.pop(pid, None)
+            self.dc.calls.append(("read", "c", pid, upto))
+            self.result(mid, i32(C["boolTrue"]))
+            phone = self.dc.signed.get(self.kid)
+            if pid == CHANNEL[0] and phone not in self.dc.posted:     # (once an account: reading it again posts nothing)
+                self.dc.posted.add(phone)
+                threading.Timer(1.0, self.post, (pid,)).start()
         elif cid == C["messages_readHistory"]:
             kind, pid = read_input_peer(r)
             upto = r.int()
@@ -1049,7 +1176,22 @@ class Session:
             if not phone:
                 self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
                 return
-            self.result(mid, dialogs(self.dc.accounts[phone]))
+            flags = r.int()
+            if flags & 2:
+                r.int()                 # folder_id
+            odate, oid = r.int(), r.int()
+            try:
+                peer = read_input_peer(r, empty=True)
+            except PeerInvalid as e:
+                self.error(mid, 400, str(e))
+                return
+            limit = r.int()
+            r.long()                    # hash
+            if flags & 1:
+                raise ValueError("exclude_pinned: not in the stand-in")
+            offset = None if not odate and not oid and peer is None else (odate, oid) + (peer or ("", 0))
+            self.dc.calls.append(("dialogs", offset, limit))
+            self.result(mid, dialogs(self.dc.accounts[phone], offset, max(1, min(limit, 100))))
         else:
             self.error(mid, 400, "METHOD_NOT_IN_STANDIN")
 
@@ -1058,6 +1200,21 @@ class Session:
             self.qr_scanned = True
             self.out.append((False, i32(C["updateShort"]) + i32(C["updateLoginToken"]) + i32(int(time.time()))))
         log("-> pushed: the QR code was scanned")
+
+    def post(self, pid):
+        """a channel's new post, pushed as Telegram pushes it (updates: updateNewChannelMessage)"""
+        with self.dc.lock:
+            NEXT_ID[0] += 1
+            m = (NEXT_ID[0], 0, False, 0, "Spring's dates are out", 0)
+            HISTORY[("c", pid)].append(m)
+            phone = self.dc.signed.get(self.kid)
+            if not phone:
+                return
+            ups = [i32(0x62ba04d9) + msg_obj("c", pid, m) + i32(m[0]) + i32(1)]
+            self.out.append((True, i32(0x74ae4240) + vec(ups) + users_chats(self.dc.accounts[phone], [("c", pid)]) +
+                             i32(int(time.time())) + i32(0)))
+        self.dc.calls.append(("posted", pid))
+        log("-> pushed: a post in channel %d" % pid)
 
     def answer(self, pid, text):
         with self.dc.lock:

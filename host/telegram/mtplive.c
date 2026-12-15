@@ -197,6 +197,15 @@ static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
 static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked, out_asked, out_seen, phone_after_out, photo_sent, sent_shown;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
+/* MTPLIVE_PAGING=1 (the stand-in's long list, standin.many()): the chat list paged to its end, the
+   channels (one read-only, one the account runs) and the pen pal's long chat paged to its start */
+#define PG_MAX 400
+static char pg_ids[PG_MAX][ECN_ID];
+static int pg_n, pg_dups, pg_pages, pg_end, pg_phase, pg_ro_ok, pg_admin_ok, pg_refused, pg_posted, pg_post_back,
+	   pg_live, pg_hist_dups, pg_hist_pages, pg_start, pg_newer[2], pg_newer_ok, pg_sender, pg_nasked;
+static unsigned char pg_hist[PG_MAX + 1];
+static long pg_oldest;
+
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, h_file_size, h_file_read };
 
 /* one start, until Online and what follows it, or an error; 0 when it got there */
@@ -247,15 +256,34 @@ static int run(const char *what, unsigned long limit_ms)
 				       ev.chat.flags & ECN_CHAT_GROUP ? "group " : "", ev.chat.unread, ev.chat.preview);
 				rows++;
 				listed = ms_now();
-				/* the stand-in's: Atari Club pinned, a group, one unread, Tom's line, the channel left out */
+				/* the stand-in's: Atari Club pinned, a group, one unread, Tom's line */
 				if (!strcmp(ev.chat.title, "Atari Club") && ev.chat.flags & ECN_CHAT_PINNED &&
 				    ev.chat.flags & ECN_CHAT_GROUP && ev.chat.unread == 1 &&
 				    !strcmp(ev.chat.preview, "Tom: Has anyone got a DSP56001 manual?"))
 					rows_right++;
 				if (!strcmp(ev.chat.title, "Dana Cohen") && !strcmp(ev.chat.preview, "You: See you on Monday"))
 					rows_right++;
-				if (!strcmp(ev.chat.title, "Falcon News"))
-					rows_right -= 10;
+				/* the channels: listed, marked so; their posts with no name before them */
+				if (!strcmp(ev.chat.id, "s4001") && ev.chat.flags & ECN_CHAT_CHANNEL &&
+				    ev.chat.flags & ECN_CHAT_READONLY && !(ev.chat.flags & ECN_CHAT_GROUP) &&
+				    !strchr(ev.chat.preview, ':'))
+					rows_right++;
+				if (!strcmp(ev.chat.id, "s4002") && ev.chat.flags & ECN_CHAT_CHANNEL &&
+				    !(ev.chat.flags & ECN_CHAT_READONLY) && !strcmp(ev.chat.preview, "The next meeting is on Friday"))
+					rows_right++;
+				if (getenv("MTPLIVE_PAGING") && signed_in == 1) {	/* each chat once, page after page */
+					int i;
+					for (i = 0; i < pg_n && strcmp(pg_ids[i], ev.chat.id); i++)
+						;
+					if (i < pg_n)
+						pg_dups++;
+					else if (pg_n < PG_MAX)
+						strcpy(pg_ids[pg_n++], ev.chat.id);
+					pg_ro_ok |= !strcmp(ev.chat.id, "s4001") && (ev.chat.flags & (ECN_CHAT_CHANNEL | ECN_CHAT_READONLY)) ==
+						    (ECN_CHAT_CHANNEL | ECN_CHAT_READONLY);
+					pg_admin_ok |= !strcmp(ev.chat.id, "s4002") && (ev.chat.flags & (ECN_CHAT_CHANNEL | ECN_CHAT_READONLY)) ==
+						       ECN_CHAT_CHANNEL;
+				}
 				/* MTPLIVE_SETCHAT=1: Dana's chat muted and Ann's pinned, the rows come again so */
 				if (set_asked && !strcmp(ev.chat.id, "u2003") && ev.chat.flags & ECN_CHAT_MUTED)
 					muted_seen++;
@@ -269,6 +297,23 @@ static int run(const char *what, unsigned long limit_ms)
 				printf("        %s\n", ev.msg.text);
 				msgs++;
 				listed = ms_now();
+				if (getenv("MTPLIVE_PAGING") && signed_in == 1) {
+					if (!strcmp(ev.msg.chat, "u2950")) {	/* the pen pal's letters, 20001 ... 20400 */
+						long k = atol(ev.msg.id) - 20000;
+						if (pg_phase == 2 && k >= 1 && k <= PG_MAX) {
+							pg_hist_dups += pg_hist[k]++ > 0;
+							if (!pg_oldest || k + 20000 < pg_oldest)
+								pg_oldest = k + 20000;
+						} else if (pg_phase == 3) {	/* asked again after 20100, then 20380 */
+							pg_newer_ok += pg_nasked == 2 ? k > 380 && k <= 400 : k > 100 && k <= 140;
+						}
+					}
+					if (!strncmp(ev.msg.chat, "s400", 4) && ev.msg.sender[0])
+						pg_sender++;	/* a channel's post has no sender */
+					pg_live += !strcmp(ev.msg.chat, "s4001") && !strcmp(ev.msg.text, "Spring's dates are out");
+					pg_post_back += !strcmp(ev.msg.chat, "s4002") && ev.msg.flags & ECN_MSG_OUT &&
+							!strcmp(ev.msg.text, "A note from the Atari");
+				}
 				if (!strcmp(ev.msg.id, "10") && ev.msg.flags & ECN_MSG_OUT && !strcmp(ev.msg.reply_to, "9") &&
 				    !strcmp(ev.msg.text, "Yes, what time?"))
 					msgs_right++;
@@ -317,6 +362,31 @@ static int run(const char *what, unsigned long limit_ms)
 					if (f) {
 						fwrite(ev.data, 1, (size_t)ev.len, f);
 						fclose(f);
+					}
+				}
+			} else if (ev.type == ECN_EV_PAGE) {
+				printf("  page %s (%s): %d of %d\n", ev.msg.chat, ev.ask == ECN_PAGE_NEWER ? "newer" :
+				       ev.ask == ECN_PAGE_OLDER ? "older" : "newest", ev.code, ev.seconds);
+				listed = ms_now();
+				if (getenv("MTPLIVE_PAGING") && signed_in == 1 && !strcmp(ev.msg.chat, "u2950")) {
+					char b[16];
+					if (pg_phase == 2) {
+						pg_hist_pages++;
+						if (ev.code < ev.seconds) {	/* the start: the newer ones asked again */
+							pg_start = 1;
+							pg_phase = 3;
+							pg_nasked = 1;
+							t->open_newer(n, "u2950", "20100", 40);
+						} else {
+							snprintf(b, sizeof b, "%ld", pg_oldest);
+							t->open(n, "u2950", b, 40);
+						}
+					} else if (pg_phase == 3 && ev.ask == ECN_PAGE_NEWER) {
+						pg_newer[pg_newer[0] ? 1 : 0] = ev.code + 1000 * (ev.code < ev.seconds);
+						if (!pg_newer[1] && pg_newer[0] && pg_nasked == 1) {
+							pg_nasked = 2;
+							t->open_newer(n, "u2950", "20380", 40);
+						}
 					}
 				}
 			} else if (ev.type == ECN_EV_WAIT) {	/* Telegram's pause: this run ends, nothing sent again */
@@ -398,10 +468,34 @@ static int run(const char *what, unsigned long limit_ms)
 				}
 			}
 		}
+		/* MTPLIVE_PAGING: the next page as soon as the one before has come, until the end */
+		if (getenv("MTPLIVE_PAGING") && signed_in == 1 && pg_phase == 0 && rows) {
+			int k = t->list(n, rows, 50);
+			if (k == ECN_OK)
+				pg_pages++;
+			else if (k == ECN_E_END) {
+				pg_end = 1;
+				pg_phase = 1;
+			}
+		}
 		/* the stand-in's account: Ann's chat opened, a reply sent, its answer waited for */
 		if (listed && ms_now() - listed > quiet) {
 			if (by_qr || by_pw) {
 				done = 1;
+			} else if (getenv("MTPLIVE_PAGING")) {
+				if (signed_in == 1 && pg_phase == 1) {
+					printf("  the channels opened, Falcon News read; a post refused here, one sent to ours\n");
+					t->open(n, "s4001", "", 20);
+					t->open(n, "s4002", "", 20);
+					t->mark_read(n, "s4001", "0");
+					pg_refused = t->send_text(n, "s4001", "", "Not for here") == ECN_E_NOTSUP;
+					pg_posted = t->send_text(n, "s4002", "", "A note from the Atari") == ECN_OK;
+					printf("  the pen pal's chat opened, paged back to its start\n");
+					t->open(n, "u2950", "", 40);
+					pg_phase = 2;
+				} else if (signed_in != 1 || pg_phase >= 3) {
+					done = 1;
+				}
 			} else if (getenv("MTPLIVE_SENDPHOTO") && !photo_sent) {
 				/* MTPLIVE_SENDPHOTO=FILE: sent to Ann with a caption, its message comes back as a photo */
 				printf("  a photo sent to Ann\n");
@@ -475,12 +569,12 @@ int main(int argc, char **argv)
 		printf("signing in by a QR code: %s, the code's text %s\n", signed_in == 2 ? "both starts" : "NOT",
 		       qr_seen ? "right" : "NOT seen");
 		bad |= signed_in != 2 || !qr_seen || rows < 3;
-	} else if (h_setting("api_id")[0]) {
+	} else if (h_setting("api_id")[0] && !getenv("MTPLIVE_PAGING")) {
 		printf("signing in: %s, a wrong code refused %s, a new account's name %s\n",
 		       signed_in == 2 ? "both starts" : signed_in ? "the first start only" : "NOT",
 		       wrong_given >= 2 ? "yes" : "NO", asked_name ? "asked" : "not asked (an old account)");
 		printf("the chat list: %d rows%s\n", rows, getenv("MTPLIVE_STANDIN") ?
-		       (rows == 6 && rows_right == 4 ? ", the stand-in's as they should be" : ", NOT the stand-in's") : "");
+		       (rows == 10 && rows_right == 8 ? ", the stand-in's as they should be" : ", NOT the stand-in's") : "");
 		bad |= signed_in != 2 || wrong_given < 2;
 		if (getenv("MTPLIVE_STANDIN")) {
 			printf("Ann's chat: %d messages%s; the reply %s; the pushed answer %s\n", msgs,
@@ -488,7 +582,7 @@ int main(int argc, char **argv)
 			       sent_back >= 1 ? "confirmed" : "NOT confirmed", answered >= 1 ? "came" : "did NOT come");
 			printf("while away: Ann's message %s\n", away ? "came on the second start" : "did NOT come");
 			printf("photos: %d asked for, %d came whole, %d of them big (in parts)\n", photos_asked, photos_ok, photo_big);
-			bad |= rows != 6 || rows_right != 4 || msgs_right < 2 || sent_back < 1 || answered < 1 || !away;
+			bad |= rows != 10 || rows_right != 8 || msgs_right < 2 || sent_back < 1 || answered < 1 || !away;
 			/* MTPLIVE_FAULTS=1: the stand-in's pause before the code and one photo refused */
 			if (getenv("MTPLIVE_FAULTS")) {
 				printf("faults: %d pause(s) waited out, %d photo(s) refused with a reason\n", waited, photo_failed);
@@ -499,6 +593,24 @@ int main(int argc, char **argv)
 			printf("media named: %d (a file and a voice message, each start)\n", named);
 			bad |= named < 4;
 		}
+	}
+	if (getenv("MTPLIVE_PAGING")) {		/* this run pages the list, the channels and a long chat */
+		int k, gaps = 0;
+		for (k = 1; k <= PG_MAX; k++)
+			gaps += !pg_hist[k];
+		printf("paging: %d chats, %d twice, %d pages asked after the first, the end %s\n", pg_n, pg_dups, pg_pages,
+		       pg_end ? "reached" : "NOT reached");
+		printf("channels: read-only %s, ours %s, a post refused here %s, ours sent %s and back %s, "
+		       "a pushed post %s, senders named %d\n", pg_ro_ok ? "marked" : "NOT marked",
+		       pg_admin_ok ? "writable" : "NOT writable", pg_refused ? "yes" : "NO", pg_posted ? "yes" : "NO",
+		       pg_post_back ? "yes" : "NO", pg_live ? "came" : "did NOT come", pg_sender);
+		printf("history: %d pages to the start (%s), %d gaps, %d twice; newer after 20100: %d, after 20380: %d (%d in range)\n",
+		       pg_hist_pages, pg_start ? "reached" : "NOT reached", gaps, pg_hist_dups, pg_newer[0], pg_newer[1],
+		       pg_newer_ok);
+		bad = signed_in != 2 || !pg_end || pg_dups || pg_n != (getenv("MTPLIVE_PAGING_CHATS") ?
+		      atoi(getenv("MTPLIVE_PAGING_CHATS")) : 0) || !pg_ro_ok || !pg_admin_ok || !pg_refused ||
+		      !pg_posted || !pg_post_back || !pg_live || pg_sender || !pg_start || gaps || pg_hist_dups ||
+		      pg_newer[0] != 40 || pg_newer[1] != 1020 || pg_newer_ok != 60;
 	}
 	if (getenv("MTPLIVE_SENDPHOTO")) {	/* this run only sends a photo */
 		printf("sending a photo: %s, its message %s\n", photo_sent > 0 ? "started" : "NOT started",

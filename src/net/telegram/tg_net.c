@@ -93,6 +93,7 @@ typedef struct {
 #define WANTS 8			/* photos asked for and waiting their turn */
 #define PART (64 * 1024L)		/* upload.getFile's part (DESIGN 3.5) */
 #define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
+#define HPAGES 8
 enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_OTHER };
 enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
@@ -172,6 +173,20 @@ struct ECN {
 	int dl_refetched;		/* the photo's message asked for again once (FILE_REFERENCE_EXPIRED) */
 	int exporting;			/* auth.exportAuthorization asked for, for the file connection */
 	int list_count;			/* the chat list's first page, asked again after a chat's setting changed */
+	/* the chat list's pages: one asked at a time (list_on, since list_at;
+	   list_more: the page after the last, of list_cnt rows), the next one's
+	   offset (list_off: the last page's), the pages read since the start,
+	   the dialogs they held, and the end reached */
+	int list_on, list_more, list_cnt, list_again, list_pages, list_end;
+	/* the pages of chats' messages on their way (tg_open, tg_open_newer):
+	   the chat, which way, the count asked for; a request's random_id
+	   names its slot (+1), the job reading its answer takes it (job_tag),
+	   and ECN_EV_PAGE says when it has come whole */
+	struct { char kind; uint64_t peer; int dir, cnt; } hp[HPAGES];
+	int hp_next, job_tag;
+	unsigned long list_at;
+	long list_got;
+	TG_PAGE list_off;
 	unsigned long wait_until;	/* FLOOD_WAIT: no sign-in call before this (ms; 0 none) */
 	/* a photo being sent: read from its file a part at a time, each part
 	   saved (upload.saveFilePart), then messages.sendMedia */
@@ -656,9 +671,12 @@ static void catch_up(ECN *n)
 		get_state(n);
 }
 
+static void list_reset(ECN *n);
+
 static void signed_in(ECN *n, const char *name)
 {
 	n->signed_in = 1;
+	list_reset(n);
 	key_save(n, &n->home);
 	catch_up(n);
 	status(n, "Signed in");
@@ -1766,6 +1784,9 @@ static void updates(ECN *n, TLR *r, SENT *sent)
 	tl_close(&o);
 }
 
+static void list_done(ECN *n);
+static void page_done(ECN *n, int tag, int rows);
+
 static void emit_chat(void *u, const ECN_CHAT *c)
 {
 	ECN *n = u;
@@ -1846,6 +1867,7 @@ static int job_start(ECN *n, TG_JOB *j, int what, const uint8_t *data, size_t le
 static void job_add(ECN *n, int what, const uint8_t *data, size_t len, uint8_t *own)
 {
 	TG_JOB *j = n->njob < JOBS ? malloc(sizeof *j) : 0;
+	int tag = n->job_tag, k = 0;
 	if (j && !own && (own = malloc(len ? len : 1)) != 0) {
 		memcpy(own, data, len);
 		data = own;
@@ -1858,17 +1880,26 @@ static void job_add(ECN *n, int what, const uint8_t *data, size_t len, uint8_t *
 			n->peers.now = n->h->now() + n->home.m.time_offset;
 		if (what == TG_JOB_DIFF)
 			read_difference(n, &r);
-		else if ((what == TG_JOB_DIALOGS ? tg_read_dialogs(&n->peers, &r, emit_chat, n)
-						 : tg_read_history(&n->peers, &r, emit_msg, n)) < 0)
+		else if ((k = what == TG_JOB_DIALOGS ? tg_read_dialogs(&n->peers, &r, emit_chat, n)
+						     : tg_read_history(&n->peers, &r, emit_msg, n)) < 0)
 			job_error(n, what);
+		if (what == TG_JOB_DIALOGS)
+			list_done(n);
+		else if (what == TG_JOB_HISTORY)
+			page_done(n, tag, k);
 		free(own);
 		return;
 	}
-	if (job_start(n, j, what, data, len, own) <= 0) {
+	if ((k = job_start(n, j, what, data, len, own)) <= 0) {
+		if (what == TG_JOB_DIALOGS)
+			list_done(n);
+		else if (what == TG_JOB_HISTORY)
+			page_done(n, tag, k < 0 ? -1 : 0);
 		tg_job_free(j);
 		free(j);
 		return;
 	}
+	j->tag = tag;
 	n->job[n->njob++] = j;
 }
 
@@ -1882,14 +1913,20 @@ static void job_add_packed(ECN *n, int what, const uint8_t *z, size_t len)
 		SBUF b;
 		free(j);
 		sb_init(&b);
-		if (inflate_gzip(z, (long)len, &b, MTP_MAXPACKET * 4L) == 1 && b.len >= 4)
+		if (inflate_gzip(z, (long)len, &b, MTP_MAXPACKET * 4L) == 1 && b.len >= 4) {
 			job_add(n, what, (uint8_t *)b.s, (size_t)b.len, (uint8_t *)b.s);
-		else
+		} else {
 			event_text(n, ECN_EV_ERROR, "Telegram: a packed answer EChat can't unpack.");
+			if (what == TG_JOB_DIALOGS)
+				list_done(n);
+			else if (what == TG_JOB_HISTORY)
+				page_done(n, n->job_tag, -1);
+		}
 		return;
 	}
 	memcpy(copy, z, len);
 	j->what = what;
+	j->tag = n->job_tag;
 	j->phase = TG_JOB_DONE;
 	n->jz[n->njob] = copy;
 	n->jzlen[n->njob] = len;
@@ -1909,6 +1946,10 @@ static void unpack_end(ECN *n)
 /* the first job in the queue done with: the rest move up */
 static void job_drop(ECN *n)
 {
+	if (n->job[0]->what == TG_JOB_DIALOGS)
+		list_done(n);
+	else if (n->job[0]->what == TG_JOB_HISTORY)
+		page_done(n, n->job[0]->tag, n->job[0]->err ? -1 : n->job[0]->rows);
 	unpack_end(n);
 	tg_job_free(n->job[0]);
 	free(n->job[0]);
@@ -2003,12 +2044,16 @@ static void job_unpack(ECN *n, unsigned ms)
 		unpack_end(n);
 		free(n->jz[0]);
 		n->jz[0] = 0;
-		if (job_start(n, j, what, own, len, own) <= 0)
+		int tag = j->tag, k;
+		k = job_start(n, j, what, own, len, own);
+		j->tag = tag;
+		if (k <= 0)
 			job_drop(n);
 	}
 	return;
 bad:
 	event_text(n, ECN_EV_ERROR, "Telegram: a packed answer EChat can't unpack.");
+	j->err = 1;
 	job_drop(n);
 }
 
@@ -2057,6 +2102,7 @@ static void jobs_free(ECN *n)
 /* ---------------- what comes ---------------- */
 
 static int tg_list(ECN *n, int off, int cnt);
+static void list_first(ECN *n);
 static void signed_out(ECN *n);
 static void up_end(ECN *n, const char *why);
 static void up_next(ECN *n);
@@ -2108,8 +2154,10 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				/* unpacked in turns of their own, then read in slices */
 				q->kind = R_NONE;
 				c->inited = 1;
+				n->job_tag = kind == R_HISTORY ? (int)q->random_id : 0;
 				job_add_packed(n, kind == R_DIALOGS ? TG_JOB_DIALOGS : kind == R_HISTORY ? TG_JOB_HISTORY
 								  : TG_JOB_DIFF, z, len);
+				n->job_tag = 0;
 				break;
 			}
 			sb_init(&b);
@@ -2152,6 +2200,10 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				tlr_string(r, msg, sizeof msg);
 				snprintf(t, sizeof t, "rpc_error %lu %s", (unsigned long)code, msg);
 				say(n, t);
+				if (kind == R_DIALOGS)
+					n->list_on = 0;		/* (the next page may be asked again) */
+				if (kind == R_HISTORY)
+					page_done(n, (int)q->random_id, -1);
 				if (kind == R_FILE)
 					photo_error(n, (int)code, msg);
 				else if (kind == R_REFETCH)
@@ -2176,8 +2228,10 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				sign_in_answer(n, kind, inner, r);
 			} else if (kind == R_DIALOGS || kind == R_HISTORY) {
 				r->p -= 4;		/* copied: the packet goes once handled */
+				n->job_tag = kind == R_HISTORY ? (int)q->random_id : 0;
 				job_add(n, kind == R_DIALOGS ? TG_JOB_DIALOGS : TG_JOB_HISTORY, r->p,
 					(size_t)(r->end - r->p), 0);
+				n->job_tag = 0;
 				r->p = r->end;
 			} else if (kind == R_STATE) {
 				r->p -= 4;
@@ -2199,7 +2253,7 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 			} else if (kind == R_IMPORT) {
 				file_imported(n);
 			} else if (kind == R_SETCHAT) {
-				tg_list(n, 0, n->list_count ? n->list_count : 50);	/* the rows again, changed */
+				list_first(n);		/* the rows again, changed */
 			} else if (kind == R_REFETCH) {
 				r->p -= 4;
 				photo_refetched(n, r);
@@ -2310,7 +2364,7 @@ static ECN *tg_create(const ECN_HOST *host)
 	n->kind = !strcmp(setting(n, "transport"), "http") ? LINK_HTTP : LINK_TCP;
 	dc_address(n, &n->home, n->home.m.dc);
 	n->home.budget = 200;
-	if (tg_peers_init(&n->peers, 400)) {
+	if (tg_peers_init(&n->peers, 800)) {
 		free(n);
 		return 0;
 	}
@@ -2950,6 +3004,7 @@ static void signed_out(ECN *n)
 {
 	n->signed_in = 0;
 	jobs_free(n);
+	list_reset(n);
 	n->have_state = 0;
 	n->pts = n->qts = n->date = n->seq = 0;
 	if (n->h->save) {
@@ -2980,30 +3035,40 @@ static int tg_sign_out(ECN *n)
 	tlw_int(&w, (uint32_t)TL_auth_logOut);
 	return api_call(n, R_LOGOUT, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
 }
-/* the chat list: its rows come as ECN_EV_CHAT, newest first (offset: later) */
-static int input_peer(ECN *n, TLW *w, const char *chat, char *kind, uint64_t *id);
+/* the chat list: its rows come as ECN_EV_CHAT, newest first. offset 0:
+   the first page (pinned chats first); offset > 0: the page after the last
+   one read, from that page's last dialog that isn't pinned (Telegram's
+   rules for messages.getDialogs), until Telegram has no more. One page is
+   asked at a time. */
+static void list_reset(ECN *n)
+{
+	n->list_on = n->list_more = n->list_again = n->list_pages = n->list_end = 0;
+	n->list_got = 0;
+	memset(&n->list_off, 0, sizeof n->list_off);
+	n->peers.page.ready = 0;
+}
 
-static int tg_list(ECN *n, int off, int cnt)
+#define LIST_WAIT 60000UL		/* a page not come in this long: asked for no more */
+
+static int list_ask(ECN *n, int more, int cnt)
 {
 	unsigned char b[64];
 	TLW w;
-	if (n->home.state != S_ONLINE || !n->signed_in)
-		return ECN_E_STATE;
-	if (cnt <= 0 || cnt > 100)
-		cnt = 100;
-	if (off <= 0)
-		n->list_count = cnt;
 	tlw_init(&w, b, sizeof b);
 	tlw_int(&w, (uint32_t)TL_messages_getDialogs);
 	tlw_int(&w, 0);				/* flags */
-	if (off > 0 && n->peers.off_id) {	/* the next page: after the last row of the last one */
-		char id[ECN_ID], kind;
-		uint64_t pid;
-		tlw_int(&w, (uint32_t)n->peers.off_date);
-		tlw_int(&w, n->peers.off_id);
-		tg_chat_id(n->peers.off_kind, n->peers.off_peer, id);
-		if (input_peer(n, &w, id, &kind, &pid))
-			return ECN_E_STATE;
+	if (more) {
+		const TG_PAGE *o = &n->list_off;
+		tlw_int(&w, (uint32_t)o->date);
+		tlw_int(&w, o->id);
+		if (o->kind == 'g') {
+			tlw_int(&w, (uint32_t)TL_inputPeerChat);
+			tlw_long(&w, o->peer);
+		} else {
+			tlw_int(&w, (uint32_t)(o->kind == 'u' ? TL_inputPeerUser : TL_inputPeerChannel));
+			tlw_long(&w, o->peer);
+			tlw_long(&w, o->hash);
+		}
 	} else {
 		tlw_int(&w, 0);			/* offset_date */
 		tlw_int(&w, 0);			/* offset_id */
@@ -3011,8 +3076,74 @@ static int tg_list(ECN *n, int off, int cnt)
 	}
 	tlw_int(&w, (uint32_t)cnt);
 	tlw_long(&w, 0);			/* hash */
-	return api_call(n, R_DIALOGS, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+	if (w.err || api_call(n, R_DIALOGS, b, tlw_len(&w)))
+		return ECN_E_MEMORY;
+	n->list_on = 1;
+	n->list_more = more;
+	n->list_cnt = cnt;
+	n->list_at = n->h->ms();
+	return ECN_OK;
 }
+
+static int tg_list(ECN *n, int off, int cnt)
+{
+	if (n->home.state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	if (cnt <= 0 || cnt > 100)
+		cnt = 100;
+	if (n->list_on && n->h->ms() - n->list_at < LIST_WAIT) {
+		if (off > 0)
+			return ECN_E_NOTYET;
+		n->list_count = cnt;
+		n->list_again = 1;		/* the first page once this one has come */
+		return ECN_OK;
+	}
+	if (off <= 0) {
+		n->list_count = cnt;
+		return list_ask(n, 0, cnt);
+	}
+	if (n->list_end)
+		return ECN_E_END;
+	if (!n->list_pages || !n->list_off.have)
+		return ECN_E_NOTYET;		/* the first page first */
+	return list_ask(n, 1, cnt);
+}
+
+/* the first page again (a chat's setting changed): its rows come changed */
+static void list_first(ECN *n)
+{
+	tg_list(n, 0, n->list_count ? n->list_count : 50);
+}
+
+/* a chat-list answer read (or refused, or not to be read): where the next
+   page starts, and whether it is the end. The first page asked again
+   after later pages were read (a setting's change) moves nothing */
+static void list_done(ECN *n)
+{
+	TG_PAGE *pg = &n->peers.page;
+	int more = n->list_more;
+	if (!n->list_on)
+		return;
+	n->list_on = 0;
+	if (pg->ready && (more || n->list_pages <= 1)) {
+		if (!more)
+			n->list_got = 0;
+		n->list_got += pg->dialogs;
+		n->list_pages = more ? n->list_pages + 1 : 1;
+		if (pg->have)
+			n->list_off = *pg;
+		/* the end: the whole list came (messages.dialogs), a page with
+		   fewer dialogs than asked for or none, or a slice's count reached */
+		n->list_end = !pg->slice || pg->dialogs < n->list_cnt || !pg->dialogs ||
+			      n->list_got >= pg->count || !pg->have;
+	}
+	pg->ready = 0;
+	if (n->list_again) {
+		n->list_again = 0;
+		list_first(n);
+	}
+}
+
 /* an InputPeer for a chat's id: 0, or -1 when EChat doesn't know the peer */
 static int input_peer(ECN *n, TLW *w, const char *chat, char *kind, uint64_t *id)
 {
@@ -3033,12 +3164,16 @@ static int input_peer(ECN *n, TLW *w, const char *chat, char *kind, uint64_t *id
 	return 0;
 }
 
-/* a chat's messages, newest first: count of them before the message `before` ("" the newest) */
-static int tg_open(ECN *n, const char *chat, const char *before, int cnt)
+/* a page of a chat's messages asked for (messages.getHistory, newest
+   first): count of them before the message offset_id (0: the newest), or
+   with add_offset -count those from it on, the oldest first of them; the
+   request names its slot in n->hp, for ECN_EV_PAGE */
+static int history(ECN *n, const char *chat, int dir, uint32_t offset_id, int cnt)
 {
 	unsigned char b[96];
 	char kind;
 	uint64_t id;
+	int k;
 	TLW w;
 	if (n->home.state != S_ONLINE || !n->signed_in)
 		return ECN_E_STATE;
@@ -3048,14 +3183,58 @@ static int tg_open(ECN *n, const char *chat, const char *before, int cnt)
 	tlw_int(&w, (uint32_t)TL_messages_getHistory);
 	if (input_peer(n, &w, chat, &kind, &id))
 		return ECN_E_STATE;
-	tlw_int(&w, (uint32_t)(before && before[0] ? atol(before) : 0));	/* offset_id */
+	tlw_int(&w, offset_id);
 	tlw_int(&w, 0);				/* offset_date */
-	tlw_int(&w, 0);				/* add_offset */
+	tlw_int(&w, (uint32_t)(dir == ECN_PAGE_NEWER ? -cnt : 0));	/* add_offset */
 	tlw_int(&w, (uint32_t)cnt);
 	tlw_int(&w, 0);				/* max_id */
 	tlw_int(&w, 0);				/* min_id */
 	tlw_long(&w, 0);			/* hash */
-	return api_call(n, R_HISTORY, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+	if (api_call(n, R_HISTORY, b, tlw_len(&w)))
+		return ECN_E_MEMORY;
+	k = n->hp_next;
+	n->hp_next = (k + 1) % HPAGES;		/* (a slot whose answer never came is taken again) */
+	n->hp[k].kind = kind;
+	n->hp[k].peer = id;
+	n->hp[k].dir = dir;
+	n->hp[k].cnt = cnt;
+	last_req->random_id = (uint64_t)(k + 1);
+	return ECN_OK;
+}
+
+/* a chat's messages, newest first: count of them before the message `before` ("" the newest) */
+static int tg_open(ECN *n, const char *chat, const char *before, int cnt)
+{
+	int older = before && before[0];
+	return history(n, chat, older ? ECN_PAGE_OLDER : ECN_PAGE_NEWEST, older ? (uint32_t)atol(before) : 0, cnt);
+}
+
+/* a chat's messages after the message `after`: count of them, the oldest of those there are */
+static int tg_open_newer(ECN *n, const char *chat, const char *after, int cnt)
+{
+	if (cnt <= 0 || cnt > 100)
+		cnt = 50;
+	return history(n, chat, ECN_PAGE_NEWER, (uint32_t)atol(after) + 1, cnt);
+}
+
+/* a page of messages read (rows: the messages it held; -1 it failed): said
+   (ECN_EV_PAGE) once its messages have been given out */
+static void page_done(ECN *n, int tag, int rows)
+{
+	ECN_EVENT ev;
+	if (tag < 1 || tag > HPAGES || !n->hp[tag - 1].cnt)
+		return;
+	tag--;
+	if (rows >= 0) {
+		memset(&ev, 0, sizeof ev);
+		ev.type = ECN_EV_PAGE;
+		tg_chat_id(n->hp[tag].kind, n->hp[tag].peer, ev.msg.chat);
+		ev.ask = n->hp[tag].dir;
+		ev.code = rows;
+		ev.seconds = n->hp[tag].cnt;
+		push(n, &ev);
+	}
+	n->hp[tag].cnt = 0;
 }
 /* a chat read up to a message: Telegram tells the other side (their ticks) and keeps the unread count */
 static int tg_mark_read(ECN *n, const char *chat, const char *upto)
@@ -3086,6 +3265,18 @@ static int tg_mark_read(ECN *n, const char *chat, const char *upto)
 	tlw_int(&w, (uint32_t)(upto && upto[0] ? atol(upto) : 0));	/* 0: everything */
 	return api_call(n, R_READ, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
 }
+/* the account may write in a chat: all but a broadcast channel it doesn't run */
+static int may_post(ECN *n, const char *chat)
+{
+	char kind;
+	uint64_t id;
+	TG_PEER *p;
+	if (tg_chat_parse(chat, &kind, &id))
+		return 1;
+	p = tg_peer(&n->peers, kind, id);
+	return !p || p->kind != 'b' || p->post;
+}
+
 /* a message sent: it comes back as ECN_EV_MESSAGE with its id once Telegram has it */
 static int tg_send_text(ECN *n, const char *chat, const char *reply_to, const char *text)
 {
@@ -3100,6 +3291,8 @@ static int tg_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 		return ECN_E_STATE;
 	if (!tl || tl > 4096)
 		return ECN_E_STATE;
+	if (!may_post(n, chat))
+		return ECN_E_NOTSUP;		/* a channel the account doesn't run: nothing sent */
 	for (i = 0; i < SENTS && !s; i++)
 		if (!n->sent[i].text)
 			s = &n->sent[i];
@@ -3287,7 +3480,7 @@ static int tg_send_photo(ECN *n, const char *chat, const char *path, const char 
 	uint64_t id;
 	if (n->home.state != S_ONLINE || !n->signed_in || n->up_on)
 		return ECN_E_STATE;
-	if (!n->h->file_size || !n->h->file_read || tg_chat_parse(chat, &kind, &id))
+	if (!n->h->file_size || !n->h->file_read || tg_chat_parse(chat, &kind, &id) || !may_post(n, chat))
 		return ECN_E_NOTSUP;
 	size = n->h->file_size(path);
 	if (size <= 0 || size > UP_MAX || strlen(path) >= sizeof n->up_path)
@@ -3376,5 +3569,5 @@ const ECN_NET ecn_telegram = {
 	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop,
 	tg_set_chat,
 	"TGAPI",			/* the user's own api_id and api_hash (decision 11) */
-	tg_take_data, tg_free_data
+	tg_take_data, tg_free_data, tg_open_newer
 };
