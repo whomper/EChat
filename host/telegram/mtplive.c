@@ -202,7 +202,7 @@ static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, phot
 #define PG_MAX 400
 static char pg_ids[PG_MAX][ECN_ID];
 static int pg_n, pg_dups, pg_pages, pg_end, pg_phase, pg_ro_ok, pg_admin_ok, pg_refused, pg_posted, pg_post_back,
-	   pg_live, pg_hist_dups, pg_hist_pages, pg_start, pg_newer[2], pg_newer_ok, pg_sender, pg_nasked;
+	   pg_live, pg_hist_dups, pg_hist_pages, pg_start, pg_newer[2], pg_newer_ok, pg_sender, pg_nasked, pg_ads, pg_ad_ok;
 static unsigned char pg_hist[PG_MAX + 1];
 static long pg_oldest;
 
@@ -364,6 +364,21 @@ static int run(const char *what, unsigned long limit_ms)
 						fclose(f);
 					}
 				}
+			} else if (ev.type == ECN_EV_AD) {
+				/* a channel's sponsored message: shown (told twice: reported once), then clicked */
+				printf("  sponsored in %s (#%s): %s / %s [%s] %s (%s)\n", ev.msg.chat, ev.msg.id, ev.ad.title,
+				       ev.ad.text, ev.ad.button, ev.ad.info, ev.ad.url);
+				listed = ms_now();
+				pg_ads++;
+				pg_ad_ok += !strcmp(ev.msg.chat, "s4001") && !strcmp(ev.ad.title, "Falcon Parts") &&
+					    !strcmp(ev.ad.button, "View channel") && !strncmp(ev.ad.url, "https://t.me/", 13) &&
+					    !strcmp(ev.ad.info, "Advertiser: Falcon Parts Ltd\nPaid for by the sponsor") &&
+					    t->ad(n, ev.msg.chat, ev.msg.id, ECN_AD_VIEW) == ECN_OK &&
+					    t->ad(n, ev.msg.chat, ev.msg.id, ECN_AD_VIEW) == ECN_OK &&
+					    t->ad(n, ev.msg.chat, ev.msg.id, ECN_AD_CLICK) == ECN_OK;
+				/* Club Notices again: asked when Falcon News' call was on its way (one at a
+				   time), its own call now (the stand-in has none for it) */
+				t->open(n, "s4002", "", 20);
 			} else if (ev.type == ECN_EV_PAGE) {
 				printf("  page %s (%s): %d of %d\n", ev.msg.chat, ev.ask == ECN_PAGE_NEWER ? "newer" :
 				       ev.ask == ECN_PAGE_OLDER ? "older" : "newest", ev.code, ev.seconds);
@@ -604,13 +619,14 @@ int main(int argc, char **argv)
 		       "a pushed post %s, senders named %d\n", pg_ro_ok ? "marked" : "NOT marked",
 		       pg_admin_ok ? "writable" : "NOT writable", pg_refused ? "yes" : "NO", pg_posted ? "yes" : "NO",
 		       pg_post_back ? "yes" : "NO", pg_live ? "came" : "did NOT come", pg_sender);
+		printf("sponsored: %d (%s)\n", pg_ads, pg_ad_ok == 1 ? "Falcon News', as it should be" : "NOT as it should be");
 		printf("history: %d pages to the start (%s), %d gaps, %d twice; newer after 20100: %d, after 20380: %d (%d in range)\n",
 		       pg_hist_pages, pg_start ? "reached" : "NOT reached", gaps, pg_hist_dups, pg_newer[0], pg_newer[1],
 		       pg_newer_ok);
 		bad = signed_in != 2 || !pg_end || pg_dups || pg_n != (getenv("MTPLIVE_PAGING_CHATS") ?
 		      atoi(getenv("MTPLIVE_PAGING_CHATS")) : 0) || !pg_ro_ok || !pg_admin_ok || !pg_refused ||
 		      !pg_posted || !pg_post_back || !pg_live || pg_sender || !pg_start || gaps || pg_hist_dups ||
-		      pg_newer[0] != 40 || pg_newer[1] != 1020 || pg_newer_ok != 60;
+		      pg_newer[0] != 40 || pg_newer[1] != 1020 || pg_newer_ok != 60 || pg_ads != 1 || pg_ad_ok != 1;
 	}
 	if (getenv("MTPLIVE_SENDPHOTO")) {	/* this run only sends a photo */
 		printf("sending a photo: %s, its message %s\n", photo_sent > 0 ? "started" : "NOT started",

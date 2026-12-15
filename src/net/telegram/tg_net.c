@@ -94,7 +94,8 @@ typedef struct {
 #define PART (64 * 1024L)		/* upload.getFile's part (DESIGN 3.5) */
 #define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
 #define HPAGES 8
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_OTHER };
+#define ADS 4
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_ADS, R_ADSEEN, R_OTHER };
 enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
 /* a connection to one DC: the account's home, or the one photos kept at
@@ -184,6 +185,12 @@ struct ECN {
 	   and ECN_EV_PAGE says when it has come whole */
 	struct { char kind; uint64_t peer; int dir, cnt; } hp[HPAGES];
 	int hp_next, job_tag;
+	/* a channel's sponsored messages (terms 3.3): asked for once a
+	   channel is opened, one call at a time (ad_on, for ad_chat); each
+	   given out kept by its random_id (ad[], a ring), told once when seen */
+	int ad_on, ad_next, ad_count;
+	char ad_chat[ECN_ID];
+	struct { int id, viewed; uint32_t rlen; unsigned char rid[64]; } ad[ADS];
 	unsigned long list_at;
 	long list_got;
 	TG_PAGE list_off;
@@ -1786,6 +1793,8 @@ static void updates(ECN *n, TLR *r, SENT *sent)
 
 static void list_done(ECN *n);
 static void page_done(ECN *n, int tag, int rows);
+static void ads_answer(ECN *n, TLR *r);
+static void ads_ask(ECN *n, const char *chat);
 
 static void emit_chat(void *u, const ECN_CHAT *c)
 {
@@ -2179,6 +2188,8 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 					file_imported(n);
 				} else if (kind == R_REFETCH) {
 					photo_refetched(n, &u);
+				} else if (kind == R_ADS) {
+					ads_answer(n, &u);
 				} else if (kind >= R_SENDCODE && kind <= R_CHECKPW) {
 					sign_in_answer(n, kind, id2, &u);
 				}
@@ -2204,7 +2215,11 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 					n->list_on = 0;		/* (the next page may be asked again) */
 				if (kind == R_HISTORY)
 					page_done(n, (int)q->random_id, -1);
-				if (kind == R_FILE)
+				if (kind == R_ADS)
+					n->ad_on = 0;	/* (none shown: asked again at the next opening) */
+				else if (kind == R_ADSEEN)
+					;		/* (a view or a click not taken: logged above, nothing more) */
+				else if (kind == R_FILE)
 					photo_error(n, (int)code, msg);
 				else if (kind == R_REFETCH)
 					photo_failed(n, "that photo has to be asked for again");
@@ -2257,6 +2272,9 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 			} else if (kind == R_REFETCH) {
 				r->p -= 4;
 				photo_refetched(n, r);
+			} else if (kind == R_ADS) {
+				r->p -= 4;
+				ads_answer(n, r);
 			} else if (kind == R_LOGOUT) {
 				signed_out(n);
 			} else if (kind == R_UPLOAD) {
@@ -3206,7 +3224,153 @@ static int history(ECN *n, const char *chat, int dir, uint32_t offset_id, int cn
 static int tg_open(ECN *n, const char *chat, const char *before, int cnt)
 {
 	int older = before && before[0];
-	return history(n, chat, older ? ECN_PAGE_OLDER : ECN_PAGE_NEWEST, older ? (uint32_t)atol(before) : 0, cnt);
+	int k = history(n, chat, older ? ECN_PAGE_OLDER : ECN_PAGE_NEWEST, older ? (uint32_t)atol(before) : 0, cnt);
+	if (k == ECN_OK && !older)
+		ads_ask(n, chat);
+	return k;
+}
+
+/* ---------------- a channel's sponsored messages (Telegram's terms 3.3) ---------------- */
+
+/* a broadcast channel opened: its sponsored messages asked for, once,
+   one call at a time */
+static void ads_ask(ECN *n, const char *chat)
+{
+	unsigned char b[64];
+	char kind;
+	uint64_t id;
+	TG_PEER *p;
+	TLW w;
+	if (n->ad_on || tg_chat_parse(chat, &kind, &id) || !(p = tg_peer(&n->peers, kind, id)) || p->kind != 'b')
+		return;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_messages_getSponsoredMessages);
+	tlw_int(&w, 0);				/* flags: no msg_id */
+	if (input_peer(n, &w, chat, &kind, &id) || w.err || api_call(n, R_ADS, b, tlw_len(&w)))
+		return;
+	n->ad_on = 1;
+	snprintf(n->ad_chat, sizeof n->ad_chat, "%s", chat);
+}
+
+/* one string field into the block at *p (0-ended), its start given */
+static const char *ad_string(TLR *r, char **p, char *end)
+{
+	uint32_t len;
+	const uint8_t *s = tlr_bytes(r, &len);
+	char *at = *p;
+	if (!s || r->err)
+		len = 0;
+	if (len > (uint32_t)(end - at - 1))
+		len = (uint32_t)(end - at - 1);
+	memcpy(at, s ? (const char *)s : "", len);
+	at[len] = 0;
+	*p = at + len + 1;
+	return at;
+}
+
+/* messages.sponsoredMessages: its first message given out (ECN_EV_AD) for
+   the channel asked about; sponsoredMessagesEmpty: none */
+static void ads_answer(ECN *n, TLR *r)
+{
+	TLOBJ o, m;
+	ECN_EVENT ev;
+	char *blk, *p, *end;
+	int k;
+	uint32_t count, rlen;
+	const uint8_t *rid;
+	n->ad_on = 0;
+	if (tl_open(&o, r, TLT_messages_SponsoredMessages))
+		return;
+	if (o.ctor != TLC_messages_sponsoredMessages || !tl_field(&o, TLF_messages_sponsoredMessages_messages) ||
+	    tlr_int(r) != 0x1cb5c415UL || (count = tlr_int(r)) == 0 || r->err) {
+		tl_close(&o);
+		return;
+	}
+	if (tl_open(&m, r, TLT_SponsoredMessage) || m.ctor != TLC_sponsoredMessage || n->qn >= QLEN)
+		return;
+	blk = malloc(2048);
+	if (!blk)
+		return;
+	p = blk;
+	end = blk + 2048;
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_AD;
+	snprintf(ev.msg.chat, sizeof ev.msg.chat, "%s", n->ad_chat);
+	tl_field(&m, TLF_sponsoredMessage_random_id);
+	rid = tlr_bytes(r, &rlen);
+	tl_took(&m);
+	tl_field(&m, TLF_sponsoredMessage_url);
+	ev.ad.url = ad_string(r, &p, end);
+	tl_took(&m);
+	tl_field(&m, TLF_sponsoredMessage_title);
+	ev.ad.title = ad_string(r, &p, end);
+	tl_took(&m);
+	tl_field(&m, TLF_sponsoredMessage_message);
+	ev.ad.text = ad_string(r, &p, end);	/* (its entities, photo and media left out) */
+	tl_took(&m);
+	tl_field(&m, TLF_sponsoredMessage_button_text);
+	ev.ad.button = ad_string(r, &p, end);
+	tl_took(&m);
+	ev.ad.info = p;
+	*p = 0;
+	if (tl_field(&m, TLF_sponsoredMessage_sponsor_info)) {
+		ad_string(r, &p, end);
+		tl_took(&m);
+	}
+	if (tl_field(&m, TLF_sponsoredMessage_additional_info)) {
+		char *at = p;
+		ad_string(r, &p, end);
+		tl_took(&m);
+		if (at > ev.ad.info && at[0])
+			at[-1] = '\n';	/* the two together, a line each */
+		else if (at[0])
+			memmove((char *)ev.ad.info, at, strlen(at) + 1);
+	}
+	if (r->err || !rid || rlen > sizeof n->ad[0].rid) {
+		free(blk);
+		return;
+	}
+	k = n->ad_next;
+	n->ad_next = (k + 1) % ADS;
+	n->ad[k].id = ++n->ad_count;
+	n->ad[k].viewed = 0;
+	n->ad[k].rlen = rlen;
+	memcpy(n->ad[k].rid, rid, rlen);
+	snprintf(ev.msg.id, sizeof ev.msg.id, "%d", n->ad[k].id);
+	k = (n->qhead + n->qn) % QLEN;
+	push(n, &ev);
+	n->qtext[k] = blk;		/* (freed when its slot is used again) */
+}
+
+/* a sponsored message shown (once) or clicked: messages.viewSponsoredMessage, clickSponsoredMessage */
+static int tg_ad(ECN *n, const char *chat, const char *id, int what)
+{
+	unsigned char b[96];
+	TLW w;
+	int i, k = -1;
+	(void)chat;
+	if (n->home.state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	for (i = 0; i < ADS; i++)
+		if (n->ad[i].id && n->ad[i].id == atoi(id))
+			k = i;
+	if (k < 0)
+		return ECN_E_STATE;
+	if (what == ECN_AD_VIEW && n->ad[k].viewed)
+		return ECN_OK;		/* once */
+	tlw_init(&w, b, sizeof b);
+	if (what == ECN_AD_VIEW) {
+		tlw_int(&w, (uint32_t)TL_messages_viewSponsoredMessage);
+	} else {
+		tlw_int(&w, (uint32_t)TL_messages_clickSponsoredMessage);
+		tlw_int(&w, 0);			/* flags */
+	}
+	tlw_bytes(&w, n->ad[k].rid, n->ad[k].rlen);
+	if (w.err || api_call(n, R_ADSEEN, b, tlw_len(&w)))
+		return ECN_E_MEMORY;
+	if (what == ECN_AD_VIEW)
+		n->ad[k].viewed = 1;
+	return ECN_OK;
 }
 
 /* a chat's messages after the message `after`: count of them, the oldest of those there are */
@@ -3569,5 +3733,5 @@ const ECN_NET ecn_telegram = {
 	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop,
 	tg_set_chat,
 	"TGAPI",			/* the user's own api_id and api_hash (decision 11) */
-	tg_take_data, tg_free_data, tg_open_newer
+	tg_take_data, tg_free_data, tg_open_newer, tg_ad
 };

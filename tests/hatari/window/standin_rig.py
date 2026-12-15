@@ -15,6 +15,8 @@ keyboard as a user would:
   - Dana's chat opened, her photo asked for as its box is drawn and shown;
   - Falcon News, a channel the account only reads: "channel" in its header,
     the reply line greyed and nothing typed into it, a post pushed live;
+    its sponsored message in a box, its view told once drawn, a click on
+    it told and its link shown in an alert;
     the pen pal's long chat scrolled up page by page to its first letter,
     then down again to its newest; Club Notices, a channel the account
     runs: a post sent;
@@ -445,6 +447,29 @@ def run(work, spec, transport):
         r.expect(got and got.endswith(" s4001 channel readonly"), "Falcon News opened: a channel, read-only")
         r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and "Spring's dates are out" in l and " in " in l, 30),
                  "a post pushed live, once the channel was read")
+        # its sponsored message (Telegram's terms 3.3): a box after the newest post, told once it is drawn;
+        # a click on it told too, and its link shown in an alert, which Return closes (OK)
+        for _ in range(60):
+            if any(l.startswith("ECHAT ad viewed ") for l in r.lines()):
+                break
+            time.sleep(0.5)
+        r.expect(any(l.startswith("ECHAT ad shown ") for l in r.lines()) and
+                 any(l.startswith("ECHAT ad viewed ") for l in r.lines()), "the sponsored message drawn, its view told")
+        time.sleep(2)
+        r.shot("5d0-sponsored")
+        at = [l for l in r.lines() if l.startswith("ECHAT ad at ")]
+        r.expect(at, "the sponsored box's place")
+        if at:
+            x, y = (int(v) for v in at[-1].split()[3:5])
+            r.click(x, y, os.path.join(r.shots, "5d0-sponsored.png"))
+            r.expect(r.wait(lambda l: l.startswith("ECHAT ad clicked "), 20), "a click on it told")
+            time.sleep(2)
+            r.shot("5d1-sponsored-alert")
+            r.key(RETURN)
+            r.expect(r.wait(lambda l: l.startswith("ECHAT ad alert "), 20) == "ECHAT ad alert 2", "its alert closed: OK")
+        calls = [c for c in standin.DCS.calls if c[0] in ("ad_view", "ad_click")]
+        r.expect(("ad_view", True) in calls and ("ad_click", True) in calls and
+                 calls.count(("ad_view", True)) == 1, "the stand-in told of one view and the click: %s" % calls)
         r.type("nope")
         r.key(RETURN)
         r.expect(r.wait(lambda l: l == "ECHAT sent", 4) is None, "nothing typed or sent in a channel the account reads")

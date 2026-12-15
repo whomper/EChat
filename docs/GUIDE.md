@@ -360,6 +360,13 @@ The chat's name is at the top, with "group" at the right for a group and
   "[Video]", "[GIF]", "[Audio]", "[File]", "[Location]", "[Contact]",
   "[Poll]" or "[Attachment]", with its caption, if any, under it.
 
+In a channel, Telegram shows sponsored messages, and EChat shows them as
+Telegram requires: one in a framed box after the newest post, marked
+**Sponsored**, with its sponsor, its words, its button and, in grey, who
+it is from. A click on it says where it leads; EChat can't open links,
+so the alert shows the link, with **Copy link** to put it on the
+clipboard. Groups and one-to-one chats have none.
+
 The newest messages show when the chat opens ("Loading..." until they
 come, or "The messages can't be asked for now." when the service isn't
 signed in). New messages come in as they are sent, and the chat follows

@@ -290,6 +290,15 @@ pages = [c for c in calls if c[0] == "dialogs"]
 first = [c for c in pages if c[1] is None]
 later = [c for c in pages if c[1] is not None]
 refused = [c for c in calls if c[0] in ("refused", "sent") and c[1:3] == ("c", 4001)]
+# the sponsored messages (terms 3.3): asked for the two channels only (one call at a time: Club Notices' when it is
+# opened again), Falcon News' viewed once and clicked once, Club Notices' none
+ads = sorted(c[1:] for c in calls if c[0] == "ads")
+seen = [c for c in calls if c[0] in ("ad_view", "ad_click")]
+ok_ads = ads == [("c", 4001), ("c", 4002)] and seen == [("ad_view", True), ("ad_click", True)]
+print("itest sponsored messages in channels: %s" % ("PASS" if ok_ads else "FAIL"))
+if not ok_ads:
+    print(ads, seen)
+bad += not ok_ads
 ok = (r.returncode == 0 and len(later) == 3 and len(first) == 2 and not refused and
       any(c[0] == "sent" and c[1:3] == ("c", 4002) for c in calls) and ("read", "c", 4001, 0) in calls)
 print("itest a long chat list, channels and a long chat paged: %s" % ("PASS" if ok else "FAIL"))

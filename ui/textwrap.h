@@ -22,10 +22,11 @@ static void add_line(long off, short len, u8 kind, u8 role)
 }
 
 /* a message's lines (theirs 'A', yours 'U') leave the time's columns at
-   the right free (TIMEW, echat.c); EChat's own pages have the width */
+   the right free (TIMEW, echat.c); a sponsored message's ('S') a column
+   more each side, inside its box; EChat's own pages have the width */
 static short wrap_width(u8 role)
 {
-	short w = role == 'U' || role == 'A' ? cols - TIMEW - 1 : cols;
+	short w = role == 'U' || role == 'A' ? cols - TIMEW - 1 : role == 'S' ? cols - TIMEW - 3 : cols;
 	return w < 8 ? 8 : w;
 }
 

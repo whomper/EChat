@@ -99,6 +99,9 @@ enum {
 					   keep data past the next poll without a copy: take_data */
 	ECN_EV_WAIT,			/* the network asks for a pause: seconds */
 	ECN_EV_ERROR,			/* text, for an alert; code the network's */
+	ECN_EV_AD,			/* a sponsored message for a channel (Telegram's terms 3.3), to
+					   show after its newest post marked "Sponsored": msg.chat,
+					   msg.id (the adapter's, for ad()), ad */
 	ECN_EV_PAGE			/* a page of a chat's messages (open, open_newer) has come
 					   whole, after its ECN_EV_MESSAGEs: msg.chat; ask which way
 					   (ECN_PAGE_...); code the messages it held, seconds the
@@ -136,6 +139,13 @@ typedef struct {
 enum { ECN_MSG_OUT = 1, ECN_MSG_READ = 2, ECN_MSG_EDITED = 4, ECN_MSG_SERVICE = 8, ECN_MSG_SENDING = 16 };
 enum { ECN_KIND_TEXT, ECN_KIND_PHOTO, ECN_KIND_OTHER };
 
+/* a sponsored message: UTF-8, valid until the next poll; "" where it has none */
+typedef struct {
+	const char *title, *text, *button;	/* its sponsor's name, its words, its button's */
+	const char *info;		/* sponsor_info and additional_info, for small print (a line each) */
+	const char *url;		/* where a click leads (a t.me link, a web address) */
+} ECN_AD;
+
 typedef struct {
 	int type;			/* ECN_EV_... */
 	int ask;			/* ECN_EV_SIGNIN */
@@ -147,6 +157,7 @@ typedef struct {
 	const unsigned char *data;	/* ECN_EV_PHOTO, valid until the next poll (unless taken:
 					   ECN_NET's take_data) */
 	long len;
+	ECN_AD ad;			/* ECN_EV_AD */
 } ECN_EVENT;
 
 /* ---------------- a network ---------------- */
@@ -206,7 +217,12 @@ typedef struct {
 	   core kept fewer than the chat has and dropped its newest end: they
 	   are asked for again as the user scrolls back down); NULL: none */
 	int (*open_newer)(ECN *n, const char *chat, const char *after, int count);
+	/* a sponsored message (ECN_EV_AD) shown on the screen (ECN_AD_VIEW,
+	   once) or clicked (ECN_AD_CLICK): told to the network, as its terms
+	   ask; NULL: the network has none */
+	int (*ad)(ECN *n, const char *chat, const char *id, int what);
 } ECN_NET;
+enum { ECN_AD_VIEW = 1, ECN_AD_CLICK = 2 };
 enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };
 
 /* calls answer 0 when the work started, or one of these */

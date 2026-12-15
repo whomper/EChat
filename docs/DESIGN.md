@@ -14,7 +14,7 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 | 2 | The UI | The window as in 5.1; the menus, viewer, sign-in, Settings and notices as designed |
 | 3 | 2FA on a Direct connection | On the Atari in slices with the progress bar and Stop; where a Gateway is set, "On the Gateway (seconds)" is offered |
 | 4 | The DH exponent | 320 bits (the hub's call: how it is made); full length one constant away |
-| 5 | Channels | Out of phase 1; then in, listed and read, written in where the account may post (decided 15 Dec 2026). Telegram's sponsored messages (terms 3.3, section 6) are not shown yet: open |
+| 5 | Channels | Out of phase 1; then in, with Telegram's sponsored messages (decided 15 Dec 2026): listed and read, written in where the account may post, a channel's sponsored message shown in a box marked "Sponsored" after its newest post, its view and clicks reported (terms 3.3, section 6). Reporting one (`can_report`, "Why this ad?") is open |
 | 6 | The Gateway | Port 8880 and TDLib on the Pi approved; the Pi keeps the session as in 4.4 and 4.5; the hub writes G 7.3's MTProto exception for `chat` when the service is built |
 | 7 | QR sign-in | Yes, beside phone and code |
 | 8 | Order | **Direct first, then the Gateway.** The first release is Falcon/TT/CT6x only; the ST waits for the Gateway release |
@@ -796,7 +796,7 @@ of its own. The mockups show no Hebrew characters; the program shows Hebrew as t
 | 2.3 | No "Telegram" in the app's title (unless "Unofficial" goes right before it) | EChat (section 1) |
 | 2.4 | No official Telegram logo | Our own icon (section 1) |
 | 3.1–3.2 | Any monetisation stated | None, which the README says |
-| 3.3 | An app that shows **channel** content must show the official **sponsored messages** | **Decision 5.** Either channels are left out of phase 1, so the list shows no channels (recommended, simplest), or they are shown read-only with `messages.getSponsoredMessages`, a "Sponsored" box, `viewSponsoredMessage` and `clickSponsoredMessage` (about 3 days) |
+| 3.3 | An app that shows **channel** content must show the official **sponsored messages** | **Decision 5** (decided 15 Dec 2026): channels are shown with them. `messages.getSponsoredMessages` once a broadcast channel is opened; the first one in a framed box marked "Sponsored" after the newest post (its title, words, button and the sponsor's small print; its photo or media left out); `viewSponsoredMessage` once the box has been drawn on the screen; `clickSponsoredMessage` on a click, its link then shown in an alert with Copy link (no browser on the Atari). None in groups, supergroups or one-to-one chats. Open: reporting one (`reportSponsoredMessage`, `can_report`) |
 | 4.1–4.2 | Violations go to the developer's account, with 10 days to fix before access is cut | The owner's number receives notices. The hub learns of any at once |
 | The api_id page | Libraries are "strictly monitored". Flooding and spam get "banned forever". Accounts on unofficial clients are "automatically put under observation" | 3.6's discipline: no polling, one call of a kind at a time, FLOOD_WAIT honoured. Risk R1 |
 

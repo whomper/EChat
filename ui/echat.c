@@ -320,8 +320,18 @@ static char older_asked[ECN_ID];	/* its older messages asked for, before this on
    on its way: newer_wait, 2 once it has come); a message that comes past
    the end that went is left out (newer_missed: asked again) */
 static short chat_start, newer_cut, newer_wait, newer_missed;
+/* a channel's sponsored message (Telegram's terms 3.3; ECN_EV_AD): one, in
+   a box after the newest post, marked "Sponsored"; told to the service once
+   it has been drawn on the screen (drawn, then viewed) and when clicked */
+static struct {
+	short on, drawn, viewed;
+	char id[ECN_ID];
+	char title[ECN_NAME], text[256], button[40], info[160], url[160];
+} ad;
 static void more_chats(void);
 static void newer_msgs(void);
+static void draw_ad_row(short li, short y);
+static void ad_click(void);
 static char newer_asked[ECN_ID];
 /* replying (5.1): to this message of the open chat, its sender's name */
 static char reply_id[ECN_ID], reply_name[ECN_NAME];
@@ -1511,6 +1521,35 @@ static short sender_pen(const char *name, short n)
 	return tos_pen[six[h % 6]];
 }
 
+/* a row of the sponsored message's box (5.1): framed, on the light grey
+   of a photo's place (white with fewer colours), its words a column in;
+   the box's first and last rows hold its top and bottom edges */
+static void draw_ad_row(short li, short y)
+{
+	LINE *l = &lines[li];
+	short x1 = tx + cw / 2, x2 = tx + (cols - TIMEW - 1) * cw - cw / 2;
+	short first = li == 0 || lines[li - 1].role != 'S', last = li + 1 >= nlines || lines[li + 1].role != 'S';
+	short y1 = first ? y + ch / 2 : y, y2 = last ? y + ch / 2 : y + ch - 1, n = l->len, type = l->kind & L_TYPE;
+	if (ncolors >= 16 && y2 - (last ? 1 : 0) >= y1 + (first ? 1 : 0))
+		fill(x1 + 1, y1 + (first ? 1 : 0), x2 - 1, y2 - (last ? 1 : 0), tos_pen[8]);	/* light grey */
+	line(x1, y1, x1, y2, 1);
+	line(x2, y1, x2, y2, 1);
+	if (first)
+		line(x1, y1, x2, y1, 1);
+	if (last)
+		line(x1, y2, x2, y2, 1);
+	if (n > cols - TIMEW - 3)
+		n = cols - TIMEW - 3;
+	if (n > 0)
+		text(tx + cw, y, tb + l->off, n, type == L_BOLD ? 1 : type == L_GREY ? 2 : 0, 1);
+	if (!ad.drawn && ad.on) {
+		ad.drawn = 1;	/* (told to the service after the drawing: net_turn) */
+		NF_LINE("ECHAT ad shown %s\n", ad.id);
+	}
+	if (li > 0 && lines[li - 1].role == 'S' && (li < 2 || lines[li - 2].role != 'S'))
+		NF_LINE("ECHAT ad at %d %d\n", (x1 + x2) / 2, y + ch / 2);	/* ("Sponsored": the rigs' click) */
+}
+
 /* the row's ground already filled white with its neighbours' (draw_text):
    draw_row doesn't fill it again */
 static short row_filled;
@@ -1537,6 +1576,10 @@ static void draw_row(short r, short li, short y, short col)
 		return;
 	l = &lines[li];
 	x = tx;
+	if (l->role == 'S') {
+		draw_ad_row(li, y);
+		return;
+	}
 	if ((l->kind & L_TYPE) == L_HEADER) {
 		/* a group's sender over their run (5.1): bold, in one of six
 		   colours by the name, underlined where there are too few */
@@ -4732,6 +4775,37 @@ static void render_pane(void)
 			para(mk, 2, "", 0);
 		m->end = tlen;
 	}
+	if (ad.on && cur_channel && !newer_cut) {
+		/* the sponsored message after the newest post (Telegram's terms
+		   3.3): its box's top edge, "Sponsored", the sponsor, its words,
+		   its button, the small print, the bottom edge */
+		char sm[3], bt[48];
+		const char *p, *e;
+		para("", 0, "", 0);
+		sm[0] = MK_ROLE;
+		sm[1] = 'S';
+		para(sm, 2, "", 0);
+		sm[2] = MK_BOLD;
+		para(sm, 3, "Sponsored", 9);
+		if (ad.title[0])
+			para(sm, 3, ad.title, strlen(ad.title));
+		for (p = ad.text; *p; p = *e ? e + 1 : e) {
+			for (e = p; *e && *e != '\n'; e++)
+				;
+			para(sm, 2, p, e - p);
+		}
+		if (ad.button[0]) {
+			snprintf(bt, sizeof(bt), "[ %s ]", ad.button);
+			para(sm, 3, bt, strlen(bt));
+		}
+		sm[2] = MK_GREY;
+		for (p = ad.info; *p; p = *e ? e + 1 : e) {	/* the sponsor's small print, a line each */
+			for (e = p; *e && *e != '\n'; e++)
+				;
+			para(sm, 3, p, e - p);
+		}
+		para(sm, 2, "", 0);
+	}
 	rewrap_all();
 	if (follow || top_m < 0 || (k = find_msg(top_id)) < 0)
 		top_line = nlines - rows;
@@ -4870,6 +4944,20 @@ static void net_event(short i, const ECN_EVENT *ev)
 	case ECN_EV_DELETED:
 		if (open)
 			delete_msg(ev->msg.id);
+		break;
+	case ECN_EV_AD:			/* the open channel's sponsored message: one, after its newest post */
+		if (!open || !cur_channel || ad.on)
+			break;
+		strlcpy_(ad.id, ev->msg.id, sizeof(ad.id));
+		to_atari(ev->ad.title, ad.title, sizeof(ad.title), 0);
+		to_atari(ev->ad.text, ad.text, sizeof(ad.text), 1);
+		to_atari(ev->ad.button, ad.button, sizeof(ad.button), 0);
+		to_atari(ev->ad.info, ad.info, sizeof(ad.info), 1);
+		to_atari(ev->ad.url, ad.url, sizeof(ad.url), 0);
+		ad.on = 1;
+		ad.drawn = ad.viewed = 0;
+		pane_due = 1;
+		NF_LINE("ECHAT ad %s %s\n", cur_id, ad.id);
 		break;
 	case ECN_EV_PAGE:		/* a page of the open chat's messages came whole */
 		if (!open)
@@ -5616,6 +5704,11 @@ static void net_turn(void)
 		}
 	}
 	new_in = 0;
+	if (ad.on && ad.drawn && !ad.viewed && cur_svc >= 0 && svc[cur_svc].acct && svc[cur_svc].net->ad) {
+		ad.viewed = 1;		/* drawn on the screen: told once (terms 3.3) */
+		if (svc[cur_svc].net->ad(svc[cur_svc].acct, cur_id, ad.id, ECN_AD_VIEW) == ECN_OK)
+			NF_LINE("ECHAT ad viewed %s\n", ad.id);
+	}
 	if (more_due && list_top + list_rows >= nitems)
 		more_chats();		/* a page was on its way: the next one, while the list's end is in view */
 	if (newer_cut && !newer_wait && !pane_due && at_bottom())
@@ -6266,6 +6359,7 @@ static void open_item(short i)
 	cur_channel = it->channel;
 	cur_readonly = it->readonly;
 	chat_start = newer_cut = newer_wait = newer_missed = 0;
+	ad.on = ad.drawn = ad.viewed = 0;
 	newer_asked[0] = 0;
 	strlcpy_(chat_title, it->label, sizeof(chat_title));
 	clear_text();
@@ -6298,6 +6392,36 @@ static void older_msgs(void)
 	strcpy(older_asked, msgs[0].id);
 	if (svc[cur_svc].net->open(svc[cur_svc].acct, cur_id, msgs[0].id, 40) == ECN_OK)
 		NF_LINE("ECHAT older %s %s\n", cur_id, msgs[0].id);
+}
+
+/* a click on the sponsored message: told to the service (terms 3.3),
+   then where it leads, which EChat can't open (no browser): in an alert,
+   with Copy link (the family's clipboard) */
+static void ad_click(void)
+{
+	char t[ECN_NAME + 200], u[200];
+	short i, k = 0, b;
+	if (!ad.on || cur_svc < 0 || !svc[cur_svc].acct)
+		return;
+	if (svc[cur_svc].net->ad && svc[cur_svc].net->ad(svc[cur_svc].acct, cur_id, ad.id, ECN_AD_CLICK) == ECN_OK)
+		NF_LINE("ECHAT ad clicked %s\n", ad.id);
+	/* the link in lines of 30 (an alert's), the alert's own marks left out */
+	for (i = 0; ad.url[i] && k < (short)sizeof(u) - 2; i++) {
+		if (i && i % 30 == 0)
+			u[k++] = '|';
+		u[k++] = strchr("|[]", ad.url[i]) ? ' ' : ad.url[i];
+	}
+	u[k] = 0;
+	snprintf(t, sizeof(t), "%s", ad.title[0] ? ad.title : "Sponsored");
+	for (i = 0; t[i]; i++)
+		if (strchr("|[]", t[i]))
+			t[i] = ' ';
+	flush_dirty();
+	b = alert(2, "[1][%.30s|EChat can't open links. It goes to:|%s][Copy link| OK ]", t, u[0] ? u : "-");
+	NF_LINE("ECHAT ad alert %d\n", b);
+	if (b == 1)
+		say_notice(clip_put(ad.url, strlen(ad.url)) ? "Copied to the clipboard." : "Not copied");
+	dirty |= D_ALL;
 }
 
 /* scrolled down to the end of what is kept, its newest end gone: the
@@ -7419,6 +7543,11 @@ static void handle_click(short mx, short my)
 	}
 	if (send_x0 >= 0 && mx >= send_x0 && mx <= send_x1 && my >= send_y0 && my <= send_y1) {
 		submit();		/* the Send button */
+		return;
+	}
+	if (my >= ty && my < ty + rows * ch && top_line + (my - ty) / ch < nlines &&
+	    lines[top_line + (my - ty) / ch].role == 'S') {
+		ad_click();	/* the sponsored message's box or its button */
 		return;
 	}
 	if (my >= ty && my < ty + rows * ch && top_line + (my - ty) / ch < nlines &&

@@ -68,6 +68,11 @@ upload.getCdnFile
 upload.getCdnFileHashes
 upload.reuploadCdnFile
 
+# a channel's sponsored messages (Telegram's terms 3.3)
+messages.getSponsoredMessages
+messages.viewSponsoredMessage
+messages.clickSponsoredMessage
+
 # a chat's settings: mute, pin
 account.updateNotifySettings
 messages.toggleDialogPin

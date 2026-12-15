@@ -230,6 +230,8 @@ HISTORY = {
     ("c", 4001): [(14, 0, False, 900, "The new accelerator ships in spring", 0)],
     ("c", 4002): [(15, 0, True, 1100, "The next meeting is on Friday", 0)],
 }
+# Falcon News' sponsored message (Telegram's terms 3.3): its random_id, which views and clicks name
+AD_RANDOM_ID = bytes(range(1, 17))
 # many(n): the account's list made long (the paging's tests): n quiet chats of made-up people, each older
 # than the last, and a pen pal's chat of LONG_N messages (the history's paging); many(0) takes them out
 MANY_PEOPLE = {}
@@ -1150,6 +1152,30 @@ class Session:
             user = (i32(C["user"]) + i32(1 << 0 | 1 << 1 | 1 << 2 | 1 << 10) + i32(0) + i64(a["id"]) +
                     i64(0x5eed) + tlbytes(a["first"].encode()) + tlbytes(a["last"].encode()))
             self.result(mid, i32(C["auth_authorization"]) + i32(0) + user)
+        elif cid == 0x3d6ce850:         # messages.getSponsoredMessages: Falcon News has one, Club Notices none
+            flags = r.int()
+            try:
+                kind, pid = read_input_peer(r)
+            except PeerInvalid as e:
+                self.error(mid, 400, str(e))
+                return
+            if flags & 1:
+                r.int()                 # msg_id
+            self.dc.calls.append(("ads", kind, pid))
+            if (kind, pid) != ("c", CHANNEL[0]):
+                self.result(mid, i32(0x1839490f))      # messages.sponsoredMessagesEmpty
+                return
+            ad = (i32(0x7dbf8673) + i32(1 << 7 | 1 << 8) + tlbytes(AD_RANDOM_ID) + tlbytes(b"https://t.me/falcon_parts") +
+                  tlbytes(b"Falcon Parts") + tlbytes(b"Cases, fans and memory for your Falcon, sent from our shop.") +
+                  tlbytes(b"View channel") + tlbytes(b"Advertiser: Falcon Parts Ltd") +
+                  tlbytes(b"Paid for by the sponsor"))
+            self.result(mid, i32(0x9aa4ce9f) + i32(0) + vec([ad]) + vec([]) + vec([]))
+        elif cid in (0x269e3643, 0x8235057e):  # messages.viewSponsoredMessage, clickSponsoredMessage
+            if cid == 0x8235057e:
+                r.int()                 # flags
+            rid = r.bytes()
+            self.dc.calls.append(("ad_view" if cid == 0x269e3643 else "ad_click", rid == AD_RANDOM_ID))
+            self.result(mid, i32(C["boolTrue"]))
         elif cid == 0xcc104937:         # channels.readHistory: a channel read; Falcon News posts again a second later
             if r.int() != 0xf35aec28:
                 raise ValueError("an InputChannel the stand-in doesn't know")
