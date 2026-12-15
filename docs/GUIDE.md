@@ -68,7 +68,7 @@ sign in again.
 
 EChat signs in to each service you switch on in **Options >
 Settings...** ([Settings](#settings)). Telegram is switched on unless
-you untick it. Once the connection is up (the status line says
+you untick it. Once the connection is up (the status bar says
 "Online"), EChat asks for the first step in a dialog titled **Sign in to
 Telegram**. Each step answers Telegram's question; Telegram decides
 which comes next.
@@ -158,20 +158,20 @@ Falcon expect about 25 minutes, less on a TT or an accelerated Falcon.
 A dialog shows it while it runs: "Checking your password... 12%", then,
 once EChat has seen how fast it goes, the time left ("Checking your
 password... 23 min left"), the family's progress bar, and **Stop**.
-The status line says the same. When it is done Telegram is asked, the
+The status bar says the same. When it is done Telegram is asked, the
 dialog closes, and EChat is signed in, or says "Telegram: that password
 isn't right." and asks again. **Stop** (also Return, Esc or Undo) ends
 the check, and the password is asked again.
 
 ### Signed in
 
-The status line says "Signed in" and the chat list fills. EChat keeps
+The status bar says "Signed in" and the chat list fills. EChat keeps
 the sign-in: the next start finds itself signed in without asking.
 
 ### When Telegram asks you to wait
 
 Telegram limits how often a number may ask for codes. When it says so,
-the status line shows "Telegram asks for a pause: 42 s" until the time
+the status bar shows "Telegram asks for a pause: 42 s" until the time
 is up, and no sign-in dialog is shown meanwhile. When the pause is over,
 the dialog Telegram was at (the number, the code or the password) comes
 back by itself. A pause longer than five minutes is said in an alert as
@@ -214,7 +214,7 @@ TLS server is in between.
 ### The key, made once
 
 The first time EChat connects to one of Telegram's data centres, the
-Atari and Telegram make a key together: the status line says "Making
+Atari and Telegram make a key together: the status bar says "Making
 this Atari's key with Telegram (once)...". It is long work for an Atari,
 done in small pieces so that the window stays usable. The key is then
 kept, encrypted, in EChat's folder (`TGKEY1.DAT` to `TGKEY5.DAT`, one
@@ -239,7 +239,7 @@ use it only when TCP doesn't get through.
 
 One window, titled EChat ("EChat (3)" while chats have 3 unread
 messages, muted chats not counted): the chat list on the left, the open
-chat on the right, the reply line under the chat, and the status line at the
+chat on the right, the reply line under the chat, and the status bar at the
 bottom left. Drag the line between the list and the chat to make the
 list wider or narrower (EChat keeps the width), and **View > Hide chat
 list** (Shift+^S) gives the chat the whole window; the item then reads
@@ -444,7 +444,7 @@ opens once it has come; the title is as before once it is saved.
 **File > Send photo...** (^T) opens the family's file dialog on JPEG and
 PNG files (it opens in the folder you last sent from). Pick one and
 press **Send**. What is in the reply line goes with it as its caption,
-and the line empties. The status line follows it ("Sending the photo:
+and the line empties. The status bar follows it ("Sending the photo:
 12 KB of 30 KB", then "Photo sent"), and the photo shows in the chat
 once the service has it. A photo over 10 MB is refused: "That photo is
 over 10 MB: EChat sends photos of up to 10 MB. Pick a smaller one."
@@ -675,7 +675,7 @@ EChat again, wait a minute and look in `ECHAT.LOG`:
 
 Telegram's alerts start with "Telegram:". Most say what went wrong and
 what to do. When the connection is lost, the alert says why once, and
-the status line says "Offline: trying again in 1 s", then "Connecting to
+the status bar says "Offline: trying again in 1 s", then "Connecting to
 Telegram...": EChat connects again by itself, waiting longer after each
 try (up to a minute), and goes on where it was, signed in. To try at
 once, untick Telegram in Settings > Services, press OK, then tick it
