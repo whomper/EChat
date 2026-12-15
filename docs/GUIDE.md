@@ -671,6 +671,9 @@ EChat again, wait a minute and look in `ECHAT.LOG`:
   answered instead. EChat then uses `TRANSPORT=http` by itself until it
   quits ("HTTP on port 80 from now on"); put it in
   [ECHAT.INF](#echatinf) to start that way.
+- "our clock is off by ... s: Telegram's taken": the Atari's clock (or
+  `TZ`) doesn't give UTC; EChat goes by Telegram's time and carries on.
+  Messages' times show right once the clock and `TZ` are set.
 - "key exchange 1/4" with no "2/4" after it: the data centre didn't take
   the first step: send the log in with a report.
 

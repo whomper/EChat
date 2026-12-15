@@ -488,6 +488,17 @@ static void send_again(CONN *c, uint64_t bad)
 			send_msg(c, req_body(&c->req[i]), c->req[i].n, 1, &c->req[i].id, &c->req[i].cid);
 }
 
+/* a new session, the requests still waiting sent again in it */
+static void session_again(CONN *c)
+{
+	int i;
+	mtp_new_session(&c->m);
+	c->nack = 0;
+	for (i = 0; i < REQS; i++)
+		if (c->req[i].kind != R_NONE && c->req[i].n)
+			send_msg(c, req_body(&c->req[i]), c->req[i].n, 1, &c->req[i].id, &c->req[i].cid);
+}
+
 static REQ *answered(CONN *c, uint64_t id)
 {
 	int i;
@@ -2055,6 +2066,8 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 static void handle_body(ECN *n, CONN *c, const unsigned char *d, size_t len, uint64_t msg_id, uint32_t seq, int depth)
 {
 	TLR r;
+	if (!len)
+		return;		/* (the session before this one's: let go, mtp_open_step) */
 	tlr_init(&r, d, len);
 	handle(n, c, &r, msg_id, seq, depth);
 }
@@ -2221,13 +2234,30 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 		break;
 	}
 	case TL_bad_msg_notification: {
-		uint64_t bad = tlr_long(r);
+		tlr_long(r);		/* the message refused: all that waits goes again (session_again) */
 		uint32_t code;
 		tlr_int(r);
 		code = tlr_int(r);
-		if (code == 16 || code == 17) {		/* our clock: the server's, from its msg_id */
-			c->m.time_offset = (int64_t)(msg_id >> 32) - n->h->now();
-			send_again(c, bad);
+		if (code == 16 || code == 17 || code == 32 || code == 33) {
+			/* our clock (16, 17: the server's, from its msg_id), or the
+			   messages' count (32, 33) after messages refused so: a new
+			   session, and what waits sent again in it. (Sent again in
+			   the old one, their count had gone on past the refused
+			   ones', 33 for each, for good: EChat 0.3 on an Atari whose
+			   clock was behind) */
+			char t[80];
+			if (code == 16 || code == 17) {
+				int64_t was = c->m.time_offset;
+				mtp_set_offset(&c->m, (int64_t)(msg_id >> 32) - n->h->now());
+				snprintf(t, sizeof t, "our clock is off by %ld s: Telegram's taken, a new session",
+					 (long)-c->m.time_offset);
+				if (c->m.time_offset != was)
+					say(n, t);
+			} else {
+				snprintf(t, sizeof t, "bad_msg_notification %lu: a new session", (unsigned long)code);
+				say(n, t);
+			}
+			session_again(c);
 		} else {
 			char t[60];
 			snprintf(t, sizeof t, "bad_msg_notification %lu", (unsigned long)code);

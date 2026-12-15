@@ -67,6 +67,7 @@ typedef struct {
 	uint64_t auth_key_id;
 	int have_key;
 	uint64_t salt, session_id;
+	uint64_t old_session_id;		/* the session before (mtp_new_session): its answers let go */
 	int64_t time_offset;		/* the server's time minus ours */
 	uint64_t last_msg_id;
 	uint32_t content_sent;		/* content-related messages sent this session (seq_no) */
@@ -164,6 +165,8 @@ int mtp_seal_step(MTP *m, size_t bytes);
 void mtp_seal_cancel(MTP *m);
 /* a new msg_id now (for the caller's containers) */
 uint64_t mtp_msg_id(MTP *m);
+/* the server's time minus ours, learnt: the msg_ids from here on by it */
+void mtp_set_offset(MTP *m, int64_t offset);
 
 /* exposed for the tests */
 int mtp_factor(uint64_t pq, uint32_t *p, uint32_t *q);

@@ -14,6 +14,7 @@
  * (99966 2 xxxx, DC 2's), a wrong code first, then the right one (22222), a
  * name if the account is new; the second start finds itself signed in. The transport is MTProto's HTTP one by default (this container
  * passes only HTTP); MTPLIVE_TRANSPORT=tcp tries the TCP one.
+ * MTPLIVE_KEYONLY with MTPLIVE_KEPT=1 goes on to the kept key's start too.
  * usage: mtplive [DC_IP]   (default: test DC 2, 149.154.167.40)
  * Built with -DTG_STANDIN (build/itest_live) and MTPLIVE_STANDIN=1 it runs
  * against tests/standin's stand-in DC at DC_IP:PORT (make itest).
@@ -41,6 +42,9 @@ static unsigned long ms_now(void)
 
 static int64_t now_s(void)
 {
+	/* MTPLIVE_CLOCK_OFF=s: a clock that is off (an Atari's in local time) */
+	if (getenv("MTPLIVE_CLOCK_OFF"))
+		return (int64_t)time(0) + strtol(getenv("MTPLIVE_CLOCK_OFF"), 0, 10);
 	return (int64_t)time(0);
 }
 
@@ -230,7 +234,7 @@ static int run(const char *what, unsigned long limit_ms)
 				printf("  status (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				out_seen += out_asked && !strcmp(ev.text, "Signed out");
 				online |= !strcmp(ev.text, "Online");
-				if (online && getenv("MTPLIVE_KEYONLY")) {	/* the key made and the session up: no more */
+				if (online && getenv("MTPLIVE_KEYONLY") && !getenv("MTPLIVE_KEPT")) {	/* the key made and the session up: no more */
 					printf("key only: online, nothing asked of an account\n");
 					exit(0);
 				}

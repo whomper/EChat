@@ -196,7 +196,7 @@ C = dict(
     msg_container=0x73f1f8dc, rpc_result=0xf35c6d01, rpc_error=0x2144ca19, msgs_ack=0x62d6b459,
     new_session_created=0x9ec20908, get_future_salts=0xb921bd04, future_salts=0xae500895,
     future_salt=0x0949d9dc, ping=0x7abe77ec, ping_delay_disconnect=0xf3427b8c, pong=0x347773c5,
-    http_wait=0x9299359f, bad_server_salt=0xedab447b, invokeWithLayer=0xda9b0d0d,
+    http_wait=0x9299359f, bad_server_salt=0xedab447b, bad_msg_notification=0xa7eff811, invokeWithLayer=0xda9b0d0d,
     initConnection=0xc1cd5ea9, auth_sendCode=0xa677244f, auth_signIn=0x8d52a951, auth_signUp=0xaac7b717,
     codeSettings=0xad253d78, auth_sentCode=0x5e002502, auth_sentCodeTypeApp=0x3dbb5986,
     auth_authorization=0x2ea2c0d4, auth_authorizationSignUpRequired=0x44747e9a, user=0xb1b8cc83,
@@ -605,7 +605,13 @@ class DC:
             self.salts[kid] = struct.unpack("<Q", os.urandom(8))[0]
             self.calls.append(("salt_changed", mid))
             log("the salt changed at a file's part")
-        if salt != self.salts[kid]:
+        t, now = mid >> 32, int(time.time())
+        if t > now + 30 or t < now - 300:
+            # a client clock off (an Atari's in local time): refused as Telegram's are, 17 too high, 16 too low
+            s.out.append((True, i32(C["bad_msg_notification"]) + i64(mid) + i32(seq) + i32(17 if t > now else 16)))
+            self.calls.append(("clock_refused", t - now))
+            log("a msg_id %+d s off: bad_msg_notification" % (t - now))
+        elif salt != self.salts[kid]:
             s.out.append((True, i32(C["bad_server_salt"]) + i64(mid) + i32(seq) + i32(48) + i64(self.salts[kid])))
             log("bad salt: bad_server_salt")
         else:

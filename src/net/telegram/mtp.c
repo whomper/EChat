@@ -99,6 +99,7 @@ void mtp_init(MTP *m, int dc, int test)
 
 void mtp_new_session(MTP *m)
 {
+	m->old_session_id = m->session_id;	/* its answers on their way are let go */
 	mtp_random(&m->session_id, 8);
 	m->content_sent = 0;
 	mtp_seal_cancel(m);		/* the old session's messages: theirs no more */
@@ -414,7 +415,7 @@ static int k_dhparams(MTP *m, MTP_KEYJOB *j, TLR *r)
 	memcpy(j->g_a + 256 - gl, gp, gl);
 	if (!dh_in_range(j->g_a, mtp_dh_prime))
 		return fail(m, "g_a is out of the safe range");
-	m->time_offset = j->server_time - m->now();
+	mtp_set_offset(m, j->server_time - m->now());
 	return 0;
 }
 
@@ -763,7 +764,7 @@ int mtp_open_step(MTP *m, size_t bytes, unsigned char **body, size_t *n)
 	unsigned char msg_key_large[32], last[16], *p, *plain;
 	size_t k, len;
 	uint32_t dlen, seq;
-	uint64_t id;
+	uint64_t id, sid;
 	int wrong;
 	TLR r;
 	if (!x->on)
@@ -801,8 +802,14 @@ int mtp_open_step(MTP *m, size_t bytes, unsigned char **body, size_t *n)
 		return fail(m, "a message whose msg_key is wrong");
 	tlr_init(&r, plain, len);
 	tlr_long(&r);					/* the salt: the server's, not checked */
-	if (tlr_long(&r) != m->session_id)
-		return fail(m, "a message for another session");
+	sid = tlr_long(&r);
+	if (sid != m->session_id) {
+		if (!sid || sid != m->old_session_id)
+			return fail(m, "a message for another session");
+		*body = plain;		/* the session before this one's: let go */
+		*n = 0;
+		return 1;
+	}
 	id = tlr_long(&r);
 	seq = tlr_int(&r);
 	dlen = tlr_int(&r);
@@ -822,4 +829,19 @@ int mtp_open(MTP *m, unsigned char *buf, size_t len, unsigned char **body, size_
 	if (mtp_open_begin(m, buf, len))
 		return -1;
 	return mtp_open_step(m, len, body, n) == 1 ? 0 : -1;
+}
+
+/* the server's time learnt (the key exchange's server_time, a
+   bad_msg_notification 16/17's msg_id): the ids from here on by it. The
+   ids are made to rise (mtp_msg_id), so those made by a clock that was
+   ahead (an Atari's in local time, hours ahead of UTC) would have kept
+   every id after them as far ahead: Telegram refused each (17, too high)
+   and each was sent again, for good (EChat 0.3) */
+void mtp_set_offset(MTP *m, int64_t offset)
+{
+	uint64_t base;
+	m->time_offset = offset;
+	base = (uint64_t)(m->now() + offset) << 32;
+	if (m->last_msg_id > base)
+		m->last_msg_id = base;
 }
