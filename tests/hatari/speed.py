@@ -34,7 +34,8 @@ does. For each machine:
     Return on SEND\\PHOTO.JPG, a JPEG of our own in three 32 KB parts): its
     turns are those until the status says "Photo sent", each part sealed
     and sent (the sent photo's own download and decode after it are the
-    row after).
+    row after). Last, a channel opened (Falcon News): its posts, and its
+    sponsored message's box drawn as its own row.
 Where a row's time goes: common/tests/speed/gemprof.py, or Hatari's
 profiler as the family's speed.py says, with build/atari/aprof/echat.elf.
 Screenshots of each step are left in WORK/MACHINE/shots.
@@ -355,7 +356,6 @@ def run(work, spec, display, port):
             new = ru.since(at)
             cut = new.find("ECHAT status Photo sent")
             if cut >= 0 and r.results[-1][0].endswith(": its turns"):
-                import re
                 up = [int(g) for g in re.findall(r"AESGAP (\d+) ms", new[:cut])][1:]
                 gaps = re.findall(r"AESGAP (\d+) ms ([^\r\n]*)", new[cut:])
                 after = [int(g) for g, tag in gaps if tag != REDRAW_TAG]
@@ -366,6 +366,26 @@ def run(work, spec, display, port):
                 r.results.append(("the sent photo shown: the redraw", max(redraw) if redraw else 0, speed.WINDOW))
         else:
             ru.faults.append("Send photo: the service can't send photos")
+        # a channel, last so that the rows before it stay as they were: Falcon News (Tab, the frame on
+        # Dana's row; Down; Return), its posts, then its sponsored message's box (Telegram's terms 3.3)
+        # drawn once the stand-in's answer has come, and its view told. The box's drawing, a turn of its
+        # own after the answer, is a row of its own (the turns from the "ECHAT ad" line on)
+        r.key("Tab")
+        r.key("Down")
+        r.still()
+        at = ru.size()
+
+        def open_channel():
+            r.key("Return")
+            ru.wait(at, lambda l: l.startswith("ECHAT ad viewed "), 60)
+        ru.row("a channel opened", speed.WINDOW, open_channel,
+               lambda new, b, a: None if any(l.startswith("ECHAT open") and " s4001 channel" in l for l in new.splitlines())
+               and any(l.startswith("ECHAT ad viewed ") for l in new.splitlines()) else "Falcon News and its box not shown")
+        new = ru.since(at)
+        cut = new.find("ECHAT ad s4001")
+        if cut >= 0:
+            box = [int(g) for g in re.findall(r"AESGAP (\d+) ms", new[cut:])]
+            r.results.append(("a channel opened: its Sponsored box drawn", max(box) if box else 0, speed.WINDOW))
         bad = r.report()
         for what, ms in ru.loads:
             print("  load  PIC.OVL's first load (%s): %d ms, one stretch of its own, as every overlay's first load"
