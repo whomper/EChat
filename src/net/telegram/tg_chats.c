@@ -10,7 +10,9 @@
 
 int tg_peers_init(TG_PEERS *ps, int max)
 {
-	ps->p = calloc((size_t)max, sizeof *ps->p);
+	/* not cleared: each peer is when it is put in (put); 800 cleared at
+	   the start were some 10 ms of a stock Falcon's */
+	ps->p = malloc((size_t)max * sizeof *ps->p);
 	ps->n = 0;
 	ps->max = ps->p ? max : 0;
 	return ps->p ? 0 : -1;
