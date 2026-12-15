@@ -12,8 +12,9 @@ ST here. XDISPLAY (the environment) names the display, else :93.
 
 It drives build/atari/aprof/ECHAT.PRG (make -C atari speed: ECHATT.PRG,
 the stand-in's build, with -DAES_PROFILE=20, laid out as ECHAT.PRG) against
-tests/standin's stand-in DC, served from this process, with 40 more chats
-of our own so that the list scrolls, over FAKESTNG's block transport (a
+tests/standin's stand-in DC, served from this process, with 38 more chats
+of our own so that the list scrolls (43 rows with the stand-in's own five,
+its two channels among them), over FAKESTNG's block transport (a
 network card's speed: machines.py network(block=True)); over the serial
 bridge every byte costs the Atari an interrupt, which no network card
 does. For each machine:
@@ -80,7 +81,7 @@ FIRST = ["Alma", "Ben", "Cleo", "Dov", "Eli", "Fay", "Gil", "Hana", "Ivo", "Jo"]
 LAST = ["Adler", "Brook", "Cole", "Dorn", "Ellis", "Frost", "Grey", "Hale"]
 
 
-def more_chats(n=40):
+def more_chats(n=38):
     """n chats of our own added to the stand-in's (made-up names, older than
     its own three, so those stay at the list's top)"""
     if any(p[0] == 2101 for p in standin.PEOPLE):

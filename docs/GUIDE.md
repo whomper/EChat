@@ -253,7 +253,8 @@ Its heading is **Chats**. Each chat is a row of two lines:
   time today, the day's name this week (Mon, Tue...), else the date
   (12/11);
 - its last message, with "You: " before yours and the sender's first
-  name before others' in a group.
+  name before others' in a group. A channel's last post has no name
+  before it.
 
 The marks on a row:
 
@@ -266,6 +267,14 @@ The marks on a row:
 
 Pinned chats come first, then the rest, newest first. A name too long
 for the row shows whole when the mouse rests on it.
+
+Groups, supergroups and channels (Telegram's broadcast channels) are in
+the list with your other chats.
+
+The list starts with your 50 newest chats. Scroll to its end (with the
+bar, or Down with the keys in the list) and the next 50 older ones are
+asked for and come in below, and so on until you have them all. The list
+holds up to 500 chats.
 
 Before EChat is connected the list says "Not connected"; signed in with
 no chats, "No chats yet".
@@ -329,14 +338,15 @@ EChat isn't online.
 
 ## A chat
 
-The chat's name is at the top, with "group" at the right for a group.
-Under it, the messages:
+The chat's name is at the top, with "group" at the right for a group and
+"channel" for a channel. Under it, the messages:
 
 - a heading for each day ("Today", "Yesterday", else "12 December
   2026"), centred;
 - their messages on the left and yours on the right;
 - in a group, the sender's name over each run of their messages, in one
-  of six colours (with 16 colours or more);
+  of six colours (with 16 colours or more); a channel's posts are on the
+  left, with no name over them;
 - each message's time in grey at the end of its last line, and after
   yours **one tick** (sent) or **two ticks** (read by the other side);
 - a reply starts with a grey line: an arrow, who wrote the message it
@@ -354,7 +364,13 @@ The newest messages show when the chat opens ("Loading..." until they
 come, or "The messages can't be asked for now." when the service isn't
 signed in). New messages come in as they are sent, and the chat follows
 them while you are at its end. Scrolled up to the top, EChat asks for
-the messages before the first one shown (40 at a time).
+the messages before the first one shown, 40 at a time, and they come in
+above without moving what you are reading; keep scrolling up and they
+keep coming, back to the chat's first message.
+
+A chat keeps 160 messages in memory. Far back in a long chat, the
+newest ones make room for the older ones; scroll back down and they are
+asked for again, 40 at a time, as you reach the end of what is shown.
 
 **Read:** once a chat's messages are in, EChat tells the service you
 have read them, and the chat's unread bar and count go. **Chat > Mark as
@@ -374,7 +390,10 @@ A right-click on a message opens its menu: **Reply** and **Copy text**
 
 The reply line is under the chat: "> " and "Write a message..." while it
 is empty ("Pick a chat on the left" while no chat is open), with a
-**Send** button at its right. Type, and press **Return** (or click
+**Send** button at its right. In a channel only its admins can post: in
+one you only read, the line is grey and says "Only the channel's admins
+can post.", and nothing you type goes in; in one you run, you write as
+in any chat. Type, and press **Return** (or click
 Send) to send. A long message wraps, and the line grows to four rows as
 you type; **Shift+Return** starts a new line in the message. The line
 empties, and your message shows in the chat, with its tick, once the
@@ -759,15 +778,11 @@ a photo didn't come (see [Photos](#photos)).
 EChat is being built. What it doesn't do yet:
 
 - **Through the Gateway**, and so on an ST or STE: later.
-- **Channels** (Telegram's broadcast channels) are left out of the chat
-  list: not in this phase. Groups and supergroups are in.
 - **Stickers, voice messages, videos and files** are only named ("[Voice
   message]"): they can't be played, shown or saved. The chat list shows
   "[Attachment]" for them.
-- **Messages kept:** a chat keeps its newest 160 messages in memory; older
-  ones asked for by scrolling up stop coming when that is full. The
-  chat list shows the 50 newest chats: Telegram is asked for more as
-  you scroll to the end, but this version gets the same 50 back.
+- **The chat list** holds up to 500 chats; older ones past that aren't
+  asked for.
 - **Two-step verification** isn't done on the Gateway yet.
 - **Emoji** and scripts the Atari's fonts don't have show as "?".
 - A **desk accessory**: not yet.

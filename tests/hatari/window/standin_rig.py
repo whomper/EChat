@@ -9,10 +9,17 @@ keyboard as a user would:
     a phone number, a wrong code (refused, asked again), the right
     one (22222), a new account's name;
   - the chat list's rows (Atari Club pinned with one unread; the broadcast
-    channel left out);
+    channels listed as channels), 126 chats in all (standin.many(120));
   - Ann's chat opened from the list, her messages and ours with the reply
     between them, a reply typed and sent, confirmed, and her answer pushed;
   - Dana's chat opened, her photo asked for as its box is drawn and shown;
+  - Falcon News, a channel the account only reads: "channel" in its header,
+    the reply line greyed and nothing typed into it, a post pushed live;
+    the pen pal's long chat scrolled up page by page to its first letter,
+    then down again to its newest; Club Notices, a channel the account
+    runs: a post sent;
+  - the list scrolled to its end, page after page, until all 126 chats
+    are in;
   - the API ID and API hash typed into Settings > Telegram, kept encrypted
     (TGAPI.DAT, not ECHAT.INF);
   - a second start finds itself signed in, the pair loaded;
@@ -215,6 +222,7 @@ def run(work, spec, transport):
     tcp, http = standin.serve()
     os.makedirs(work, exist_ok=True)
     standin.LOG = open(os.path.join(work, "standin.log"), "a")
+    standin.many(120)               # a long list (126 chats) and a long chat: their pages
     r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
     print("ECHATT on %s, %s to the stand-in" % (r.m.describe(), transport))
     r.start()
@@ -272,7 +280,11 @@ def run(work, spec, transport):
         r.shot("3-list")
         r.expect(any("Atari Club" in l and " 1 " in l for l in rows), "Atari Club's row, one unread")
         r.expect(any("Ann Levi" in l for l in rows), "Ann's row")
-        r.expect(not any("Falcon News" in l for l in rows), "the broadcast channel left out")
+        r.expect(any(" s4001 " in l and "Falcon News" in l for l in rows), "the broadcast channel listed")
+        r.expect(any(l.startswith("ECHAT chat s4001 channel readonly") for l in r.lines()),
+                 "Falcon News: a channel, read-only")
+        r.expect(any(l.startswith("ECHAT chat s4002 channel") and "readonly" not in l for l in r.lines()),
+                 "Club Notices: a channel the account may post in")
         # 3. Ann's chat: Tab gives the list the keys (DESIGN 5.2), Down moves its frame a row,
         # Return opens the chat and the keys go back to the reply line
         opened = None
@@ -306,9 +318,11 @@ def run(work, spec, transport):
         r.expect(any(l.startswith("ECHAT msg 4 in - [File]") for l in seen), "the club's file named: [File]")
         r.expect(any(l.startswith("ECHAT msg 7 in - [Voice message]") for l in seen),
                  "the club's voice message named: [Voice message]")
-        # scrolled up to the start (Clr/Home): the older messages asked for, before her first
+        # her chat's first page came short (3 of 40): its start, so scrolled up to the top (Clr/Home) nothing
+        # older is asked for (the pen pal's long chat below pages back)
+        r.expect(any(l == "ECHAT chat start u2001 9" for l in r.lines()), "her chat's start known: 9")
         r.key(0x47)
-        r.expect(r.wait(lambda l: l.startswith("ECHAT older u2001 9"), 20), "older messages asked for, before 9")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT older u2001"), 4) is None, "nothing older asked for")
         # Esc never empties the reply line (D46, WINDOWS 2.2; DESIGN 5.2): Shift+Delete does
         r.type("never sent")
         r.key(RETURN, shift=True)       # Shift+Return: a new line, the field two rows high (5.1)
@@ -415,6 +429,70 @@ def run(work, spec, transport):
                 r.expect(r.wait(lambda l: l == "ECHAT next window " + want, 20), "^W: the %s's window in front" % want)
             r.key(ESC)
             r.expect(r.wait(lambda l: l == "ECHAT viewer closed", 20), "Esc closed the viewer")
+        # 5b. channels and a long chat, down the list from Dana's: Falcon News (read-only), the pen pal's
+        # 400 letters, Club Notices (ours)
+        def open_next(cid):
+            got = None
+            for _ in range(8):
+                r.key(TAB)
+                r.key(DOWN)
+                r.key(RETURN)
+                got = r.wait(lambda l: l.startswith("ECHAT open"), 20)
+                if got and " %s" % cid in got:
+                    return got
+            return got
+        got = open_next("s4001")
+        r.expect(got and got.endswith(" s4001 channel readonly"), "Falcon News opened: a channel, read-only")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and "Spring's dates are out" in l and " in " in l, 30),
+                 "a post pushed live, once the channel was read")
+        r.type("nope")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT sent", 4) is None, "nothing typed or sent in a channel the account reads")
+        r.shot("5d-channel-readonly")
+        got = open_next("u2950")
+        r.expect(got and " u2950" in got, "the pen pal's chat opened")
+        r.wait(lambda l: l.startswith("ECHAT page u2950 newest"), 30)
+        start = None
+        for _ in range(14):             # Clr/Home: the top, older letters asked for, until the first
+            r.key(0x47)
+            got = r.wait(lambda l: l.startswith("ECHAT page u2950 ") or l.startswith("ECHAT chat start u2950"), 30)
+            start = [l for l in r.lines() if l.startswith("ECHAT chat start u2950")]
+            if start:
+                break
+        r.expect(start and start[-1].endswith(" 20001"), "scrolled up page by page to the first letter: %s" %
+                 (start[-1] if start else None))
+        r.shot("5e-long-chat-start")
+        newest = None
+        for _ in range(14):             # Shift+Clr/Home: the end, the newer letters asked for again
+            r.key(0x47, shift=True)
+            got = r.wait(lambda l: l.startswith("ECHAT page u2950 newer"), 30)
+            if got and int(got.split()[4]) < int(got.split()[6]):
+                newest = got
+                break
+        r.expect(newest and any(l.startswith("ECHAT msg 20400 ") for l in r.lines()[-200:]),
+                 "scrolled back down to the newest letter: %s" % newest)
+        got = open_next("s4002")
+        r.expect(got and got.endswith(" s4002 channel"), "Club Notices opened: a channel the account runs")
+        r.type("Notes from the Atari")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT sent", 30), "a post sent to it")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " out " in l and "Notes from the Atari" in l, 30),
+                 "and back, confirmed")
+        # 5c. the list scrolled to its end with the keys: the next chats asked for, page after page, to the end
+        r.key(TAB)
+        ended = None
+        for _ in range(160):
+            r.key(DOWN)
+            ls = r.lines()
+            if any(l.startswith("ECHAT list end ") for l in ls):
+                ended = [l for l in ls if l.startswith("ECHAT list end ")][-1]
+                break
+        ids = {l.split()[3] for l in r.lines() if l.startswith("ECHAT row ")}
+        mores = [l for l in r.lines() if l.startswith("ECHAT list more ")]
+        r.expect(ended and len(mores) >= 2 and len(ids) == len(standin.HISTORY),
+                 "the list scrolled to its end: %d chats in %d more pages (%s)" % (len(ids), len(mores), ended))
+        r.shot("5f-list-end")
+        r.key(ESC)
         # 6. the user's own API ID and API hash (DESIGN 4.6) typed into Settings > Telegram:
         # the stand-in's made-up pair; the window says only "set" or "not set"
         r.expect(any(l == "ECHAT api not set" for l in r.lines()), "no pair kept at the first start")
@@ -488,6 +566,7 @@ def run(work, spec, transport):
         r.shot("6-again")
     finally:
         r.stop()
+        standin.many(0)
     for n in r.notes:
         print("  " + n)
     print("  screenshots: %s" % r.shots)

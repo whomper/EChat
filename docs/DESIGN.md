@@ -14,7 +14,7 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 | 2 | The UI | The window as in 5.1; the menus, viewer, sign-in, Settings and notices as designed |
 | 3 | 2FA on a Direct connection | On the Atari in slices with the progress bar and Stop; where a Gateway is set, "On the Gateway (seconds)" is offered |
 | 4 | The DH exponent | 320 bits (the hub's call: how it is made); full length one constant away |
-| 5 | Channels | Out of phase 1 |
+| 5 | Channels | Out of phase 1; then in, listed and read, written in where the account may post (decided 15 Dec 2026). Telegram's sponsored messages (terms 3.3, section 6) are not shown yet: open |
 | 6 | The Gateway | Port 8880 and TDLib on the Pi approved; the Pi keeps the session as in 4.4 and 4.5; the hub writes G 7.3's MTProto exception for `chat` when the service is built |
 | 7 | QR sign-in | Yes, beside phone and code |
 | 8 | Order | **Direct first, then the Gateway.** The first release is Falcon/TT/CT6x only; the ST waits for the Gateway release |
@@ -207,7 +207,7 @@ Falcon030", system_version "TOS 4.04", app_version "x.y", lang "en", ...))`.
 | History | `messages.getHistory(peer, offset_id, limit 40)`, older pages on scrolling up |
 | Read | `messages.readHistory` (`channels.readHistory` for supergroups) when a chat is shown with the window on top. Read receipts are honest (terms 1.4) |
 | Send | `messages.sendMessage(peer, text, random_id, reply_to)`. A reply is `inputReplyToMessage`. Text up to 4096 characters, with no entities in phase 1. Our own message shows at once as *sending*, then ✓ |
-| Groups | Basic groups and supergroups: a sender's name over each message, joins and leaves as grey service lines. Channels: decision 5 |
+| Groups | Basic groups and supergroups: a sender's name over each message, joins and leaves as grey service lines. Channels (decision 5): posts with no sender, "channel" in the header, the reply line greyed where the account can't post |
 | Online status | `account.updateStatus(offline=false)` while the window is on top, and `true` on leaving or quitting (terms 1.4) |
 | Updates | Pushed on the open connection: `updates`, `updatesCombined`, `updateShort`, `updateShortMessage`, `updateShortChatMessage`, `updateShortSentMessage`, `updatesTooLong`. Kept state: **pts, qts, date, seq** (`updates.getState` the first time), plus a **pts for each supergroup** |
 | Gaps | A pts or seq that skips, `updatesTooLong`, or a start after a pause leads to `updates.getDifference(pts, date, qts)` until `difference`/`differenceEmpty`, with `differenceSlice` in a loop. For supergroups, `updates.getChannelDifference`, for the open chat only. The rest is fetched when the list shows it |

@@ -6,7 +6,8 @@ This page is where to pick the work up.
 
 - **The design:** `docs/DESIGN.md`, with the decisions of 10 Dec 2026.
   - The name is EChat.
-  - The window as designed; channels are out of phase 1; QR sign-in is in.
+  - The window as designed; QR sign-in is in. Channels, left out of phase 1 at first, are in (decided 15 Dec
+    2026), and so are older chats and older messages as you scroll.
   - The Gateway's `chat` service runs on port 8880 with TDLib.
   - Direct comes first, then the Gateway.
   - **Telegram is one network among several, an adapter (decision 9, section 0).**

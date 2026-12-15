@@ -255,13 +255,19 @@ typedef struct {
 	int64_t time;			/* of its last message: the list's order */
 	short unread;
 	char pinned, muted, group;
+	char channel, readonly;		/* a broadcast channel; one the account can't write in */
 	char noticed;			/* told (bell, BGEM.NG) since it was last read (5.6) */
 	char heading;			/* 0: EChat's list has no date headings (ClaudeST's code keeps the test) */
 	char changed;			/* taken since the list was last put in order (resort) */
 } ITEM;
 
-#define MAXITEMS 200
-static ITEM items[MAXITEMS];
+/* the rows, in a block that grows a step at a time as older chats come
+   (some 210 bytes a row): up to MAXITEMS, the oldest chats past it not
+   asked for (a 4 MB Falcon's memory) */
+#define MAXITEMS 500
+#define ITEMS_STEP 50
+static ITEM *items;
+static short items_max;
 static short nitems, list_top;
 static short lcur = -1;			/* keyboard cursor in the list */
 static short menu_target = -1;		/* item the open popup menu acts on */
@@ -275,6 +281,7 @@ static char list_title[48] = "Chats";
 static char cur_id[ECN_ID];		/* the open chat: its id */
 static short cur_svc = -1;		/* and its service */
 static short cur_group;			/* a group: senders' names over their runs */
+static short cur_channel, cur_readonly;	/* a channel; one the account can't write in (its reply line greyed) */
 static char chat_title[ECN_NAME];
 static char status[96] = "Starting...";
 static short online;
@@ -306,6 +313,16 @@ static short pane_due;			/* the messages changed: tb made again */
 static short new_in;			/* messages of the open chat this turn */
 static char marked[ECN_ID];
 static char older_asked[ECN_ID];	/* its older messages asked for, before this one */		/* mark_read sent up to */
+/* a long chat (DESIGN 3.3): MAXMSG of its messages kept. Scrolled up,
+   pages of older ones come on top until its start (chat_start: a page that
+   came short); kept full, the newest end goes (newer_cut) and comes again
+   as the user scrolls back down, after the newest kept (newer_asked, a page
+   on its way: newer_wait, 2 once it has come); a message that comes past
+   the end that went is left out (newer_missed: asked again) */
+static short chat_start, newer_cut, newer_wait, newer_missed;
+static void more_chats(void);
+static void newer_msgs(void);
+static char newer_asked[ECN_ID];
 /* replying (5.1): to this message of the open chat, its sender's name */
 static char reply_id[ECN_ID], reply_name[ECN_NAME];
 static short reply_x0 = -1;		/* where the reply bar's x is, for a click */
@@ -369,6 +386,7 @@ static short scroll_diff;		/* render_pane's scroll: blitted, then every row comp
    keys in lower case). echat_host.c keeps one table of settings for all:
    the tables per service come with the second service */
 #define NSVC 4
+static short list_end[NSVC], more_due;	/* (the chat list's pages: more_chats) */
 #define SVC_SETS 8
 static struct {
 	const ECN_NET *net;
@@ -1397,7 +1415,7 @@ static void draw_title(void)
 {
 	short n = strlen(chat_title), maxc = pw / cw - 2, xr = px + pw;
 	short ty0 = wy + (title_h - ch) / 2, badge = hebrew_kbd ? 4 : 0;
-	const char *t = notice[0] ? notice : cur_id[0] && cur_group ? "group" : 0;
+	const char *t = notice[0] ? notice : !cur_id[0] ? 0 : cur_group ? "group" : cur_channel ? "channel" : 0;
 	short tl = t ? strlen(t) : 0;
 
 	fill(px, wy, px + pw - 1, wy + title_h, 0);
@@ -1407,8 +1425,8 @@ static void draw_title(void)
 	if (n > maxc)
 		n = maxc;
 	text_bidi_on(tx, ty0, chat_title, n, 1, 1, 0, 1);
-	/* a passing notice, else "group", right-aligned in grey: whole, or
-	   not at all */
+	/* a passing notice, else "group" or "channel", right-aligned in grey:
+	   whole, or not at all */
 	if (t && tl <= maxc - n - 1)
 		grey_text(title_xr - (tl + 1) * cw, ty0, t, tl);
 	/* the keyboard types Hebrew: the family's badge at the right end of
@@ -2075,15 +2093,17 @@ static void draw_input(void)
 		send_y0 = y1;
 	frame(send_x0, send_y0, send_x1, send_y1, 1);
 	text(on_byte(send_x0 + (send_x1 - send_x0 + 1 - 4 * cw) / 2, send_x0), send_y0 + (send_y1 - send_y0 + 1 - ch) / 2,
-	     "Send", 4, inlen && cur_id[0] ? 1 : 2, 1);
-	text(tx0, tyy, prompt, pl, 1, 1);
-	if (inlen == 0) {
-		const char *ph = cur_id[0] ? "Write a message..." : "Pick a chat on the left";
+	     "Send", 4, inlen && cur_id[0] && !cur_readonly ? 1 : 2, 1);
+	text(tx0, tyy, prompt, pl, cur_id[0] && cur_readonly ? 2 : 1, 1);
+	if (inlen == 0 || (cur_id[0] && cur_readonly)) {
+		/* a channel the account only reads: its words in grey, no cursor */
+		const char *ph = !cur_id[0] ? "Pick a chat on the left" : cur_readonly ? "Only the channel's admins can post." :
+				 "Write a message...";
 		short n = strlen(ph);
 		if (n > avail)
 			n = avail;
 		text(tx0 + pl * cw, tyy, ph, n, 2, 1);
-		if (!focus_list)
+		if (!focus_list && !(cur_id[0] && cur_readonly))
 			fill(tx0 + pl * cw, tyy, tx0 + pl * cw + 1, tyy + ch - 1, 1);
 		return;
 	}
@@ -2554,8 +2574,13 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	short i = find_item(sv, c->id), was = -1;
 	ITEM *it;
 	if (i < 0) {
-		if (nitems >= MAXITEMS)
-			return;
+		if (nitems >= items_max) {	/* a step more room, up to MAXITEMS */
+			ITEM *more = items_max < MAXITEMS ? realloc(items, sizeof(ITEM) * (items_max + ITEMS_STEP)) : 0;
+			if (!more)
+				return;
+			items = more;
+			items_max += ITEMS_STEP;
+		}
 		i = nitems++;
 		items[i].noticed = 0;
 	} else
@@ -2571,6 +2596,8 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	it->pinned = (c->flags & ECN_CHAT_PINNED) != 0;
 	it->muted = (c->flags & ECN_CHAT_MUTED) != 0;
 	it->group = (c->flags & ECN_CHAT_GROUP) != 0;
+	it->channel = (c->flags & ECN_CHAT_CHANNEL) != 0;
+	it->readonly = (c->flags & ECN_CHAT_READONLY) != 0;
 	it->heading = 0;
 	it->changed = 1;
 	NF_LINE("ECHAT row %s %s %d %s\n", svc[sv].net->name, it->id, it->unread, it->label);
@@ -2580,10 +2607,15 @@ static void take_chat(short sv, const ECN_CHAT *c)
 		new_msg_notice(i);	/* a new message in it (5.6) */
 	title_count();
 	if (sv == cur_svc && !strcmp(it->id, cur_id)) {
-		if (strcmp(chat_title, it->label) || cur_group != it->group) {
+		if (strcmp(chat_title, it->label) || cur_group != it->group || cur_channel != it->channel) {
 			strlcpy_(chat_title, it->label, sizeof(chat_title));
 			cur_group = it->group;
+			cur_channel = it->channel;
 			dirty |= D_TITLE;
+		}
+		if (cur_readonly != it->readonly) {
+			cur_readonly = it->readonly;
+			dirty |= D_INPUT;
 		}
 	}
 	resort_due = 1;
@@ -4068,7 +4100,7 @@ static char send_dir[FP_PATH], send_recent[FP_RECENT][FP_PATH], send_path[FP_PAT
 static short can_send_photo(void)
 {
 	return cur_id[0] && cur_svc >= 0 && svc[cur_svc].acct && (svc[cur_svc].net->caps & ECN_CAP_SEND_PHOTOS) &&
-	       svc[cur_svc].net->send_photo;
+	       svc[cur_svc].net->send_photo && !cur_readonly;
 }
 
 static void send_take(const char *path)
@@ -4460,16 +4492,32 @@ static void store_msg(const ECN_MSG *m)
 		free(msgs[i].text);
 		free(msgs[i].thumb);
 	} else {
-		if (nmsg == MAXMSG) {		/* full: the oldest goes, or this one */
-			if (i == 0) {
-				free(copy);
-				return;
+		if (i == nmsg && nmsg && newer_cut && !newer_wait) {
+			/* past the newest end that went: it comes with the
+			   page after the newest kept, when the user is back */
+			newer_missed = 1;
+			free(copy);
+			return;
+		}
+		if (nmsg == MAXMSG) {
+			/* full: the end away from where the user reads goes.
+			   An older one (scrolled up): the newest, asked for
+			   again later; a newer page's, or one at the end: the
+			   oldest */
+			if (i == 0 || (!newer_wait && i < nmsg && (newer_cut || !at_bottom()))) {
+				nmsg--;
+				free(msgs[nmsg].text);
+				free(msgs[nmsg].thumb);
+				newer_cut = 1;
+				newer_asked[0] = 0;
+			} else {
+				free(msgs[0].text);
+				free(msgs[0].thumb);
+				memmove(msgs, msgs + 1, (nmsg - 1) * sizeof(MSG));
+				nmsg--;
+				i--;
+				chat_start = 0;
 			}
-			free(msgs[0].text);
-			free(msgs[0].thumb);
-			memmove(msgs, msgs + 1, (nmsg - 1) * sizeof(MSG));
-			nmsg--;
-			i--;
 		}
 		memmove(msgs + i + 1, msgs + i, (nmsg - i) * sizeof(MSG));
 		nmsg++;
@@ -4539,16 +4587,29 @@ static const char *msg_from(const MSG *m)
    message at the top stays at the top, or the end stays in view */
 static void render_pane(void)
 {
-	short i, k, follow = at_bottom(), top_m = -1, lastrun = -1, screen_top = top_line - pending_scroll;
-	short was_loading = loading_shown;
+	short i, k, follow = at_bottom() && !newer_wait, top_m = -1, lastrun = -1, screen_top = top_line - pending_scroll;
+	short was_loading = loading_shown, into = 0, gap = 0, l;
 	char top_id[ECN_ID], mk[3];
 	long lastday = -0x7fffffffL, d;
 
 	pane_due = 0;
 	if (!nmsg && loading_shown)
 		return;
-	if (top_line < nlines && (top_m = msg_at(lines[top_line].off)) >= 0)
-		strcpy(top_id, msgs[top_m].id);
+	/* the first message shown (by its place as last made: the messages
+	   that came since have none yet), how far into it the pane starts
+	   and the rows above it (a day's heading): the pane stays on it when a
+	   page comes above or below (no jump) */
+	for (l = top_line; !follow && top_m < 0 && l < nlines && l < top_line + rows; l++)
+		for (i = 0; i < nmsg; i++)
+			if (msgs[i].beg >= 0 && lines[l].off >= msgs[i].beg && lines[l].off < msgs[i].end) {
+				top_m = i;
+				strcpy(top_id, msgs[i].id);
+				gap = l - top_line;
+				for (k = l; k > 0 && lines[k - 1].off >= msgs[i].beg; k--)
+					;
+				into = l - k;
+				break;
+			}
 	loading_shown = 0;
 	/* the rows on the screen kept as they are where they show the same
 	   line (its text summed, whose message, its time and ticks: row_meta),
@@ -4557,19 +4618,40 @@ static void render_pane(void)
 	forget_shown();
 	tlen = 0;
 	reply_off = -1;
-	/* what doesn't fit the buffer: the oldest messages go */
+	/* what doesn't fit the buffer: the oldest messages go, or the newest
+	   when the user reads further up (asked for again as they come back) */
 	{
 		long need = 0;
-		for (i = nmsg - 1; i >= 0; i--) {
-			need += (msgs[i].text ? strlen(msgs[i].text) : 0) + ECN_NAME + 48;
-			if (need > tcap - 1024)
-				break;
-		}
-		for (k = 0; k <= i; k++)
-			free(msgs[k].text);
-		if (i >= 0) {
-			memmove(msgs, msgs + i + 1, (nmsg - i - 1) * sizeof(MSG));
-			nmsg -= i + 1;
+		if (follow) {
+			for (i = nmsg - 1; i >= 0; i--) {
+				need += (msgs[i].text ? strlen(msgs[i].text) : 0) + ECN_NAME + 48;
+				if (need > tcap - 1024)
+					break;
+			}
+			for (k = 0; k <= i; k++) {
+				free(msgs[k].text);
+				free(msgs[k].thumb);
+			}
+			if (i >= 0) {
+				memmove(msgs, msgs + i + 1, (nmsg - i - 1) * sizeof(MSG));
+				nmsg -= i + 1;
+				chat_start = 0;
+			}
+		} else {
+			for (i = 0; i < nmsg; i++) {
+				need += (msgs[i].text ? strlen(msgs[i].text) : 0) + ECN_NAME + 48;
+				if (need > tcap - 1024)
+					break;
+			}
+			if (i < nmsg) {
+				for (k = i; k < nmsg; k++) {
+					free(msgs[k].text);
+					free(msgs[k].thumb);
+				}
+				nmsg = i;
+				newer_cut = 1;
+				newer_asked[0] = 0;
+			}
 		}
 	}
 	for (i = 0; i < nmsg; i++) {
@@ -4653,9 +4735,13 @@ static void render_pane(void)
 	rewrap_all();
 	if (follow || top_m < 0 || (k = find_msg(top_id)) < 0)
 		top_line = nlines - rows;
-	else
+	else {
 		for (top_line = 0; top_line < nlines - 1 && lines[top_line].off < msgs[k].beg; top_line++)
 			;
+		top_line += into - gap;
+	}
+	if (newer_wait == 2)
+		newer_wait = 0;		/* (the newer page drawn where the user was) */
 	clamp_top();
 	/* a message coming at the end moves the pane up: the rows on the
 	   screen moved with it (blit_scroll), then each compared, so that only
@@ -4758,6 +4844,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 			strcpy(svc[i].status, "Signed in");
 			last_svc = i;
 			status_update();
+			list_end[i] = 0;
 			if (svc[i].acct)
 				svc[i].net->list(svc[i].acct, 0, 50);
 		} else {
@@ -4770,8 +4857,9 @@ static void net_event(short i, const ECN_EVENT *ev)
 		break;
 	case ECN_EV_CHAT:
 		take_chat(i, &ev->chat);
-		NF_LINE("ECHAT chat %s%s%s\n", ev->chat.id, ev->chat.flags & ECN_CHAT_MUTED ? " muted" : "",
-			ev->chat.flags & ECN_CHAT_PINNED ? " pinned" : "");
+		NF_LINE("ECHAT chat %s%s%s%s%s\n", ev->chat.id, ev->chat.flags & ECN_CHAT_MUTED ? " muted" : "",
+			ev->chat.flags & ECN_CHAT_PINNED ? " pinned" : "", ev->chat.flags & ECN_CHAT_CHANNEL ? " channel" : "",
+			ev->chat.flags & ECN_CHAT_READONLY ? " readonly" : "");
 		if (i == cur_svc && !strcmp(ev->chat.id, cur_id))
 			chat_menu_update();
 		break;
@@ -4782,6 +4870,26 @@ static void net_event(short i, const ECN_EVENT *ev)
 	case ECN_EV_DELETED:
 		if (open)
 			delete_msg(ev->msg.id);
+		break;
+	case ECN_EV_PAGE:		/* a page of the open chat's messages came whole */
+		if (!open)
+			break;
+		NF_LINE("ECHAT page %s %s %d of %d\n", cur_id, ev->ask == ECN_PAGE_NEWER ? "newer" :
+			ev->ask == ECN_PAGE_OLDER ? "older" : "newest", ev->code, ev->seconds);
+		if (ev->ask != ECN_PAGE_NEWER && ev->code < ev->seconds && !chat_start) {
+			chat_start = 1;		/* fewer than asked: nothing older */
+			NF_LINE("ECHAT chat start %s %s\n", cur_id, nmsg ? msgs[0].id : "-");
+		}
+		if (ev->ask == ECN_PAGE_NEWER) {
+			if (ev->code < ev->seconds) {	/* fewer than asked: the newest are in */
+				if (newer_missed)
+					newer_asked[0] = 0;	/* (one came meanwhile: asked again) */
+				else
+					newer_cut = 0;
+				newer_missed = 0;
+			}
+			newer_wait = pane_due ? 2 : 0;
+		}
 		break;
 	case ECN_EV_READ:		/* yours read up to here: two ticks */
 		if (open) {
@@ -5508,6 +5616,10 @@ static void net_turn(void)
 		}
 	}
 	new_in = 0;
+	if (more_due && list_top + list_rows >= nitems)
+		more_chats();		/* a page was on its way: the next one, while the list's end is in view */
+	if (newer_cut && !newer_wait && !pane_due && at_bottom())
+		newer_msgs();
 	if (wait_text[0] && (long)(wait_until - tos_ms()) <= 0)
 		status_update();	/* the pause is over */
 	in_turn = 0;
@@ -6117,6 +6229,10 @@ static void submit(void)
 		say_notice("Pick a chat first");
 		return;
 	}
+	if (cur_readonly) {
+		say_notice("Only its admins post");
+		return;
+	}
 	u = atari_to_utf8(input, inlen, &n);
 	r = svc[cur_svc].acct && u ? svc[cur_svc].net->send_text(svc[cur_svc].acct, cur_id, reply_id, u) : ECN_E_STATE;
 	free(u);
@@ -6147,9 +6263,14 @@ static void open_item(short i)
 	strlcpy_(cur_id, it->id, sizeof(cur_id));
 	cur_svc = sv;
 	cur_group = it->group;
+	cur_channel = it->channel;
+	cur_readonly = it->readonly;
+	chat_start = newer_cut = newer_wait = newer_missed = 0;
+	newer_asked[0] = 0;
 	strlcpy_(chat_title, it->label, sizeof(chat_title));
 	clear_text();
-	NF_LINE("ECHAT open %s %s\n", svc[sv].net->name, cur_id);
+	NF_LINE("ECHAT open %s %s%s%s\n", svc[sv].net->name, cur_id, cur_channel ? " channel" : "",
+		cur_readonly ? " readonly" : "");
 	r = svc[sv].acct ? svc[sv].net->open(svc[sv].acct, it->id, "", 40) : ECN_E_STATE;
 	begin_message('X', 0);
 	if (r == ECN_OK)
@@ -6172,11 +6293,25 @@ static void update_slider(void);
 
 static void older_msgs(void)
 {
-	if (!cur_id[0] || cur_svc < 0 || !svc[cur_svc].acct || !nmsg || !strcmp(older_asked, msgs[0].id))
+	if (!cur_id[0] || cur_svc < 0 || !svc[cur_svc].acct || !nmsg || chat_start || !strcmp(older_asked, msgs[0].id))
 		return;
 	strcpy(older_asked, msgs[0].id);
 	if (svc[cur_svc].net->open(svc[cur_svc].acct, cur_id, msgs[0].id, 40) == ECN_OK)
 		NF_LINE("ECHAT older %s %s\n", cur_id, msgs[0].id);
+}
+
+/* scrolled down to the end of what is kept, its newest end gone: the
+   messages after it asked for again, once for each newest */
+static void newer_msgs(void)
+{
+	if (!newer_cut || newer_wait || !cur_id[0] || cur_svc < 0 || !svc[cur_svc].acct || !svc[cur_svc].net->open_newer ||
+	    !nmsg || !strcmp(newer_asked, msgs[nmsg - 1].id))
+		return;
+	strcpy(newer_asked, msgs[nmsg - 1].id);
+	if (svc[cur_svc].net->open_newer(svc[cur_svc].acct, cur_id, newer_asked, 40) == ECN_OK) {
+		newer_wait = 1;
+		NF_LINE("ECHAT newer %s %s\n", cur_id, newer_asked);
+	}
 }
 
 static void scroll_text(short delta)
@@ -6186,6 +6321,8 @@ static void scroll_text(short delta)
 		older_msgs();
 	top_line += delta;
 	clamp_top();
+	if (delta > 0 && at_bottom())
+		newer_msgs();
 	d = top_line - old;
 	if (!d)
 		return;
@@ -6206,18 +6343,28 @@ static void scroll_text(short delta)
 static void list_scrolled(short old);
 
 /* scrolled to the list's end: the services' next chats asked for (DESIGN
-   3.3: pages of 50), once for each count */
-static short list_asked;
-
+   3.3: pages of 50), from each until it has no more (list_end); a page on
+   its way is waited for (more_due: asked again at each turn while the
+   list's end is in view) */
 static void more_chats(void)
 {
 	short i;
-	if (nitems < 50 || nitems <= list_asked)
+	more_due = 0;
+	if (!nitems || nitems >= MAXITEMS)
 		return;
-	list_asked = nitems;
-	for (i = 0; i < nsvc; i++)
-		if (svc[i].acct && svc[i].signed_in && svc[i].net->list(svc[i].acct, nitems, 50) == ECN_OK)
+	for (i = 0; i < nsvc; i++) {
+		int r;
+		if (!svc[i].acct || !svc[i].signed_in || list_end[i])
+			continue;
+		r = svc[i].net->list(svc[i].acct, nitems, 50);
+		if (r == ECN_OK)
 			NF_LINE("ECHAT list more %s %d\n", svc[i].net->name, nitems);
+		else if (r == ECN_E_END) {
+			list_end[i] = 1;
+			NF_LINE("ECHAT list end %s %d\n", svc[i].net->name, nitems);
+		} else if (r == ECN_E_NOTYET)
+			more_due = 1;
+	}
 }
 
 static void scroll_list(short delta)
@@ -7348,6 +7495,8 @@ static void move_cursor(short d)
 		list_top = lcur;
 	if (lcur >= list_top + list_rows)
 		list_top = lcur - list_rows + 1;
+	if (d > 0 && lcur >= nitems - 1)
+		more_chats();		/* at the list's last row: the next chats */
 	list_scrolled(top);	/* the list moved, or marked to be drawn */
 	if (dirty & D_LIST)
 		return;
@@ -7773,7 +7922,8 @@ static void handle_key(short kstate, short kr)
 		return;
 	}
 	if (clip_key(kr)) {
-		reply_clip(clip_key(kr));
+		if (!(cur_id[0] && cur_readonly) || clip_key(kr) == CLIP_COPY)
+			reply_clip(clip_key(kr));
 		return;
 	}
 	switch (ascii) {
@@ -7822,6 +7972,8 @@ static void handle_key(short kstate, short kr)
 	}
 	if (focus_list)
 		set_focus_list(0);	/* typing: back to the reply line */
+	if (cur_id[0] && cur_readonly)
+		return;			/* a channel the account only reads: nothing typed */
 	/* editing keys and typing (key_char handles the Hebrew layout) */
 	if (edit_key(input, &inlen, &in_cur, INMAX, kstate, kr))
 		dirty |= D_INPUT;
