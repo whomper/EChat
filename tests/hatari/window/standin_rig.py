@@ -304,6 +304,7 @@ def run(work, spec, transport):
                 break
             if opened and "g3001" in opened:     # the club: its file and voice message come in
                 r.wait(lambda l: l.startswith("ECHAT msg 7 "), 20)
+                time.sleep(3)               # (drawn in the turn after they came)
                 r.shot("4a-club")
         r.expect(opened and "u2001" in opened, "Ann's chat opened from the list")
         msgs = []
@@ -384,7 +385,32 @@ def run(work, spec, transport):
                  "confirmed, our line in the chat")
         r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " in " in l and "Got it: Hello" in l, 30),
                  "her answer, pushed")
+        # the pane as the messages and the photo came, against the same pane drawn whole (the list hidden
+        # and shown, Shift+^S twice): the same pixels, or a row was left as an older layout drew it
+        # (a piece of the sent photo above it and a stray line, once, 15 Dec 2026)
+        if not any(l.startswith("ECHAT photo u2001 ") and " at " in l for l in r.lines()):
+            r.wait(lambda l: l.startswith("ECHAT photo u2001 ") and " at " in l, 120)
+        time.sleep(4)
         r.shot("5-answered")
+        for want in ("hidden", "shown"):
+            r.cmd("hatari-event keydown 29")
+            r.key(SCAN["s"], shift=True)
+            r.cmd("hatari-event keyup 29")
+            r.wait(lambda l: l == "ECHAT list " + want, 20)
+        time.sleep(3)
+        r.shot("5-answered-redrawn")
+        pane = [l for l in r.lines() if l.startswith("ECHAT pane ")]
+        if pane:
+            from PIL import Image, ImageChops
+            px_, ty_, pw_, th_ = (int(v) for v in pane[-1].split()[2:6])
+            a = Image.open(os.path.join(r.shots, "5-answered.png")).convert("RGB")
+            b = Image.open(os.path.join(r.shots, "5-answered-redrawn.png")).convert("RGB")
+            box = (px_, ty_, px_ + pw_, ty_ + th_)
+            h = ImageChops.difference(a.crop(box), b.crop(box)).convert("L").histogram()
+            r.expect(sum(h) - h[0] == 0, "the chat's pane as drawn, the same as drawn whole (%d pixels differ)" %
+                     (sum(h) - h[0]))
+        else:
+            r.expect(False, "the pane's place (an ECHAT pane line)")
         # 5. Dana's chat: its photo (message 8) asked for when its box is drawn, then shown
         opened = None
         for _ in range(len(rows) + 2):
@@ -467,7 +493,12 @@ def run(work, spec, transport):
             r.shot("5d1-sponsored-alert")
             r.key(RETURN)
             r.expect(r.wait(lambda l: l.startswith("ECHAT ad alert "), 20) == "ECHAT ad alert 2", "its alert closed: OK")
-        calls = [c for c in standin.DCS.calls if c[0] in ("ad_view", "ad_click")]
+        # (the click goes out once the alert has closed: the service's step waits for the window's)
+        for _ in range(40):
+            calls = [c for c in standin.DCS.calls if c[0] in ("ad_view", "ad_click")]
+            if ("ad_click", True) in calls:
+                break
+            time.sleep(0.5)
         r.expect(("ad_view", True) in calls and ("ad_click", True) in calls and
                  calls.count(("ad_view", True)) == 1, "the stand-in told of one view and the click: %s" % calls)
         r.type("nope")

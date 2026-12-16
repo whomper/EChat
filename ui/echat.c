@@ -1259,6 +1259,7 @@ static void layout(void)
 	if (bub_cols < 8)
 		bub_cols = 8;
 	pane_fit();
+	NF_LINE("ECHAT pane %d %d %d %d\n", px, ty, pw, th);	/* (the window rig's: the chat's pane) */
 
 	/* the list's heading on the title's row, its rows under it, two
 	   lines each (DESIGN 5.1) */
@@ -1880,7 +1881,7 @@ static void draw_row_in(short r, short li, short y, short col)
 			n = 0;
 		if (n > maxn)
 			n = maxn;
-		text_bidi(x, y, name, n, ncolors >= 16 ? 1 : 1 | 8, sender_pen(name, n), 0);
+		text_bidi(x, y, name, n, ncolors >= 16 ? 1 : 1 | 8, m >= 0 && msgs[m].bew == 2 ? msgs[m].bpen : sender_pen(name, n), 0);
 		return;
 	}
 	if ((l->kind & L_TYPE) == L_PHOTO) {
@@ -2037,6 +2038,17 @@ static void draw_text(short from_row)
 
 	if (from_row < 0)
 		from_row = 0;
+	if (pending_scroll) {
+		/* drawn before the scroll's turn (a window's redraw, the photo's
+		   decode in between): the scroll given up, the rows drawn where
+		   they are now, each row compared at its place (shown[]'s y), the
+		   rest in the next turn (it moved the new rows' pixels again: a
+		   piece of a photo left above it, 15 Dec 2026) */
+		pending_scroll = 0;
+		scroll_diff = 0;
+		text_dirty_row = 0;
+		dirty |= D_TEXT;
+	}
 	/* what each row needs, worked out first (it reads only its own row's
 	   shown[]): the grounds of the rows drawn whole, and the gap over the
 	   first, then filled as bands, one fill for each run of them rather
@@ -3539,8 +3551,12 @@ static void ph_rows_dirty(const char *id)
 		LINE *l = &lines[top_line + r];
 		short k = msg_at(l->off);
 		if ((l->kind & L_TYPE) == L_PHOTO && k >= 0 && !strcmp(msgs[k].id, id)) {
-			if (r < SHOWN_MAX)
-				shown[r].pic = 1;	/* its inside only (draw_text's RW_PIC) */
+			/* its inside only (draw_text's RW_PIC); shown[] is the
+			   screen's as it is: a scroll still to come (pending_scroll)
+			   moves the entry to row r */
+			short e = r + pending_scroll;
+			if (e >= 0 && e < SHOWN_MAX)
+				shown[e].pic = 1;
 			if (first < 0)
 				first = r;
 		}
@@ -5092,6 +5108,15 @@ static void bubbles_lay(void)
 		if (n > wide[m])
 			wide[m] = n;
 	}
+	/* a group's senders' pens (5.1): the six dark ones (VDI 10 to 15 on the
+	   stock palette: dark red, green, blue, cyan, magenta, yellow), given in
+	   the order the senders first come in the chat, none shared until a
+	   seventh comes (light cyan was two senders' at once, and too faint) */
+	static const short dark[6] = { 10, 11, 12, 13, 15, 14 };
+	static char seen[6][ECN_NAME];
+	short nseen = 0;
+	for (i = 0; i < 6; i++)
+		seen[i][0] = 0;
 	for (i = 0; i < nmsg; i++) {
 		MSG *g = &msgs[i];
 		short tl = g->flags & ECN_MSG_OUT ? 8 : 5, c = wide[i], wpx, mono = ncolors < 16;
@@ -5115,7 +5140,15 @@ static void bubbles_lay(void)
 		g->bew = 1;
 		g->bpen = mono ? 1 : 9;
 		if (cur_group && !(g->flags & ECN_MSG_OUT) && g->from[0] && !mono) {
-			g->bpen = sender_pen(g->from, (short)strlen(g->from));	/* a group's sender: 2 pixels in their pen */
+			short k;
+			for (k = 0; k < 6 && k < nseen && strcmp(seen[k], g->from); k++)
+				;
+			if (k == 6 || k == nseen) {	/* a sender not seen: the next pen (round again past six) */
+				k = nseen % 6;
+				strlcpy_(seen[k], g->from, sizeof(seen[k]));
+				nseen++;
+			}
+			g->bpen = dark[k];	/* a group's sender: 2 pixels in their pen */
 			g->bew = 2;
 		}
 	}
