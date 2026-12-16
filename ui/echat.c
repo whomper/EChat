@@ -1092,12 +1092,99 @@ static void text(short x, short y, const char *s, short n, short fx, short color
    for any other text, it is text() */
 static short row_grey;			/* draw_row: the row's ground is a bubble's grey, not white */
 
+/* the cells x..x + w - 1 of row y (ch high) ORed with a bubble's ground
+   pen g's planes (vro_cpyfm S_OR_D from a form of them, made once a pen:
+   vr_trnfm): black text just written whole by text_plain, its cells'
+   ground white, is then black on the bubble's grey, the same pixels as
+   the grey filled and the text drawn on it transparent, which TOS's VDI
+   draws the slow way (5.1, decided 16 Dec 2026: theirs grey too). Only
+   where pen 1 is every plane set and pen 0 none (the VDI's own order);
+   0 where it can't */
+static MFDB gor[2];			/* the forms, for two pens (theirs and yours) */
+static short gor_pen[2] = { -1, -1 }, gor_w[2];
+
+static short ground_or(short x, short y, short w, short g)
+{
+	short pxy[8], cx1 = x, cx2 = x + w - 1, cy1 = y, cy2 = y + ch - 1, f;
+	MFDB scr;
+	if (planes < 1 || planes > 8 || scr_pen_reg(1, planes) != (1 << planes) - 1 || scr_pen_reg(0, planes) != 0)
+		return 0;
+	f = gor_pen[1] == g ? 1 : 0;
+	if (g != gor_pen[f] || w > gor_w[f] || gor[f].fd_h != ch) {
+		/* made: each plane all ones or all zeros (the standard form, a
+		   plane after another), then the screen's own (vr_trnfm) */
+		MFDB std;
+		short wdw = (short)((scr_w + 31) / 16), k, reg = (short)scr_pen_reg(g, planes);
+		long plane = (long)wdw * ch * 2;
+		unsigned char *b;
+		if (gor_pen[f] >= 0 && gor_pen[f] != g)
+			f = !f;		/* (the other entry) */
+		free(gor[f].fd_addr);
+		gor[f].fd_addr = 0;
+		gor_pen[f] = -1;
+		b = (unsigned char *)malloc((size_t)plane * planes * 2);
+		if (!b)
+			return 0;
+		for (k = 0; k < planes; k++)
+			memset(b + plane * planes + plane * k, (reg >> k) & 1 ? 0xFF : 0, (size_t)plane);
+		memset(&std, 0, sizeof(std));
+		std.fd_addr = b + plane * planes;
+		std.fd_w = (short)(wdw * 16);
+		std.fd_h = ch;
+		std.fd_wdwidth = wdw;
+		std.fd_stand = 1;
+		std.fd_nplanes = planes;
+		gor[f] = std;
+		gor[f].fd_addr = b;
+		gor[f].fd_stand = 0;
+		vr_trnfm(vh, &std, &gor[f]);	/* (the standard form after it in the same block) */
+		gor_pen[f] = g;
+		gor_w[f] = (short)(wdw * 16);
+	}
+	if (cx1 < clip[0])
+		cx1 = clip[0];
+	if (cx2 > clip[2])
+		cx2 = clip[2];
+	if (cy1 < clip[1])
+		cy1 = clip[1];
+	if (cy2 > clip[3])
+		cy2 = clip[3];
+	if (cx1 > cx2 || cy1 > cy2)
+		return 1;
+	memset(&scr, 0, sizeof(scr));
+	pxy[0] = cx1 - x;
+	pxy[1] = cy1 - y;
+	pxy[2] = cx2 - x;
+	pxy[3] = cy2 - y;
+	pxy[4] = cx1;
+	pxy[5] = cy1;
+	pxy[6] = cx2;
+	pxy[7] = cy2;
+	vro_cpyfm(vh, 7, pxy, &gor[f], &scr);	/* S_OR_D */
+	return 1;
+}
+
+static short row_ground;		/* draw_row: the bubble's ground pen, with row_grey */
+static short bub_pen[2] = { 8, 8 }, bub_ink = 1;	/* the bubbles' grounds and grey (bubble_pens) */
+static void text_white(short x, short y, const char *s, short n, short fx, short color);
+
+/* a bubble's time, ticks or quoted words in its grey (bub_ink): black ones
+   as its words (text_white) */
+static void ink_text(short x, short y, const char *s, short n)
+{
+	if (bub_ink == 1)
+		text_white(x, y, s, n, 0, 1);
+	else
+		text(x, y, s, n, 0, bub_ink);
+}
+
 static void text_white(short x, short y, const char *s, short n, short fx, short color)
 {
 	short st = text_plain_state();
 
-	if (row_grey) {		/* (its cells written whole would be white) */
-		text(x, y, s, n, fx, color);
+	if (row_grey && (st <= 0 || (fx && (fx != 1 || !text_fx_fast(1, 1))) || color != 1 || n <= 0 || (x & 7) ||
+			 (heb_mode != HM_MAP && has_heb(s, n)) || !ground_or(x, y, 0, row_ground))) {
+		text(x, y, s, n, fx, color);	/* (its cells written whole would be white) */
 		return;
 	}
 	if ((fx && (fx != 1 || !text_fx_fast(1, 1))) || color != 1 || st < 0 || n <= 0 || (x & 7) ||
@@ -1117,6 +1204,8 @@ static void text_white(short x, short y, const char *s, short n, short fx, short
 		text_fx(vh, x, y, s, n, 1, 1);	/* (a TT's own TOS: struck twice, common's text_self_or_bad) */
 		vswr_mode(vh, 2);	/* as text(): text_fx may leave it replace */
 	}
+	if (row_grey)
+		ground_or(x, y, n * cw + (fx ? 1 : 0), row_ground);
 }
 
 /* draw a string that may contain Hebrew in visual order; a right-to-left
@@ -1180,6 +1269,75 @@ static void pens_init(void)
 			}
 		}
 	}
+}
+
+/* the bubbles' grounds (5.1, decided 16 Dec 2026): theirs [0] and
+   yours [1], and the grey of their times, ticks and quoted lines. With 16
+   colours both VDI 8, the palest there is, and the times black (VDI 9 on
+   it can't be read). With 256 the two palest greys the palette holds
+   short of white, yours the lighter (the stock palette's 18 and 17,
+   #DDDDDD and #EEEEEE; NVDI's 8 and 250), and the lightest grey that is
+   4.5:1 or more on the darker of them (the stock 26, NVDI's 254), else
+   black. Read from the palette as it is (vq_color): no register is set */
+/* (bub_pen, bub_ink: above, with text_white) */
+
+/* a grey's relative luminance (WCAG's), x 10000, from the VDI's 0..1000:
+   the curve at every 100, straight between */
+static long grey_lum(short v)
+{
+	static const short l[11] = { 0, 100, 331, 732, 1329, 2140, 3185, 4480, 6038, 7874, 10000 };
+	short i = v / 100;
+	if (v <= 0)
+		return 0;
+	if (i >= 10)
+		return 10000;
+	return l[i] + (long)(l[i + 1] - l[i]) * (v - i * 100) / 100;
+}
+
+static void bubble_pens(void)
+{
+	short p, c[3], best[2] = { -1, -1 }, d0 = 0, d1 = 0, v0 = 0, ink = -1, inkv = -1;
+	static const short want[2] = { 867, 933 };
+	bub_pen[0] = bub_pen[1] = tos_pen[8];
+	bub_ink = 1;
+	if (ncolors < 256)
+		return;
+	for (p = 0; p < 256; p++) {	/* the palest two greys short of white */
+		short k;
+		vq_color(vh, p, c);
+		if (c[0] != c[1] || c[1] != c[2] || c[0] >= 980 || c[0] < 600)
+			continue;
+		for (k = 0; k < 2; k++) {
+			short d = c[0] > want[k] ? c[0] - want[k] : want[k] - c[0];
+			if (best[k] < 0 || d < (k ? d1 : d0)) {
+				best[k] = p;
+				if (k)
+					d1 = d;
+				else {
+					d0 = d;
+					v0 = c[0];
+				}
+			}
+		}
+	}
+	if (best[0] < 0 || best[1] < 0)
+		return;
+	vq_color(vh, best[1], c);
+	if (c[0] < v0 + 30)	/* yours not told from theirs: both theirs' */
+		best[1] = best[0];
+	bub_pen[0] = best[0];
+	bub_pen[1] = best[1];
+	for (p = 0; p < 256; p++) {	/* the lightest grey that reads on theirs */
+		vq_color(vh, p, c);
+		if (c[0] != c[1] || c[1] != c[2] || c[0] <= inkv)
+			continue;
+		if ((grey_lum(v0) + 500) * 10 >= (grey_lum(c[0]) + 500) * 45) {
+			ink = p;
+			inkv = c[0];
+		}
+	}
+	if (ink >= 0)
+		bub_ink = ink;
 }
 
 /* the selection bar: the family's one selection colour (theme.c, D42),
@@ -1610,8 +1768,8 @@ static void draw_time(short li, short y)
 		strcat(t, msgs[m].flags & ECN_MSG_SENDING ? "" : read ? " \x08\x08" : " \x08");
 	}
 	n = strlen(t);
-	if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16)	/* in its bubble, at the bottom right, dark grey */
-		text(msgs[m].bx2 - 7 - n * cw, y, t, n, 0, 9);
+	if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16)	/* in its bubble, at the bottom right, its grey (bub_ink) */
+		ink_text(msgs[m].bx2 - 7 - n * cw, y, t, n);
 	else if (msgs[m].bx2 > msgs[m].bx1)
 		grey_text(msgs[m].bx2 - 7 - n * cw, y, t, n);
 	else
@@ -1663,13 +1821,13 @@ static short sender_pen(const char *name, short n)
 	return tos_pen[six[h % 6]];
 }
 
-/* a message's bubble (5.1, decided 15 Dec 2026), the part of it between
-   the screen's lines ya and yb: its edge from top to bot (the gaps'
-   lines hold them; a text row's are past its ends: the sides alone),
-   rounded at its corners. Theirs white, yours light grey (VDI 8), the edge
-   dark grey (VDI 9), or 2 pixels in a group's sender's pen; with fewer
-   colours white with a black edge, and yours a 2-pixel shadow at the
-   right and the bottom. No text is ever drawn over a pattern */
+/* a message's bubble (5.1, decided 15 and 16 Dec 2026), the part of it
+   between the screen's lines ya and yb, from top to bot (the gaps' lines
+   hold its ends; a text row's are past them). In colour both sides'
+   filled grey with no edge (bub_pen: bubble_ground); with fewer colours
+   white with a black edge rounded at its corners, and yours a 2-pixel
+   shadow at the right and the bottom. No text is ever drawn over a
+   pattern */
 /* a box of a bubble's: black and white as fill() does them (the CPU's
    on TOS's own screen), a colour by the VDI with its attributes set once a
    band (bubble_band: each fill() set them again, two more traps a box) */
@@ -1698,13 +1856,40 @@ static void bf_box(short x1, short y1, short x2, short y2, short pen)
 	vr_recfl(vh, p);
 }
 
+/* a bubble in colour (5.1, decided 16 Dec 2026): its ground alone, no
+   edge, from top to bot, a pixel off each end of its first and last rows
+   for its corners; around its photo's box (hole_*), which the photo
+   covers. The rows ya..yb of it */
+static void bubble_ground(short m, short ya, short yb, short top, short bot)
+{
+	short x1 = msgs[m].bx1, x2 = msgs[m].bx2, g = bub_pen[(msgs[m].flags & ECN_MSG_OUT) != 0], a, b;
+	bf_pen = -1;
+	if (top >= ya && top <= yb)
+		bf_box(x1 + 1, top, x2 - 1, top, g);
+	a = ya > top + 1 ? ya : top + 1;
+	b = yb < bot - 1 ? yb : bot - 1;
+	if (a <= b && hole_y2 >= a && hole_y1 <= b) {
+		short ha = hole_y1 > a ? hole_y1 : a, hb = hole_y2 < b ? hole_y2 : b;
+		bf_box(x1, a, x2, ha - 1, g);
+		bf_box(x1, hb + 1, x2, b, g);
+		bf_box(x1, ha, hole_x1 - 1, hb, g);
+		bf_box(hole_x2 + 1, ha, x2, hb, g);
+	} else if (a <= b)
+		bf_box(x1, a, x2, b, g);
+	if (bot >= ya && bot <= yb)
+		bf_box(x1 + 1, bot, x2 - 1, bot, g);
+}
+
 static void bubble_band(short m, short ya, short yb, short top, short bot)
 {
 	short x1 = msgs[m].bx1, x2 = msgs[m].bx2, ew = msgs[m].bew, ep = msgs[m].bpen;
-	short mine = (msgs[m].flags & ECN_MSG_OUT) != 0, colour = ncolors >= 16;
-	short ground = mine && colour ? 8 : -1, a, b;
+	short mine = (msgs[m].flags & ECN_MSG_OUT) != 0, a, b;
+	if (ncolors >= 16) {
+		bubble_ground(m, ya, yb, top, bot);
+		return;
+	}
 	bf_pen = -1;
-	if (mine && !colour) {		/* the shadow: right, then bottom */
+	if (mine) {		/* the shadow: right, then bottom */
 		a = ya > top + 2 ? ya : top + 2;
 		b = yb < bot + 2 ? yb : bot + 2;
 		if (a <= b)
@@ -1715,24 +1900,9 @@ static void bubble_band(short m, short ya, short yb, short top, short bot)
 	}
 	if ((top >= ya && top <= yb) || (bot >= ya && bot <= yb)) {
 		/* an end (in a gap's band): its edge one polyline round its
-		   corners (the VDI's diagonal step is the corner's pixel), the
-		   ground inside it */
+		   corners (the VDI's diagonal step is the corner's pixel) */
 		short e, pts[12], t = top >= ya && top <= yb, ye = t ? (yb < bot ? yb : bot) : (ya > top ? ya : top);
 		short ed = t ? top : bot, s1 = t ? 1 : -1;	/* the edge's line, and inward */
-		if (ground >= 0 && ew == 1) {
-			/* one box: its corners' pixels in it are the edge's,
-			   drawn over it below */
-			if (t)
-				bf_box(x1 + 1, ed + 1, x2 - 1, ye, ground);
-			else
-				bf_box(x1 + 1, ye, x2 - 1, ed - 1, ground);
-		} else if (ground >= 0) {
-			bf_box(x1 + 2, ed + s1, x2 - 2, ed + s1, ground);
-			if (t)
-				bf_box(x1 + 1, ed + 2, x2 - 1, ye, ground);
-			else
-				bf_box(x1 + 1, ye, x2 - 1, ed - 2, ground);
-		}
 		vc_line(ep);
 		for (e = 0; e < ew; e++) {
 			pts[0] = x1 + e;
@@ -1751,22 +1921,13 @@ static void bubble_band(short m, short ya, short yb, short top, short bot)
 		}
 		return;
 	}
-	/* the inside: the sides, the ground between */
+	/* the inside: the sides */
 	a = ya > top + 2 ? ya : top + 2;
 	b = yb < bot - 2 ? yb : bot - 2;
 	if (a > b)
 		return;
 	bf_box(x1, a, x1 + ew - 1, b, ep);
 	bf_box(x2 - ew + 1, a, x2, b, ep);
-	if (ground >= 0 && hole_y2 >= a && hole_y1 <= b) {
-		/* around the photo: above and below it, then beside it */
-		short ha = hole_y1 > a ? hole_y1 : a, hb = hole_y2 < b ? hole_y2 : b;
-		bf_box(x1 + ew, a, x2 - ew, ha - 1, ground);
-		bf_box(x1 + ew, hb + 1, x2 - ew, b, ground);
-		bf_box(x1 + ew, ha, hole_x1 - 1, hb, ground);
-		bf_box(hole_x2 + 1, ha, x2 - ew, hb, ground);
-	} else if (ground >= 0)
-		bf_box(x1 + ew, a, x2 - ew, b, ground);
 }
 
 /* the message whose bubble line li is in, else -1 */
@@ -1800,30 +1961,15 @@ static void draw_gap(short li, short y, short h, short done)
 static void bubble_whole(short m, short top, short bot)
 {
 	short x1 = msgs[m].bx1, x2 = msgs[m].bx2, ew = msgs[m].bew, e, pts[18];
-	short mine = (msgs[m].flags & ECN_MSG_OUT) != 0, colour = ncolors >= 16;
+	short mine = (msgs[m].flags & ECN_MSG_OUT) != 0;
+	if (ncolors >= 16) {
+		bubble_ground(m, top, bot, top, bot);
+		return;
+	}
 	bf_pen = -1;
-	if (mine && !colour) {
+	if (mine) {
 		bf_box(x2 + 1, top + 2, x2 + 2, bot + 2, 1);
 		bf_box(x1 + 2, bot + 1, x2, bot + 2, 1);
-	}
-	if (mine && colour) {
-		/* its first and last rows' grey in the boxes below theirs: the
-		   corners' pixels there are the edge's, drawn over them (yours'
-		   edge is one pixel) */
-		short g1 = top + 1, g2 = bot - 1;
-		if (ew != 1) {
-			bf_box(x1 + 2, top + 1, x2 - 2, top + 1, 8);
-			bf_box(x1 + 2, bot - 1, x2 - 2, bot - 1, 8);
-			g1 = top + 2;
-			g2 = bot - 2;
-		}
-		if (hole_y2 >= top + 2 && hole_y1 <= bot - 2) {
-			bf_box(x1 + 1, g1, x2 - 1, hole_y1 - 1, 8);
-			bf_box(x1 + 1, hole_y2 + 1, x2 - 1, g2, 8);
-			bf_box(x1 + 1, hole_y1, hole_x1 - 1, hole_y2, 8);
-			bf_box(hole_x2 + 1, hole_y1, x2 - 1, hole_y2, 8);
-		} else
-			bf_box(x1 + 1, g1, x2 - 1, g2, 8);
 	}
 	vc_line(msgs[m].bpen);
 	for (e = 0; e < ew; e++) {
@@ -1934,7 +2080,8 @@ static void draw_row_in(short r, short li, short y, short col)
 	}
 	if (m >= 0) {
 		x = msgs[m].btx;
-		row_grey = (msgs[m].flags & ECN_MSG_OUT) && ncolors >= 16;
+		row_grey = ncolors >= 16;
+		row_ground = bub_pen[(msgs[m].flags & ECN_MSG_OUT) != 0];
 	}
 	if ((l->kind & L_TYPE) == L_HEADER) {
 		/* a group's sender, at the top of their run's first bubble
@@ -1973,7 +2120,16 @@ static void draw_row_in(short r, short li, short y, short col)
 		x = tx + (cols - TIMEW - 1) * cw - vis * cw;
 	}
 	if ((l->kind & L_TYPE) == L_GREY && ncolors >= 16 && !bidi_has_rtl(tb + l->off, l->len)) {
-		grey_text(x, y, tb + l->off, l->len);	/* a quoted line, a photo's place */
+		if (m >= 0 && l->len && tb[l->off] == '\x03') {
+			/* a reply's quoted line in its bubble: the arrow dark
+			   grey, the words in the bubble's grey (black with 16
+			   colours: 5.1, decided 16 Dec 2026) */
+			text(x, y, tb + l->off, 1, 0, tos_pen[9]);
+			ink_text(x + cw, y, tb + l->off + 1, l->len - 1);
+		} else if (m >= 0)
+			ink_text(x, y, tb + l->off, l->len);
+		else
+			grey_text(x, y, tb + l->off, l->len);	/* a quoted line, a photo's place */
 		return;
 	}
 	{
@@ -2246,7 +2402,7 @@ static void draw_text(short from_row)
 			is_white[r] = r >= from_row && r < rows && how[r] == RW_WHITE;
 		}
 		for (k = 0; k < ns; k++)
-			if ((msgs[sm[k]].flags & ECN_MSG_OUT) && ncolors >= 16 && (!plan || ry[sb[k]] - ry[sa[k]] >= 4 * ch))
+			if (ncolors >= 16 && (!plan || ry[sb[k]] - ry[sa[k]] >= 4 * ch))
 				for (r = sa[k]; r < sb[k]; r++) {
 					skx1[r] = msgs[sm[k]].bx1;
 					skx2[r] = msgs[sm[k]].bx2;
@@ -5282,7 +5438,7 @@ static void bubbles_lay(void)
 				strlcpy_(seen[k], g->from, sizeof(seen[k]));
 				nseen++;
 			}
-			g->bpen = dark[k];	/* a group's sender: 2 pixels in their pen */
+			g->bpen = dark[k];	/* a group's sender: their name in their pen */
 			g->bew = 2;
 		}
 	}
@@ -9444,6 +9600,7 @@ int app_main(void)
 	scr_h = work_out[1] + 1;
 	ncolors = work_out[13];
 	pens_init();
+	bubble_pens();
 	if (!screen_check("EChat", scr_w)) {	/* not in ST low */
 		v_clsvwk(vh);
 		appl_exit();

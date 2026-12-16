@@ -343,15 +343,18 @@ The chat's name is at the top, with "group" at the right for a group and
 
 - a heading for each day ("Today", "Yesterday", else "12 December
   2026"), centred;
-- each message in a rounded bubble: theirs on the left, white, and yours
-  on the right, light grey (in monochrome, yours have a shadow);
+- each message in a rounded bubble: theirs on the left and yours on the
+  right, both pale grey in colour (with 256 colours yours a little
+  lighter); in monochrome white with a black edge, and yours with a
+  shadow;
 - in a group, the sender's name at the top of the first bubble of each
-  run of their messages, in one of six colours (with 16 colours or more),
-  their bubbles edged in the same colour; a channel's posts are on the
-  left, with no name in them;
-- each message's time in grey at its bubble's bottom right, and after
-  yours **one tick** (sent) or **two ticks** (read by the other side);
-- a reply starts with a grey line in its bubble, with a bar at its
+  run of their messages, in bold and in one of six dark colours (with 16
+  colours or more); a channel's posts are on the left, with no name in
+  them;
+- each message's time at its bubble's bottom right (in grey with 256
+  colours or in monochrome, black with 16), and after yours **one tick**
+  (sent) or **two ticks** (read by the other side);
+- a reply starts with a quoted line in its bubble, with a bar at its
   left: an arrow, who wrote the message it answers, and that message's
   start;
 - a change to the chat (someone joined or left, a new name) is a grey

@@ -584,15 +584,19 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   on the press (G 5.8). In mono, the marks are glyphs; in colour, the unread bar is the family's blue.
 - **The chat (right).** Their messages are on the left and mine on the right, each in a rounded speech bubble
   (decided 15 Dec 2026), at most about 78% of the pane wide, with 4 px of padding at the top and bottom and 8 px at
-  the sides. With 16 and 256 colours theirs are white with a 1 px dark grey edge (VDI 9) and mine light grey (VDI 8)
-  with the same edge; the text is black. In mono (TT high, ST high) theirs have a 1 px black edge on white, and mine
-  a 1 px black edge and a 2 px black shadow at the right and the bottom; no text is ever drawn over a dither. A run
-  of one sender's messages are 2 px apart; a new speaker starts 6 px lower. The time is inside the bubble at its
-  bottom right in dark grey, on the last line where it fits, else on a line of its own; ✓ means sent and ✓✓ read,
-  after it. In a group, the sender's name is the first line of their run's first bubble, bold, in one of 6 colours,
-  and their bubbles have a 2 px edge in that colour (in mono the name is bold and underlined, the edge 1 px black).
-  A reply's quoted line stays in the bubble above the text, in grey after ↳, with a 2 px bar at its left (grey;
-  black in mono). Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
+  the sides. In colour both sides are filled in a pale grey with no edge line (decided 16 Dec 2026): with 16 colours
+  both light grey (VDI 8, the palest pen there is); with 256 the two palest greys the palette holds short of white,
+  mine the lighter (the stock palette's pens 18 and 17, #DDDDDD and #EEEEEE; under NVDI its pens 8 and 250), read
+  from the palette as it is, never set. The text is black. In mono (TT high, ST high) theirs have a 1 px black edge
+  on white, and mine a 1 px black edge and a 2 px black shadow at the right and the bottom; no text is ever drawn
+  over a dither. A run of one sender's messages are 2 px apart; a new speaker starts 6 px lower. The time is inside
+  the bubble at its bottom right, on the last line where it fits, else on a line of its own; ✓ means sent and ✓✓
+  read, after it. With 256 colours the time and ticks are in the lightest grey that has 4.5:1 contrast or more on
+  the darker bubble (the stock palette's pen 26, #555555; NVDI's 254), else black; with 16 colours they are black
+  (dark grey can't be read on light grey). In a group, the sender's name is the first line of their run's first
+  bubble, bold, in one of 6 dark colours (in mono bold and underlined, with the 1 px black edge). A reply's quoted
+  line stays in the bubble above the text after ↳, in the time's colour, with a 2 px bar at its left; the ↳ and the
+  bar are dark grey (black in mono). Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
   the stripped thumbnail until the real one comes, in the bubble with the same padding, the caption and time under
   them; a click opens the viewer. Day headings are centred, and service lines ("Avi joined") grey and centred, with
   no bubble; a channel's sponsored message has its own framed grey box.
