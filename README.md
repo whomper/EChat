@@ -4,6 +4,10 @@ A chat app for the Atari TT and Falcon, written in C for GEM. Its networks are s
 Settings; Telegram is the first. This is phase 1a: the Direct connection, on a TT or Falcon (or another
 Atari with a 68020 or better). The Gateway, for the ST and STE, comes next.
 
+![EChat on a Falcon030 in 256 colours: the chat list on the left, a conversation in pale grey speech bubbles with a photo on the right](docs/echat-window.png)
+
+*EChat 0.6 on a Falcon030 in 256 colours (Hatari). The chats are made up for the picture.*
+
 **Highlights** *(the design: [docs/DESIGN.md](docs/DESIGN.md))*
 
 - **Telegram, straight from the Atari:** MTProto on the Falcon or TT itself, with the DSP doing the
