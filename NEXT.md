@@ -111,6 +111,8 @@ This page is where to pick the work up.
   - a long chat scrolled a page: 115-120 ms on Falcon-4:16 (0.5: 65-75), 105-110 on NVDI (80-85), 140 on TT
     mono (110);
   - a channel opened under NVDI: 210 ms (0.5: 190), not yet profiled.
+  - the window drawn on Falcon-4:16: 145 and 205-215 ms with the list hidden and shown (0.5: 125-130 and 190);
+  - a sent photo's redraw: 80 ms on Falcon-4:16 (0.5: 65-70), 90 on NVDI (70-75).
 
   The cost is each bubble's grey fill by TOS (the blitter, one pass per plane) plus one OR blit per run of
   words. Levers, in order:
