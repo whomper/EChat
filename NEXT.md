@@ -103,6 +103,22 @@ This page is where to pick the work up.
   times on `Falcon-4:16`, `Falcon-4:256` and mono); the icon (the owner's decision); the read-only survey of a
   real account (when the owner can scan); the release and the phase report.
 
+## Backlog
+
+- **Faster bubbles (accepted slower in 0.6, decided 16 Dec 2026).** 0.6's pale bubbles left these rows over
+  0.5, measured in interleaved pairs (`tests/hatari/speed.py`):
+  - photo chat opened, its turns: 55 ms on Falcon-4:16 and 60 ms on Falcon-4:256 NVDI (0.5: 40-45; limit 50);
+  - a long chat scrolled a page: 115-120 ms on Falcon-4:16 (0.5: 65-75), 105-110 on NVDI (80-85), 140 on TT
+    mono (110);
+  - a channel opened under NVDI: 210 ms (0.5: 190), not yet profiled.
+
+  The cost is each bubble's grey fill by TOS (the blitter, one pass per plane) plus one OR blit per run of
+  words. Levers, in order:
+  1. OR each whole bubble's grey once after its text, then draw the ↳, the quote bar and the names over it.
+  2. A cheaper CPU span fill: common's `scr_spans_pen` patch (kept in the scratchpad, dropped by the hub)
+     cost about 350 µs a call in C and lost to the VDI. It needs to be 3-5 times cheaper (assembly, or one
+     call per bubble) to win.
+
 ## Things to know
 
 - This container's network passes only HTTP on ports 80 and 443. The live tests use MTProto's HTTP
