@@ -859,6 +859,49 @@ static short row_visible(short y1, short y2)
 	return y2 >= clip[1] && y1 <= clip[3];
 }
 
+/* the VDI's attributes as last set, while the chat's pane is drawn
+   (draw_text sets vc_on and forgets them at its start and end: other code
+   sets them as it likes): each fill, line and text set its attributes
+   again, the same as they were, a VDI call each */
+static short vc_on, vc_fint = -1, vc_fcol = -1, vc_lcol = -1, vc_tfx = -1, vc_tcol = -1;
+
+static void vc_forget(void)
+{
+	vc_fint = vc_fcol = vc_lcol = vc_tfx = vc_tcol = -1;
+}
+
+static void vc_fill(short color)
+{
+	if (!vc_on || vc_fint != 1) {
+		vsf_interior(vh, 1);
+		vc_fint = 1;
+	}
+	if (!vc_on || vc_fcol != color) {
+		vsf_color(vh, color);
+		vc_fcol = color;
+	}
+}
+
+static void vc_line(short color)
+{
+	if (!vc_on || vc_lcol != color) {
+		vsl_color(vh, color);
+		vc_lcol = color;
+	}
+}
+
+static void vc_text(short fx, short color)
+{
+	if (!vc_on || vc_tfx != fx) {
+		vst_effects(vh, fx);
+		vc_tfx = fx;
+	}
+	if (!vc_on || vc_tcol != color) {
+		vst_color(vh, color);
+		vc_tcol = color;
+	}
+}
+
 /* a solid box: common's scr_fill (the guidelines' Speed) where the CPU
    wins (scr_cpu_wins: TOS's own screen and a 68000), pens 0 and 1, cut to
    text_clip's clip as the VDI's is; other pens, a 68030 (whose TOS fills
@@ -875,8 +918,7 @@ static void fill(short x1, short y1, short x2, short y2, short color)
 		scr_fill(vh, p, color);
 		return;
 	}
-	vsf_interior(vh, 1);
-	vsf_color(vh, color);
+	vc_fill(color);
 	vr_recfl(vh, p);
 }
 
@@ -907,7 +949,7 @@ static void line(short x1, short y1, short x2, short y2, short color)
 	p[1] = y1;
 	p[2] = x2;
 	p[3] = y2;
-	vsl_color(vh, color);
+	vc_line(color);
 	v_pline(vh, 2, p);
 }
 
@@ -929,7 +971,7 @@ static void frame(short x1, short y1, short x2, short y2, short color)
 	p[1] = p[3] = p[9] = y1;
 	p[2] = p[4] = x2;
 	p[5] = p[7] = y2;
-	vsl_color(vh, color);
+	vc_line(color);
 	v_pline(vh, 5, p);
 }
 
@@ -1015,24 +1057,27 @@ static void text(short x, short y, const char *s, short n, short fx, short color
 			vsf_color(vh, 0);
 			vr_recfl(vh, p);
 			vsf_interior(vh, 1);
+			vc_fint = 1;
+			vc_fcol = 0;
 			return;
 		}
 	}
 	fast = color == 1 && text_fx_fast(fx, 1);
 	bold = fx & 1;
-	vst_effects(vh, fx & ~1);
-	vst_color(vh, color);
+	vc_text(fx & ~1, color);
 	if (n > 0 && heb_mode != HM_MAP && has_heb(s, n)) {
 		if (n > 128)
 			n = 128;
 		vst_effects(vh, fx);	/* a vector font's, in its own cells */
+		vc_forget();
 		heb_runs(x, y, s, n);
 		return;
 	}
 	text_n(vh, x, y, s, n);
-	if (fast)
+	if (fast) {
 		text_fx(vh, x, y, s, n, fx, color);
-	else if (bold)
+		vc_lcol = -1;	/* its underline sets the line's colour */
+	} else if (bold)
 		text_bold_strike(vh, x, y, s, n);
 	if (fast || bold)
 		vswr_mode(vh, 2);	/* both may leave it replace */
@@ -1061,16 +1106,14 @@ static void text_white(short x, short y, const char *s, short n, short fx, short
 		return;
 	}
 	if (st == 0) {		/* the first draw is the VDI's, then checked */
-		vst_effects(vh, 0);
-		vst_color(vh, 1);
+		vc_text(0, 1);
 	}
 	text_plain(vh, x, y, s, n);
 	if (fx) {
 		/* text_fx draws a character again by the VDI where TOS's bold
 		   smears into the clip's first column: in black, plain, as
 		   text() has them */
-		vst_effects(vh, 0);
-		vst_color(vh, 1);
+		vc_text(0, 1);
 		text_fx(vh, x, y, s, n, 1, 1);	/* (a TT's own TOS: struck twice, common's text_self_or_bad) */
 		vswr_mode(vh, 2);	/* as text(): text_fx may leave it replace */
 	}
@@ -1445,8 +1488,10 @@ static void draw_sidebar(void)
 				   words, which TOS's VDI draws the slow way (5.8: a
 				   press shown at once) */
 				draw_item_words(it, x, y, lr, 1);
-				if (sel)
+				if (sel) {
 					scr_xor(vh, box);
+					vc_forget();
+				}
 			} else {
 				if (sel)
 					fill(box[0], box[1], box[2], box[3], sel_pen());
@@ -1521,8 +1566,16 @@ static short msg_at_last;		/* (the last found: a row asks for its message a few 
 static short msg_at(long off)
 {
 	short lo = 0, hi = nmsg - 1;
-	if (msg_at_last < nmsg && off >= msgs[msg_at_last].beg && off < msgs[msg_at_last].end)
-		return msg_at_last;
+	if (msg_at_last < nmsg && off >= msgs[msg_at_last].beg) {
+		/* (the rows asked down the pane: this one's, the gap after it,
+		   or the next one's) */
+		if (off < msgs[msg_at_last].end)
+			return msg_at_last;
+		if (msg_at_last + 1 < nmsg && off < msgs[msg_at_last + 1].beg)
+			return -1;
+		if (msg_at_last + 1 < nmsg && off < msgs[msg_at_last + 1].end)
+			return ++msg_at_last;
+	}
 	while (lo <= hi) {
 		short m = (lo + hi) / 2;
 		if (off < msgs[m].beg)
@@ -1636,10 +1689,7 @@ static void bf_box(short x1, short y1, short x2, short y2, short pen)
 		bf_pen = -1;		/* (fill sets the VDI's attributes its own way) */
 		return;
 	}
-	if (bf_pen < 0)
-		vsf_interior(vh, 1);
-	if (pen != bf_pen)
-		vsf_color(vh, pen);
+	vc_fill(pen);
 	bf_pen = pen;
 	p[0] = x1;
 	p[1] = y1;
@@ -1669,14 +1719,21 @@ static void bubble_band(short m, short ya, short yb, short top, short bot)
 		   ground inside it */
 		short e, pts[12], t = top >= ya && top <= yb, ye = t ? (yb < bot ? yb : bot) : (ya > top ? ya : top);
 		short ed = t ? top : bot, s1 = t ? 1 : -1;	/* the edge's line, and inward */
-		if (ground >= 0) {
+		if (ground >= 0 && ew == 1) {
+			/* one box: its corners' pixels in it are the edge's,
+			   drawn over it below */
+			if (t)
+				bf_box(x1 + 1, ed + 1, x2 - 1, ye, ground);
+			else
+				bf_box(x1 + 1, ye, x2 - 1, ed - 1, ground);
+		} else if (ground >= 0) {
 			bf_box(x1 + 2, ed + s1, x2 - 2, ed + s1, ground);
 			if (t)
 				bf_box(x1 + 1, ed + 2, x2 - 1, ye, ground);
 			else
 				bf_box(x1 + 1, ye, x2 - 1, ed - 2, ground);
 		}
-		vsl_color(vh, ep);
+		vc_line(ep);
 		for (e = 0; e < ew; e++) {
 			pts[0] = x1 + e;
 			pts[1] = ye;
@@ -1750,17 +1807,25 @@ static void bubble_whole(short m, short top, short bot)
 		bf_box(x1 + 2, bot + 1, x2, bot + 2, 1);
 	}
 	if (mine && colour) {
-		bf_box(x1 + 2, top + 1, x2 - 2, top + 1, 8);
-		bf_box(x1 + 2, bot - 1, x2 - 2, bot - 1, 8);
+		/* its first and last rows' grey in the boxes below theirs: the
+		   corners' pixels there are the edge's, drawn over them (yours'
+		   edge is one pixel) */
+		short g1 = top + 1, g2 = bot - 1;
+		if (ew != 1) {
+			bf_box(x1 + 2, top + 1, x2 - 2, top + 1, 8);
+			bf_box(x1 + 2, bot - 1, x2 - 2, bot - 1, 8);
+			g1 = top + 2;
+			g2 = bot - 2;
+		}
 		if (hole_y2 >= top + 2 && hole_y1 <= bot - 2) {
-			bf_box(x1 + 1, top + 2, x2 - 1, hole_y1 - 1, 8);
-			bf_box(x1 + 1, hole_y2 + 1, x2 - 1, bot - 2, 8);
+			bf_box(x1 + 1, g1, x2 - 1, hole_y1 - 1, 8);
+			bf_box(x1 + 1, hole_y2 + 1, x2 - 1, g2, 8);
 			bf_box(x1 + 1, hole_y1, hole_x1 - 1, hole_y2, 8);
 			bf_box(hole_x2 + 1, hole_y1, x2 - 1, hole_y2, 8);
 		} else
-			bf_box(x1 + 1, top + 2, x2 - 1, bot - 2, 8);
+			bf_box(x1 + 1, g1, x2 - 1, g2, 8);
 	}
-	vsl_color(vh, msgs[m].bpen);
+	vc_line(msgs[m].bpen);
 	for (e = 0; e < ew; e++) {
 		pts[0] = x1 + e, pts[1] = top + 2 + e;
 		pts[2] = x1 + 2 + e, pts[3] = top + e;
@@ -1985,10 +2050,14 @@ enum { RW_NONE, RW_COL, RW_WHOLE, RW_AGAIN, RW_PIC, RW_WHITE };
    into another) */
 /* the pane's pixels y to y + h - 1 (from its top) showed nothing: every
    row drawn over them was white (shown[]'s places) */
+static short ww_from;	/* was_white's first entry to look at (draw_text: 0, the rows asked in order down) */
+
 static short was_white(short y, short h)
 {
 	short q, covered = 0;
-	for (q = 0; q < SHOWN_MAX; q++) {
+	while (ww_from < SHOWN_MAX && (shown[ww_from].h <= 0 || shown[ww_from].y + shown[ww_from].h <= y))
+		ww_from++;	/* (ends above this row: above the next too) */
+	for (q = ww_from; q < SHOWN_MAX; q++) {
 		if (shown[q].h > 0 && shown[q].y >= y + h)
 			break;		/* (the rows are in order down the pane) */
 		if (shown[q].h <= 0 || shown[q].y + shown[q].h <= y)
@@ -2030,6 +2099,46 @@ static short row_how(short r, short li, short *col, short white)
 	return white && shown[r].off == -2 ? RW_WHITE : RW_WHOLE;
 }
 
+/* rows a to b - 1 filled white from y1 (the first's top, or above it) to
+   the last's bottom, but for each row's part skx1..skx2 (draw_text: your
+   bubble's, its edge and grey drawn over all of it) and the rows white
+   already (a chat's messages come after "Loading...": in 256 colours
+   under NVDI their bubbles' rows were filled white again, 16 ms of a
+   stock Falcon's for a chat with a photo); runs of rows alike one fill
+   (or two, beside the bubble) */
+static short skx1[SHOWN_MAX], skx2[SHOWN_MAX];
+static unsigned char is_white[SHOWN_MAX];	/* the row's place white already (RW_WHITE): not filled */
+
+static void white_rows(short a, short b, short y1)
+{
+	if (a < b && (skx2[a] >= 0 || is_white[a]) && y1 < ty + ry[a]) {
+		fill(px, y1, px + pw - 1, ty + ry[a] - 1, 0);	/* (the gap above the first row, all of it) */
+		y1 = ty + ry[a];
+	}
+	while (a < b) {
+		short q = a + 1, x1 = skx1[a], x2 = skx2[a], y2;
+		if (is_white[a]) {
+			y1 = ty + ry[++a];
+			continue;
+		}
+		while (q < b && !is_white[q] && skx2[q] == x2 && (x2 < 0 || skx1[q] == x1))
+			q++;
+		y2 = ty + ry[q] - 1;
+		if (y1 <= y2) {
+			if (x2 < 0)
+				fill(px, y1, px + pw - 1, y2, 0);
+			else {
+				if (x1 > px)
+					fill(px, y1, x1 - 1, y2, 0);
+				if (x2 < px + pw - 1)
+					fill(x2 + 1, y1, px + pw - 1, y2, 0);
+			}
+		}
+		a = q;
+		y1 = ty + ry[q];
+	}
+}
+
 static void draw_text(short from_row)
 {
 	static unsigned char how[SHOWN_MAX];
@@ -2038,6 +2147,8 @@ static void draw_text(short from_row)
 
 	if (from_row < 0)
 		from_row = 0;
+	vc_forget();
+	vc_on = 1;
 	if (pending_scroll) {
 		/* drawn before the scroll's turn (a window's redraw, the photo's
 		   decode in between): the scroll given up, the rows drawn where
@@ -2056,6 +2167,7 @@ static void draw_text(short from_row)
 	   blitter). Only with the system font on TOS's own screen, where
 	   nothing a row draws reaches into the next */
 	plan = rows <= SHOWN_MAX && text_plain_state() > 0;
+	ww_from = 0;
 	for (r = 0; r < SHOWN_MAX; r++)
 		row_meta_known[r] = 0;
 	for (r = from_row; r < rows && r < SHOWN_MAX; r++) {
@@ -2063,9 +2175,10 @@ static void draw_text(short from_row)
 		y = ty + ry[r];
 		how[r] = RW_NONE;
 		how_col[r] = 0;
-		row_msg[r] = bubble_of(li);
+		row_msg[r] = -1;
 		if (!row_visible(y, y + rh))
 			continue;
+		row_msg[r] = bubble_of(li);
 		whole = clip[0] <= px && clip[2] >= px + pw - 1 && clip[1] <= y && clip[3] >= y + rh - 1;
 		how[r] = RW_WHOLE;
 		/* (the system font's rows don't reach into each other, under
@@ -2076,30 +2189,6 @@ static void draw_text(short from_row)
 		if (text_diff && whole)
 			how[r] = (unsigned char)row_how(r, li, &how_col[r], plan || cur_font_id == 1);
 	}
-	if (plan) {
-		short top = from_row == 0 ? wy + title_h + 1 : -1;
-		for (r = from_row; r <= rows; r++) {
-			if (r < rows && how[r] == RW_WHOLE) {
-				if (band < 0)
-					band = r;
-				continue;
-			}
-			if (band >= 0 || (top >= 0 && r == 0)) {
-				short y1 = band >= 0 ? ty + ry[band] : ty, y2 = ty + ry[r] - 1;
-				if (band == 0 && top >= 0)
-					y1 = top;
-				else if (r == 0 && top >= 0) {	/* the gap alone */
-					y1 = top;
-					y2 = ty - 1;
-				}
-				if (y1 <= y2)
-					fill(px, y1, px + pw - 1, y2, 0);
-				band = -1;
-			}
-			top = -1;
-		}
-	} else if (from_row == 0)
-		fill(px, wy + title_h + 1, px + pw - 1, ty - 1, 0);
 	/* a bubble's rows drawn whole together: its sides and ground once for
 	   them all, not a row at a time (each a few of the VDI's fills: some
 	   40 ms of a stock Falcon's in 16 colours for a chat with a photo); a
@@ -2142,11 +2231,50 @@ static void draw_text(short from_row)
 			ns++;
 			r = b;
 		}
+		/* the white under the rows: in plan, one fill for each run of
+		   rows drawn whole; else each bubble's rows' (and their gaps').
+		   Not under your bubble's rows in colour, whose edge and grey
+		   cover them, and its photo's box the hole in the grey (a
+		   68030's fills are TOS's, each pixel the blitter's: there it
+		   was filled twice, white then grey). On TOS's own screen a tall
+		   one only, four rows or more: a fill more for a short one cost
+		   more than its white (a page of a pen pal's letters, 2 ms more
+		   of a stock Falcon's in 16 colours); NVDI's fills cost their
+		   pixels alone */
+		for (r = 0; r < SHOWN_MAX; r++) {
+			skx2[r] = -1;
+			is_white[r] = r >= from_row && r < rows && how[r] == RW_WHITE;
+		}
+		for (k = 0; k < ns; k++)
+			if ((msgs[sm[k]].flags & ECN_MSG_OUT) && ncolors >= 16 && (!plan || ry[sb[k]] - ry[sa[k]] >= 4 * ch))
+				for (r = sa[k]; r < sb[k]; r++) {
+					skx1[r] = msgs[sm[k]].bx1;
+					skx2[r] = msgs[sm[k]].bx2;
+				}
+		if (plan) {
+			short top = from_row == 0 ? wy + title_h + 1 : -1;
+			for (r = from_row; r <= rows; r++) {
+				if (r < rows && how[r] == RW_WHOLE) {
+					if (band < 0)
+						band = r;
+					continue;
+				}
+				if (band >= 0)
+					white_rows(band, r, band == 0 && top >= 0 ? top : ty + ry[band]);
+				else if (top >= 0 && r == 0 && top <= ty - 1)	/* the gap alone */
+					fill(px, top, px + pw - 1, ty - 1, 0);
+				band = -1;
+				top = -1;
+			}
+		} else if (from_row == 0)
+			fill(px, wy + title_h + 1, px + pw - 1, ty - 1, 0);
 		for (k = 0; !plan && k < ns; k++) {	/* the grounds first */
 			short a = sw[k] ? sa[k] - 1 : sa[k], b = sw[k] ? sb[k] + 1 : sb[k];
-			fill(px, ty + ry[a], px + pw - 1, ty + ry[b] - 1, 0);
-			while (a < b)
-				prefill[a++] = 1;
+			white_rows(a, b, ty + ry[a]);
+			while (a < b) {
+				prefill[a] = 1;
+				is_white[a++] = 1;	/* (a gap between two bubbles: filled with the first) */
+			}
 		}
 		for (k = 0; k < ns; k++) {
 			short a = sa[k], b = sb[k];
@@ -2235,6 +2363,8 @@ static void draw_text(short from_row)
 	y = ty + ry[rows];
 	if (row_visible(y, status_y - input_h - 1))
 		fill(px, y, px + pw - 1, status_y - input_h - 1, 0);
+	vc_on = 0;
+	vc_forget();
 }
 
 /* move the text area up by n lines on screen (down for n < 0), if the
@@ -4744,6 +4874,8 @@ static void ph_flush(void)
 		vsf_color(vh, 1);
 		vr_recfl(vh, pxy);
 		vsf_interior(vh, 1);
+		vc_fint = 1;
+		vc_fcol = 1;
 	}
 }
 
@@ -4918,6 +5050,8 @@ static void draw_photo_row(short li, short y)
 		vsf_color(vh, 1);
 		vr_recfl(vh, pxy);
 		vsf_interior(vh, 1);
+		vc_fint = 1;
+		vc_fcol = 1;
 	}
 	if (p->st == PH_FAILED && p->id[0] != 't') {
 		/* a failed one crossed: each diagonal's part in this row */
@@ -5375,8 +5509,6 @@ static void render_pane(void)
 		pending_scroll = top_line - screen_top;
 		scroll_diff = 1;
 	}
-	if (was_loading)	/* the chat's messages in place of "Loading...": the pane drawn whole, a redraw */
-		aes_profile_tag(MSG_REDRAW_TAG);
 	text_dirty_row = 0;
 	dirty |= D_TEXT;
 	slider_due = 1;

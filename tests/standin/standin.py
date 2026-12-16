@@ -241,16 +241,21 @@ MANY_FIRST = ["Abe", "Bea", "Cy", "Di", "Ed", "Flo", "Gus", "Ida", "Jon", "Kay",
 MANY_LAST = ["Amos", "Bell", "Carr", "Dale", "Eden", "Ford", "Gale", "Hart", "Ives", "Judd"]
 
 
+def pen_pal(newest=1000):
+    """the pen pal's chat alone (many's; the speed rig's long chat of bubbles): her letters, oldest
+    first, and every third one ours; the newest that many minutes ago"""
+    MANY_PEOPLE[LONG[0]] = LONG[1:]
+    HISTORY[("u", LONG[0])] = [(20000 + k, 0 if k % 3 == 0 else LONG[0], k % 3 == 0, newest + 3 * (LONG_N - k),
+                                "Letter number %d" % k, 0) for k in range(1, LONG_N + 1)]
+
+
 def many(n):
     for uid in list(MANY_PEOPLE):
         HISTORY.pop(("u", uid), None)
     MANY_PEOPLE.clear()
     if not n:
         return
-    MANY_PEOPLE[LONG[0]] = LONG[1:]
-    # the pen pal's letters, oldest first: hers, and every third one ours; the newest 1000 minutes ago
-    HISTORY[("u", LONG[0])] = [(20000 + k, 0 if k % 3 == 0 else LONG[0], k % 3 == 0, 1000 + 3 * (LONG_N - k),
-                                "Letter number %d" % k, 0) for k in range(1, LONG_N + 1)]
+    pen_pal()
     for k in range(n):
         uid = 2201 + k
         MANY_PEOPLE[uid] = (MANY_FIRST[k % len(MANY_FIRST)], MANY_LAST[k // len(MANY_FIRST) % len(MANY_LAST)])

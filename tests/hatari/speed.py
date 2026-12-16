@@ -12,10 +12,11 @@ ST here. XDISPLAY (the environment) names the display, else :93.
 
 It drives build/atari/aprof/ECHAT.PRG (make -C atari speed: ECHATT.PRG,
 the stand-in's build, with -DAES_PROFILE=20, laid out as ECHAT.PRG) against
-tests/standin's stand-in DC, served from this process, with 38 more chats
-of our own so that the list scrolls (43 rows with the stand-in's own five,
-its two channels among them), over FAKESTNG's block transport (a
-network card's speed: machines.py network(block=True)); over the serial
+tests/standin's stand-in DC, served from this process, with 37 more chats
+of our own and the stand-in's pen pal (400 letters) so that the list
+scrolls (43 rows with the stand-in's own five, its two channels among
+them), over FAKESTNG's block transport (a network card's speed:
+machines.py network(block=True)); over the serial
 bridge every byte costs the Atari an interrupt, which no network card
 does. For each machine:
   - an account signed in first with ECHATT.PRG (tests/hatari/window's
@@ -35,7 +36,8 @@ does. For each machine:
     turns are those until the status says "Photo sent", each part sealed
     and sent (the sent photo's own download and decode after it are the
     row after). Last, a channel opened (Falcon News): its posts, and its
-    sponsored message's box drawn as its own row.
+    sponsored message's box drawn as its own row; and the pen pal's long
+    chat of bubbles, scrolled back a line and a page.
 Where a row's time goes: common/tests/speed/gemprof.py, or Hatari's
 profiler as the family's speed.py says, with build/atari/aprof/echat.elf.
 Screenshots of each step are left in WORK/MACHINE/shots.
@@ -82,11 +84,14 @@ FIRST = ["Alma", "Ben", "Cleo", "Dov", "Eli", "Fay", "Gil", "Hana", "Ivo", "Jo"]
 LAST = ["Adler", "Brook", "Cole", "Dorn", "Ellis", "Frost", "Grey", "Hale"]
 
 
-def more_chats(n=38):
+def more_chats(n=37):
     """n chats of our own added to the stand-in's (made-up names, older than
-    its own three, so those stay at the list's top)"""
+    its own three, so those stay at the list's top), and its pen pal's long
+    chat (400 letters, a third of them ours: bubbles to scroll), just after
+    Falcon News"""
     if any(p[0] == 2101 for p in standin.PEOPLE):
         return
+    standin.pen_pal(newest=950)
     for k in range(n):
         uid = 2101 + k
         standin.PEOPLE.append((uid, FIRST[k % len(FIRST)], LAST[k // len(FIRST) % len(LAST)]))
@@ -177,31 +182,25 @@ class Run:
             f.write("hatari-event keypress 0x%02x\n" % code)
         time.sleep(0.15)
 
-    def row(self, what, budget, do, check, job=False, redraw=False):
+    def row(self, what, budget, do, check, job=False):
         """r.act, then check(new console text, shot before, shot after)
         tells whether it did what its name says; a row that didn't is a
-        fault of the run, whatever its figure. redraw=True (a job's): the
-        pane's redraw with the messages that came, tagged so by EChat's
-        render_pane, is a row of its own at a window's time, as the sent
-        photo's is (a redraw of 300 ms or less isn't sliced)"""
+        fault of the run, whatever its figure"""
         r = self.r
         at = self.size()
         before = shutil.copy(r.shot("before"), os.path.join(r.shots, "before-%02d.png" % (r.n + 1)))
         kept = len(r.results)
         r.act(what, budget, do, job=job)
         if job:
-            # the overlay's load (and the pane's redraw) out of the job's turns: lines of their own
+            # the overlay's load out of the job's turns: its own line
             gaps = re.findall(r"AESGAP (\d+) ms ([^\r\n]*)", self.since(at))
             loads = [int(g) for g, tag in gaps if tag == LOAD_TAG]
-            redraws = [int(g) for g, tag in gaps if redraw and tag == REDRAW_TAG] if len(gaps) > 1 else []
-            if loads or redraws:
-                rest = [int(g) for g, tag in gaps if tag != LOAD_TAG and not (redraw and tag == REDRAW_TAG)]
+            if loads:
+                rest = [int(g) for g, tag in gaps if tag != LOAD_TAG]
                 del r.results[kept:]
                 r.results.append((what, rest[0] if rest else 0, budget))
                 if len(rest) > 1:
                     r.results.append((what + ": its turns", max(rest[1:]), speed.JOB_030))
-                if redraws:
-                    r.results.append((what + ": the redraw", max(redraws), speed.WINDOW))
                 self.loads += [(what, ms) for ms in loads]
         after = os.path.join(r.shots, sorted(f for f in os.listdir(r.shots) if f.startswith("%02d-" % r.n))[0])
         why = check(self.since(at), before, after)
@@ -330,7 +329,7 @@ def run(work, spec, display, port):
             r.key("Return")
             ru.wait(at, lambda l: l.startswith("ECHAT photo u2003 8 "), 180)
         ru.row("a chat with a photo opened", speed.WINDOW, open_dana,
-               has("ECHAT photo u2003 8 "), job=True, redraw=True)
+               has("ECHAT photo u2003 8 "), job=True)
         ph = [l for l in ru.lines(at) if l.startswith("ECHAT photo u2003 8 ") and " at " in l]
         if ph:
             vx, vy = (int(n) for n in ph[-1].split(" at ")[1].split()[:2])
@@ -392,6 +391,21 @@ def run(work, spec, display, port):
         if cut >= 0:
             box = [int(g) for g in re.findall(r"AESGAP (\d+) ms", new[cut:])]
             r.results.append(("a channel opened: its Sponsored box drawn", max(box) if box else 0, speed.WINDOW))
+        # the pen pal's long chat (Tab, the frame on Falcon News; Down; Return), its newest letters at the
+        # pane's end, a bubble each: scrolled back a line (Up) and a page (Shift+Up), the keys the reply
+        # line's again once a chat is open
+        r.key("Tab")
+        r.key("Down")
+        r.still()
+        at = ru.size()
+        r.key("Return")
+        if ru.wait(at, lambda l: l.startswith("ECHAT open") and "u2950" in l, 30):
+            time.sleep(3)
+            r.still()
+            ru.row("a long chat scrolled a line", speed.LINE, lambda: r.key("Up"), changed(1))
+            ru.row("a long chat scrolled a page", speed.PAGE, lambda: r.key("shift+Up"), changed(1))
+        else:
+            ru.faults.append("the pen pal's chat not opened")
         bad = r.report()
         for what, ms in ru.loads:
             print("  load  PIC.OVL's first load (%s): %d ms, one stretch of its own, as every overlay's first load"
