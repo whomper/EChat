@@ -103,6 +103,42 @@ This page is where to pick the work up.
   times on `Falcon-4:16`, `Falcon-4:256` and mono); the icon (the owner's decision); the read-only survey of a
   real account (when the owner can scan); the release and the phase report.
 
+## Planned: other machines (decided 16 Dec 2026, built only on the owner's order)
+
+By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX); DESIGN decision 12. In this order:
+
+1. **68060** (CT60/CT63, Milan, Hades): no third package, no second program.
+   - ECHAT.PRG must not use the 64-bit `mulu.l`/`divu.l` or MOVEP: a 68060 traps them, an exception where no
+     support package is installed. Check the disassembly (`mkfirebee.py --68060` stops on them); 64-bit maths
+     through common's `ll64.c` and the C helpers.
+   - 60 files are a speed option in the standard zip (`tls060.ovl` already; a `pic060.ovl` only if a measurement
+     shows a gain), picked at the start on `_CPU` 60 without `_CF_`, when the file is beside the program.
+   - Rig: common's `xaaes --machine ct60` on Hatari's 68060, run when 68030-specific code, the overlays, file
+     names or file access change. True-colour cards (Radeon, SuperVidel) are the gate's row 5 (ARAnyM, fVDI at
+     32, 24 and 16 bits).
+2. **Vampire V4SA (68080):** no build of its own and no AMMX; not a 68060.
+   - `cpu_is_080()` tells it (its `_CPU` reads 80, 40 or 60); it takes the 68030 files, never the 60 ones
+     (decided 15 Dec 2026; `tls_ovl.c` does). Any 60-file choice of EChat's own asks `cpu_is_080()` first.
+   - NatFeats probed only where the INF says `NATFEATS=1`; `nf.S` takes the vector from VBR.
+   - SAGA screens: chunky 8-bit through the VDI as any 256-colour screen, 16/32-bit through `tcpix` as true colour.
+   - No rig: real hardware and a tester's log.
+3. **FireBee (ColdFire V4e):** native, in a package of its own (decided 22 Nov 2026).
+   - Two zips a release, nothing loose: `echat-x.y.zip` and `echat-x.y-firebee.zip`, the same file names, every
+     file ColdFire code; the release checks through the API that the standard zip comes last (EUpdate up to 2.14).
+   - Build: common's `tools/mkfirebee.py --elf build/ECHAT.elf OUT` (`-mcpu=5475`; `cpucheck_cf.S`, `ll64.c`);
+     it fails on EMAC or a hand-written Line-A word in EChat's own assembly.
+   - TLS: common's `tlsovl/tlsfb.ovl` copied as `tls.ovl` (C for GCM and IGE); no `tls060.ovl` in that zip.
+   - PIC.OVL: no ColdFire build in common yet: build it through `mkfirebee.py` as EWeb builds its overlays, or
+     link `pic.c` into the FireBee build (or ask the hub for a common `picfb.ovl`). No DSP: the CPU paths already.
+   - Screen: 16/32-bit through `tcpix`; past 8 planes theme.c's pens 16-31 aren't set, colours come from the
+     pen-nearest of 0-15 and the RGB roles; some FireBees run 8-bit.
+   - Alerts: each build names the other package on the wrong machine (`cpu_alert` / `cpu_cf_alert`).
+   - Tests: the core under `qemu-m68k -cpu cfv4e` against the host build (as `common/tests/coldfire`); each
+     build's alert on the FireBee stand-in (`FireBee:16`), a Falcon and an ST. GEM, the screen and the real speed
+     only from a tester's FireBee and its log.
+
+No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
+
 ## Backlog
 
 - **Faster bubbles (accepted slower in 0.6, decided 16 Dec 2026).** 0.6's pale bubbles left these rows over
