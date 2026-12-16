@@ -582,12 +582,20 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   two lines: the bold name and the time, then the preview and the unread count in brackets. ★ marks pinned chats;
   muted chats show the muted mark in grey. An unread chat has a bar at its left edge. The selected row is inverted
   on the press (G 5.8). In mono, the marks are glyphs; in colour, the unread bar is the family's blue.
-- **The chat (right).** Their messages are on the left and mine on the right, with no bubbles (cheap to draw, G
-  "Speed"). In a group, a sender's name goes over their run of messages, bold, in one of 6 colours (or underlined in
-  mono). Each time is right-aligned in grey. ✓ means sent and ✓✓ means read. Day headings are centred. Service
-  lines ("Avi joined") are grey and centred. A reply shows ↳ with the quoted line in grey. Photos are drawn in a
-  one-pixel frame at most 240 px wide (ST medium 240 × 90 cells), blurred from the stripped thumbnail until the real
-  one comes. A click opens the viewer.
+- **The chat (right).** Their messages are on the left and mine on the right, each in a rounded speech bubble
+  (decided 15 Dec 2026), at most about 78% of the pane wide, with 4 px of padding at the top and bottom and 8 px at
+  the sides. With 16 and 256 colours theirs are white with a 1 px dark grey edge (VDI 9) and mine light grey (VDI 8)
+  with the same edge; the text is black. In mono (TT high, ST high) theirs have a 1 px black edge on white, and mine
+  a 1 px black edge and a 2 px black shadow at the right and the bottom; no text is ever drawn over a dither. A run
+  of one sender's messages are 2 px apart; a new speaker starts 6 px lower. The time is inside the bubble at its
+  bottom right in dark grey, on the last line where it fits, else on a line of its own; ✓ means sent and ✓✓ read,
+  after it. In a group, the sender's name is the first line of their run's first bubble, bold, in one of 6 colours,
+  and their bubbles have a 2 px edge in that colour (in mono the name is bold and underlined, the edge 1 px black).
+  A reply's quoted line stays in the bubble above the text, in grey after ↳, with a 2 px bar at its left (grey;
+  black in mono). Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
+  the stripped thumbnail until the real one comes, in the bubble with the same padding, the caption and time under
+  them; a click opens the viewer. Day headings are centred, and service lines ("Avi joined") grey and centred, with
+  no bubble; a channel's sponsored message has its own framed grey box.
 - **The reply line** sits at the bottom, with the family's long text field (G 5.4). It grows to 4 lines and Return
   sends. Shift+Return makes a new line, which is a setting. "Reply to Dana ✕" shows over it while replying; a click
   on ✕ or Esc on an empty field drops the reply.

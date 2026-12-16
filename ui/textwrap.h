@@ -8,7 +8,9 @@
  * where ClaudeST's header was a role letter alone; and a paragraph may
  * start with MK_ROLE and its role (a message's, with no header line over
  * it) and MK_CENTRE (centred: a day's heading, a service line); MK_PHOTO
- * makes a row of a photo's box (its number, 0x20 on, the line's text). */
+ * makes a row of a photo's box (its number, 0x20 on, the line's text);
+ * MK_GAP and a height a line of that many pixels between bubbles (L_GAP,
+ * its len the height). */
 
 static void add_line(long off, short len, u8 kind, u8 role)
 {
@@ -21,12 +23,13 @@ static void add_line(long off, short len, u8 kind, u8 role)
 	nlines++;
 }
 
-/* a message's lines (theirs 'A', yours 'U') leave the time's columns at
-   the right free (TIMEW, echat.c); a sponsored message's ('S') a column
-   more each side, inside its box; EChat's own pages have the width */
+/* a message's lines (theirs 'A', yours 'U') are its bubble's: some 78% of
+   the pane, less its padding (bub_cols, echat.c's layout); a sponsored
+   message's ('S') a column in each side of its box; EChat's own pages
+   have the width */
 static short wrap_width(u8 role)
 {
-	short w = role == 'U' || role == 'A' ? cols - TIMEW - 1 : role == 'S' ? cols - TIMEW - 3 : cols;
+	short w = role == 'U' || role == 'A' ? bub_cols : role == 'S' ? cols - TIMEW - 3 : cols;
 	return w < 8 ? 8 : w;
 }
 
@@ -83,6 +86,10 @@ static void wrap_from(long p, u8 role)
 			goto next;
 		}
 		s = p;
+		if (tb[s] == MK_GAP && e - s >= 2) {	/* a gap between bubbles: its height in pixels */
+			add_line(s, (short)((u8)tb[s + 1] - 0x20), L_GAP, role);
+			goto next;
+		}
 		if (tb[s] == MK_ROLE && e - s >= 2) {	/* a message's paragraph: whose */
 			role = (u8)tb[s + 1];
 			s += 2;

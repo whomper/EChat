@@ -177,25 +177,31 @@ class Run:
             f.write("hatari-event keypress 0x%02x\n" % code)
         time.sleep(0.15)
 
-    def row(self, what, budget, do, check, job=False):
+    def row(self, what, budget, do, check, job=False, redraw=False):
         """r.act, then check(new console text, shot before, shot after)
         tells whether it did what its name says; a row that didn't is a
-        fault of the run, whatever its figure"""
+        fault of the run, whatever its figure. redraw=True (a job's): the
+        pane's redraw with the messages that came, tagged so by EChat's
+        render_pane, is a row of its own at a window's time, as the sent
+        photo's is (a redraw of 300 ms or less isn't sliced)"""
         r = self.r
         at = self.size()
         before = shutil.copy(r.shot("before"), os.path.join(r.shots, "before-%02d.png" % (r.n + 1)))
         kept = len(r.results)
         r.act(what, budget, do, job=job)
         if job:
-            # the overlay's load out of the job's turns: its own line
+            # the overlay's load (and the pane's redraw) out of the job's turns: lines of their own
             gaps = re.findall(r"AESGAP (\d+) ms ([^\r\n]*)", self.since(at))
             loads = [int(g) for g, tag in gaps if tag == LOAD_TAG]
-            if loads:
-                rest = [int(g) for g, tag in gaps if tag != LOAD_TAG]
+            redraws = [int(g) for g, tag in gaps if redraw and tag == REDRAW_TAG] if len(gaps) > 1 else []
+            if loads or redraws:
+                rest = [int(g) for g, tag in gaps if tag != LOAD_TAG and not (redraw and tag == REDRAW_TAG)]
                 del r.results[kept:]
                 r.results.append((what, rest[0] if rest else 0, budget))
                 if len(rest) > 1:
                     r.results.append((what + ": its turns", max(rest[1:]), speed.JOB_030))
+                if redraws:
+                    r.results.append((what + ": the redraw", max(redraws), speed.WINDOW))
                 self.loads += [(what, ms) for ms in loads]
         after = os.path.join(r.shots, sorted(f for f in os.listdir(r.shots) if f.startswith("%02d-" % r.n))[0])
         why = check(self.since(at), before, after)
@@ -324,7 +330,7 @@ def run(work, spec, display, port):
             r.key("Return")
             ru.wait(at, lambda l: l.startswith("ECHAT photo u2003 8 "), 180)
         ru.row("a chat with a photo opened", speed.WINDOW, open_dana,
-               has("ECHAT photo u2003 8 "), job=True)
+               has("ECHAT photo u2003 8 "), job=True, redraw=True)
         ph = [l for l in ru.lines(at) if l.startswith("ECHAT photo u2003 8 ") and " at " in l]
         if ph:
             vx, vy = (int(n) for n in ph[-1].split(" at ")[1].split()[:2])

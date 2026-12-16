@@ -343,14 +343,17 @@ The chat's name is at the top, with "group" at the right for a group and
 
 - a heading for each day ("Today", "Yesterday", else "12 December
   2026"), centred;
-- their messages on the left and yours on the right;
-- in a group, the sender's name over each run of their messages, in one
-  of six colours (with 16 colours or more); a channel's posts are on the
-  left, with no name over them;
-- each message's time in grey at the end of its last line, and after
+- each message in a rounded bubble: theirs on the left, white, and yours
+  on the right, light grey (in monochrome, yours have a shadow);
+- in a group, the sender's name at the top of the first bubble of each
+  run of their messages, in one of six colours (with 16 colours or more),
+  their bubbles edged in the same colour; a channel's posts are on the
+  left, with no name in them;
+- each message's time in grey at its bubble's bottom right, and after
   yours **one tick** (sent) or **two ticks** (read by the other side);
-- a reply starts with a grey line: an arrow, who wrote the message it
-  answers, and that message's start;
+- a reply starts with a grey line in its bubble, with a bar at its
+  left: an arrow, who wrote the message it answers, and that message's
+  start;
 - a change to the chat (someone joined or left, a new name) is a grey
   line in the middle: "A change to the chat";
 - a photo is a framed box in the message (see [Photos](#photos)); a
