@@ -139,6 +139,36 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
 
 No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
 
+## Planned: Signal, evaluated first (decided 18 Dec 2026; reviewed when work starts again, nothing built)
+
+Signal is EChat's next service after Telegram (DESIGN decision 13; the adapter interface of decision 9 fits).
+The owner wants it **evaluated on the Atari itself before deciding whether it is Gateway-only**: on a Falcon with
+its DSP, and on the accelerated machines (68060, FireBee, V4SA). The paths, after the evaluation:
+Direct (everything on the Atari), Gateway only (signal-cli in JSON-RPC mode on the Pi, the Atari showing chats; the
+only way for an ST or STE), or both.
+
+**What to measure** (each on Falcon-4:16 first, then the DSP, then the accelerated machines; real hardware's logs for
+the FireBee and V4SA, as the family's tests say):
+- X25519 and Ed25519 (a scalar multiplication; the key agreement and the signatures), in C, in 68030 assembly and,
+  if it pays, on the DSP (its 24-bit words; the DSP already does Telegram's modular exponentiation);
+- one Double Ratchet step: the key derivation (HKDF with HMAC-SHA256), AES-256-CBC and the HMAC-SHA256 of a message;
+- the post-quantum part: ML-KEM-1024 for the first message (PQXDH) and the sparse post-quantum ratchet (SPQR, in
+  Signal's triple ratchet since Oct 2025); whether Signal now requires it is not confirmed;
+- groups: zero-knowledge credentials (Ristretto255 and the zkgroup proofs): what one group message costs;
+- the connection: a WebSocket and protobuf to Signal's servers over TLS (does TLS.OVL take their certificate chain,
+  pinned to Signal's own root), and a photo's AES-CBC and HMAC.
+
+**What to settle first (hub and owner)**
+1. Signal's Terms on unofficial clients: none found in a first search, forum views differ; read the Terms.
+2. The licences: libsignal is AGPLv3 and signal-cli GPLv3 (both seen in a first search; check the current ones). A
+   separate service on the Pi is one thing, code shipped in the zip another.
+3. Signing in: link as a secondary device by QR code (EChat already draws QR codes for Telegram), not registering
+   the number (a captcha in a browser; may log the phone's app out). Five linked devices at most; a linked device is
+   dropped after 30 days without the phone online.
+4. What a linked device gets of history, and what the Gateway's `chat` service (decision 6) already allows.
+
+**Decision, after the evaluation:** Direct, Gateway only or both, put to the owner with the timings.
+
 ## Backlog
 
 - **Faster bubbles (accepted slower in 0.6, decided 16 Dec 2026).** 0.6's pale bubbles left these rows over

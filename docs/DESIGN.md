@@ -23,6 +23,7 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 
 | 11 | The api_id (decided 13 Dec 2026) | **Each user brings their own api_id and api_hash**, from my.telegram.org, typed into Settings' Telegram page and kept encrypted on the Atari with its keys. A release carries none. Section 4.6 |
 | 12 | Other machines (decided 16 Dec 2026) | **Planned, built only on the owner's order, by the family's rules (ATARI-APP-GUIDELINES 7.4, 6.5; TEST-MATRIX)**: the 68060 first (ECHAT.PRG free of 64-bit mulu.l/divu.l and MOVEP, checked by mkfirebee.py --68060; a V4SA's 68080 told by cpu_is_080() and given the 68030 files), then the FireBee as a native ColdFire package of its own (echat-x.y-firebee.zip: mkfirebee.py, tlsfb.ovl, a ColdFire PIC.OVL). No speed pairs on these machines: they are only faster than the stock ones. NEXT.md, "Planned: other machines" |
+| 13 | Signal as the next service (decided 18 Dec 2026) | **Planned; evaluate before deciding the path.** First measure whether EChat can speak Signal itself on the Atari: on a Falcon with its DSP and on the accelerated machines (68060, FireBee, V4SA). Only then decide: Direct, Gateway only (signal-cli on the Pi), or both. Linked as a device by QR code, not registered as a number. Reviewed when work starts again; nothing is built. NEXT.md, "Planned: Signal" |
 
 The project's own api_id (for the rigs and the live checks only) comes from the build machine's environment and is
 never written in a message, a document or git.
