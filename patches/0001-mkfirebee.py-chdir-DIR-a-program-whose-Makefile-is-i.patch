@@ -1,0 +1,322 @@
+From 83b5e000ab16b0cdb07213ee35b03df5679cdaac Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Sat, 19 Dec 2026 08:45:16 +0000
+Subject: [PATCH] mkfirebee.py --chdir DIR: a program whose Makefile is in a
+ folder of its own
+
+EChat's compile rules are in atari/Makefile, with paths relative to it, so
+mkfirebee.py (which runs make at the repository's root and reads build/ and
+common/ from there) could not build it. --chdir DIR runs the make and every
+command in DIR; --elf, --outdir and --emac-ok are as that Makefile names them
+(--elf ../build/atari/echat.elf, the default --outdir becoming ../build/cf/);
+OUT stays relative to where it runs. A program that links ll64.c as one of its
+own objects isn't given a second copy. Without --chdir nothing changes.
+
+Test: tests/mkfirebee/run.py builds a fixture program whose Makefile is in
+fixture/sub as a 68000 program, then as ColdFire through --chdir: the ELF's
+flags say ColdFire, no libgcc member, ll64 not twice, OUT a TOS program.
+EChat's ECHAT.PRG through it is byte for byte what its own tools/mkcf.py makes
+(503087 bytes).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/tests/mkfirebee/.gitignore            |  1 +
+ common/tests/mkfirebee/fixture/flat/Makefile | 16 ++++
+ common/tests/mkfirebee/fixture/sub/Makefile  | 21 ++++++
+ common/tests/mkfirebee/fixture/sub/prog.c    | 10 +++
+ common/tests/mkfirebee/run.py                | 79 ++++++++++++++++++++
+ common/tools/mkfirebee.py                    | 52 +++++++++----
+ 6 files changed, 165 insertions(+), 14 deletions(-)
+ create mode 100644 common/tests/mkfirebee/.gitignore
+ create mode 100644 common/tests/mkfirebee/fixture/flat/Makefile
+ create mode 100644 common/tests/mkfirebee/fixture/sub/Makefile
+ create mode 100644 common/tests/mkfirebee/fixture/sub/prog.c
+ create mode 100755 common/tests/mkfirebee/run.py
+
+diff --git a/common/tests/mkfirebee/.gitignore b/common/tests/mkfirebee/.gitignore
+new file mode 100644
+index 0000000..567609b
+--- /dev/null
++++ b/common/tests/mkfirebee/.gitignore
+@@ -0,0 +1 @@
++build/
+diff --git a/common/tests/mkfirebee/fixture/flat/Makefile b/common/tests/mkfirebee/fixture/flat/Makefile
+new file mode 100644
+index 0000000..489f545
+--- /dev/null
++++ b/common/tests/mkfirebee/fixture/flat/Makefile
+@@ -0,0 +1,16 @@
++# the same program with a flat Makefile at the root, as every app but EChat has (mkfirebee.py without --chdir)
++CC    := m68k-linux-gnu-gcc
++GCCINC := $(shell $(CC) -print-file-name=include)
++CF    := -m68000 -Os -ffreestanding -fno-builtin -fno-pic -fno-pie -nostdinc -isystem $(GCCINC) \
++         -Icommon/atari/include -Icommon/atari -Icommon/src
++LD    := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,common/atari/link.ld -Wl,--build-id=none \
++         -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments
++build/t.elf: build/crt0.o build/cpucheck.o build/prog.o
++	$(CC) $(LD) -Wl,-Map,$@.map -o $@ $^ -lgcc
++build/crt0.o: common/atari/crt0.S
++	@mkdir -p build
++	$(CC) -m68000 -DSTACK_SIZE=16384 -c -o $@ $<
++build/cpucheck.o: common/atari/cpucheck.c
++	$(CC) $(CF) -c -o $@ $<
++build/prog.o: prog.c
++	$(CC) $(CF) -c -o $@ $<
+diff --git a/common/tests/mkfirebee/fixture/sub/Makefile b/common/tests/mkfirebee/fixture/sub/Makefile
+new file mode 100644
+index 0000000..5753e6b
+--- /dev/null
++++ b/common/tests/mkfirebee/fixture/sub/Makefile
+@@ -0,0 +1,21 @@
++# a program whose Makefile sits in a folder of its own, paths relative to it (as EChat's atari/): the
++# 68000 build that mkfirebee.py --chdir sub is run on
++CC    := m68k-linux-gnu-gcc
++GCCINC := $(shell $(CC) -print-file-name=include)
++COMMON ?= ../common
++O     := ../build/sub
++CF    := -m68000 -Os -ffreestanding -fno-builtin -fno-pic -fno-pie -nostdinc -isystem $(GCCINC) \
++         -I$(COMMON)/atari/include -I$(COMMON)/atari -I$(COMMON)/src
++LD    := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(COMMON)/atari/link.ld -Wl,--build-id=none \
++         -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments
++$(O)/t.elf: $(O)/crt0.o $(O)/cpucheck.o $(O)/prog.o $(O)/ll64.o
++	$(CC) $(LD) -Wl,-Map,$@.map -o $@ $^ -lgcc
++$(O)/crt0.o: $(COMMON)/atari/crt0.S
++	@mkdir -p $(O)
++	$(CC) -m68000 -DSTACK_SIZE=16384 -c -o $@ $<
++$(O)/cpucheck.o: $(COMMON)/atari/cpucheck.c
++	$(CC) $(CF) -c -o $@ $<
++$(O)/prog.o: prog.c
++	$(CC) $(CF) -c -o $@ $<
++$(O)/ll64.o: $(COMMON)/atari/ll64.c
++	$(CC) $(CF) -c -o $@ $<
+diff --git a/common/tests/mkfirebee/fixture/sub/prog.c b/common/tests/mkfirebee/fixture/sub/prog.c
+new file mode 100644
+index 0000000..09d156d
+--- /dev/null
++++ b/common/tests/mkfirebee/fixture/sub/prog.c
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ * Copyright (C) 2026 AERA | Erez Yaary */
++/* a program for tests/mkfirebee: nothing but cpucheck's contract and a 64-bit multiply */
++const long cpu_need = 0;
++const char cpu_alert[] = "[3][Not here.][ Quit ]";
++volatile unsigned long long a = 1234567890123ULL, b = 99ULL;
++int app_main(void)
++{
++	return (int)(a * b >> 40);
++}
+diff --git a/common/tests/mkfirebee/run.py b/common/tests/mkfirebee/run.py
+new file mode 100755
+index 0000000..d51e2bf
+--- /dev/null
++++ b/common/tests/mkfirebee/run.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-2.0-or-later
++# Copyright (C) 2026 AERA | Erez Yaary
++"""tools/mkfirebee.py --chdir: a program whose Makefile is in fixture/sub, with paths relative to it, is
++built as a 68000 program and then as ColdFire code. Checks: the ColdFire ELF exists under the build folder's
++cf/, its ELF header says ColdFire (not the 68000), its code has no 68020 libgcc member, ll64.c isn't linked
++twice (the program has it as an object), and OUT is a TOS program (header word 0x601a). Then the same program with a flat Makefile through the old path
++(no --chdir).
++
++    run.py            (needs the cross compiler; a copy of the fixture is made under build/)"""
++import os
++import re
++import shutil
++import subprocess
++import sys
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++COMMON = os.path.normpath(os.path.join(HERE, "..", ".."))
++W = os.path.join(HERE, "build", "work")
++
++
++def run(*a, **k):
++    p = subprocess.run(a, capture_output=True, text=True, **k)
++    if p.returncode:
++        sys.exit("FAIL: %s\n%s%s" % (" ".join(a), p.stdout, p.stderr))
++    return p.stdout
++
++
++def flat():
++    """without --chdir: a flat Makefile at the root, as before (the 64-bit multiply goes through the added ll64.c)"""
++    w = os.path.join(HERE, "build", "flat")
++    shutil.rmtree(w, ignore_errors=True)
++    os.makedirs(w)
++    shutil.copy(os.path.join(HERE, "fixture", "flat", "Makefile"), w)
++    shutil.copy(os.path.join(HERE, "fixture", "sub", "prog.c"), w)
++    os.symlink(COMMON, os.path.join(w, "common"))
++    os.chdir(w)
++    run("make")
++    out = os.path.join(w, "T.PRG")
++    run(sys.executable, os.path.join(COMMON, "tools", "mkfirebee.py"), "--elf", "build/t.elf", out)
++    cf = "build/cf/t.elf"
++    ok = [("flat: ColdFire ELF", ", cf" in ", " + run("m68k-linux-gnu-readelf", "-h", cf).split("Flags:")[1].split("\n")[0]),
++          ("flat: ll64 added", os.path.exists("build/cf/rt/ll64.o")),
++          ("flat: no libgcc member", not re.search(r"libgcc\.a\(", open(cf + ".map").read())),
++          ("flat: TOS program", open(out, "rb").read(2) == b"\x60\x1a")]
++    for n, v in ok:
++        print("%s: %s" % (n, "ok" if v else "FAIL"))
++    return [n for n, v in ok if not v]
++
++
++def main():
++    shutil.rmtree(W, ignore_errors=True)
++    os.makedirs(W)
++    shutil.copytree(os.path.join(HERE, "fixture", "sub"), os.path.join(W, "sub"))
++    os.symlink(COMMON, os.path.join(W, "common"))
++    os.chdir(W)
++    run("make", "-C", "sub")
++    elf = "build/sub/t.elf"
++    assert ", cf" not in run("m68k-linux-gnu-readelf", "-h", elf), "the 68000 build is already ColdFire"
++    out = os.path.join(W, "T.PRG")
++    r = run(sys.executable, os.path.join(COMMON, "tools", "mkfirebee.py"), "--chdir", "sub", "--elf", "../build/sub/t.elf", out)
++    cf = "build/cf/sub/t.elf"
++    hdr = run("m68k-linux-gnu-readelf", "-h", cf)
++    flags = hdr.split("Flags:")[1].split("\n")[0]
++    ok = [("the ColdFire ELF is under build/cf/", os.path.exists(cf)),
++          ("its flags say ColdFire", ", cf" in ", " + flags.strip()),
++          ("no libgcc member linked", not re.search(r"libgcc\.a\(", open(cf + ".map").read())),
++          ("ll64 once", open(cf + ".map").read().count("ll64.o") >= 1 and not os.path.exists("build/cf/rt/ll64.o")),
++          ("OUT is a TOS program", open(out, "rb").read(2) == b"\x60\x1a")]
++    bad = [n for n, v in ok if not v]
++    for n, v in ok:
++        print("%s: %s" % (n, "ok" if v else "FAIL"))
++    print(r.strip().splitlines()[-1])
++    bad += flat()
++    sys.exit(1 if bad else 0)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/common/tools/mkfirebee.py b/common/tools/mkfirebee.py
+index ebb4916..9a60858 100644
+--- a/common/tools/mkfirebee.py
++++ b/common/tools/mkfirebee.py
+@@ -19,13 +19,18 @@ and each cross-compiler command is run again for the ColdFire:
+   with --emac-ok FILE.o (the 68000 build's object path);
+ - no pads: the 68030's caches aren't the ColdFire's.
+ 
++--chdir DIR: for a program whose Makefile is in a folder of its own (EChat's atari/), with paths relative
++to it: the make and every command run in DIR, and --elf, --outdir and --emac-ok are as that Makefile names
++them (--elf ../build/atari/echat.elf; the default --outdir becomes ../build/cf/). OUT stays relative to where
++this runs. A program that links common's ll64.c as one of its own objects isn't given a second copy.
++
+ TLS on the FireBee is common/tlsovl's tlsfb.ovl, shipped in the FireBee zip as tls.ovl (decided 22 Nov
+ 2026: every file of the FireBee package under its standard name; a __mcoldfire__ build's tls_ovl.c loads
+ tls.ovl as named). An accessory is made the same way from its own ELF; it is installed in place of the
+ 68000 one, never beside it (a FireBee loads every .ACC in the root: the guidelines, 7.4). OUT is the
+ build's own name (build/cf/ or binary/cf/); the release's FireBee zip carries it under the standard one.
+ 
+-    common/tools/mkfirebee.py --elf build/NAME.elf [--make "PADS=no"] [--outdir build/cf/]
++    common/tools/mkfirebee.py --elf build/NAME.elf [--make "PADS=no"] [--outdir build/cf/] [--chdir DIR]
+                               [--prgflags 7] [--emac-ok build/x.o ...] OUT.PRG
+ """
+ import argparse
+@@ -37,11 +42,14 @@ import sys
+ 
+ CC = "m68k-linux-gnu-gcc"
+ MCPU = "-mcpu=5475"
++CWD = None		# --chdir: the directory the Makefile's commands run in (its paths are relative to it)
++BUILD = "build/"	# the build folder as the commands name it ("../build/" from a subfolder)
++COMMON = "common"	# common/ as the commands name it
+ CPU_FLAGS = ("-m68000", "-m68020", "-m68020-60", "-m68030", "-m68040", "-m68060", "-msoft-float", "-m68881")
+ 
+ 
+ def run(cmd):
+-    p = subprocess.run(cmd, shell=True, capture_output=True, text=True)
++    p = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=CWD)
+     if p.returncode != 0:
+         sys.stderr.write(cmd + "\n" + p.stdout + p.stderr)
+         sys.exit("mkfirebee: a command failed")
+@@ -55,7 +63,7 @@ def cpu(words, outdir):
+             if MCPU not in out:
+                 out.append(MCPU)
+             continue
+-        out.append(w.replace("build/", outdir, 1) if w.startswith("build/") and w.endswith((".o", ".elf")) else w)
++        out.append(w.replace(BUILD, outdir, 1) if w.startswith(BUILD) and w.endswith((".o", ".elf")) else w)
+     return out
+ 
+ 
+@@ -87,7 +95,7 @@ def emac_in_source(words):
+     w.insert(1, "-S" if src[-1].endswith(".c") else "-E")
+     run(" ".join(shlex.quote(x) for x in w))
+     hits, in_code = [], True
+-    for n, line in enumerate(open(w[w.index("-o") + 1], errors="replace"), 1):
++    for n, line in enumerate(open(os.path.join(CWD or ".", w[w.index("-o") + 1]), errors="replace"), 1):
+         code = line.split("|")[0].split("/*")[0]
+         d = code.strip()
+         # only what goes into code: .text, a .section .text.* or one flagged "x" (data tables don't run)
+@@ -116,7 +124,19 @@ def main():
+     ap.add_argument("--outdir", default="build/cf/")
+     ap.add_argument("--prgflags", default="7")
+     ap.add_argument("--emac-ok", action="append", default=[], metavar="FILE.o")
++    ap.add_argument("--chdir", default=".", metavar="DIR",
++                    help="the folder the Makefile is in and its commands run from (EChat's atari/): --elf, --outdir, "
++                         "--emac-ok and the paths in its commands are relative to it; OUT is relative to where this runs")
+     a = ap.parse_args()
++    global CWD, BUILD, COMMON
++    out_abs = os.path.abspath(a.out)
++    if a.chdir != ".":
++        CWD = a.chdir
++        rel = os.path.relpath(".", a.chdir)		# the repository's root, from DIR
++        BUILD = os.path.normpath(os.path.join(rel, "build")) + "/"
++        COMMON = os.path.normpath(os.path.join(rel, "common"))
++        if a.outdir == "build/cf/":
++            a.outdir = BUILD + "cf/"
+     outdir = a.outdir.rstrip("/") + "/"
+     lines = run("make -n -B %s %s" % (a.elf, a.make)).replace("\\\n", " ").splitlines()
+     compiles, link = [], None
+@@ -130,24 +150,28 @@ def main():
+             link = words
+     if link is None:
+         sys.exit("mkfirebee: make gave no link of " + a.elf)
+-    os.makedirs(outdir + "rt", exist_ok=True)
++    here = (lambda d: os.path.join(CWD, d)) if CWD else (lambda d: d)
++    os.makedirs(here(outdir + "rt"), exist_ok=True)
+     n, bad = 0, []
+-    allowed = set(f.replace("build/", outdir, 1) for f in a.emac_ok)
++    allowed = set(f.replace(BUILD, outdir, 1) for f in a.emac_ok)
+     for words in compiles:
+         obj = words[words.index("-o") + 1]
+-        if "common/atari/cpucheck.c" in words:
+-            words = [CC, MCPU, "-c", "common/atari/cpucheck_cf.S", "-o", obj]
++        if COMMON + "/atari/cpucheck.c" in words:
++            words = [CC, MCPU, "-c", COMMON + "/atari/cpucheck_cf.S", "-o", obj]
+         words = cpu(words, outdir)
+-        os.makedirs(os.path.dirname(words[words.index("-o") + 1]) or ".", exist_ok=True)
++        os.makedirs(here(os.path.dirname(words[words.index("-o") + 1]) or "."), exist_ok=True)
+         run(" ".join(shlex.quote(w) for w in words))
+         if words[words.index("-o") + 1] not in allowed:
+             bad += emac_in_source(words)
+         n += 1
+-    run(" ".join([CC, MCPU, "-O2", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-pie",
+-                  "-fno-asynchronous-unwind-tables", "-c", "common/atari/ll64.c", "-o", outdir + "rt/ll64.o"]))
++    # (ll64.c is added unless the program links it as one of its own objects: EChat's does)
++    own_ll64 = any(w.endswith("ll64.o") for w in link)
++    if not own_ll64:
++        run(" ".join([CC, MCPU, "-O2", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-pie",
++                      "-fno-asynchronous-unwind-tables", "-c", COMMON + "/atari/ll64.c", "-o", outdir + "rt/ll64.o"]))
+     words = cpu([w for w in link if w != "-lgcc" and not w.startswith("-Wl,-Map")], outdir)
+     elf = words[words.index("-o") + 1]
+-    words += [outdir + "rt/ll64.o", "-Wl,-Map," + elf + ".map"]
++    words += ([] if own_ll64 else [outdir + "rt/ll64.o"]) + ["-Wl,-Map," + elf + ".map"]
+     run(" ".join(shlex.quote(w) for w in words))
+     # no EMAC instruction and no Line-A word but in a file --emac-ok names (on a ColdFire 0xa000 is the
+     # EMAC's macw: EWEBFB.PRG killed at its first scroll on a tester's FireBee)
+@@ -155,8 +179,8 @@ def main():
+         sys.exit("mkfirebee: %d EMAC instructions or Line-A words (a ColdFire runs them as the EMAC's):\n%s"
+                  % (len(bad), "\n".join(bad[:8])))
+     env = dict(os.environ, PRGFLAGS=a.prgflags)
+-    subprocess.run(["python3", "common/tools/elf2tos.py", elf, a.out], env=env, check=True)
+-    print("mkfirebee: %s, %d objects, %d bytes" % (a.out, n, os.path.getsize(a.out)))
++    subprocess.run(["python3", COMMON + "/tools/elf2tos.py", elf, out_abs], env=env, check=True, cwd=CWD)
++    print("mkfirebee: %s, %d objects, %d bytes" % (a.out, n, os.path.getsize(out_abs)))
+ 
+ 
+ if __name__ == "__main__":
+-- 
+2.43.0
+
