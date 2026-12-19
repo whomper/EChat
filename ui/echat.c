@@ -2005,8 +2005,34 @@ static void draw_ad_row(short li, short y)
 		line(x1, y2, x2, y2, 1);
 	if (n > cols - TIMEW - 3)
 		n = cols - TIMEW - 3;
-	if (n > 0)
-		text(tx + cw, y, tb + l->off, n, type == L_BOLD ? 1 : type == L_GREY ? 2 : 0, 1);
+	if (n > BIDI_MAX)
+		n = BIDI_MAX;
+	if (n > 0) {
+		/* Hebrew as a message's words (bidi.c): a right-to-left line in
+		   display order, right-aligned in the box; the button's brackets
+		   stay as the window's words go, its name inside them in its own
+		   order (decided 16 Dec 2026) */
+		static char vis[BIDI_MAX];
+		const char *t = tb + l->off;
+		short x = tx + cw, fx = type == L_BOLD ? 1 : type == L_GREY ? 2 : 0, rtl = (l->kind & L_RTL) != 0;
+		if (type == L_BOLD && n == l->len && n > 4 && t[0] == '[' && t[1] == ' ' && t[n - 2] == ' ' && t[n - 1] == ']' &&
+		    bidi_has_rtl(t + 2, n - 4)) {
+			vis[0] = '[';
+			vis[1] = ' ';
+			bidi_visual(t + 2, n - 4, bidi_is_rtl(t + 2, n - 4), vis + 2);
+			vis[n - 2] = ' ';
+			vis[n - 1] = ']';
+			t = vis;
+		} else if (rtl || bidi_has_rtl(t, n)) {
+			bidi_visual(t, n, rtl, vis);
+			t = vis;
+			if (rtl) {
+				x = tx + cw + (cols - TIMEW - 3 - n) * cw;
+				NF_LINE("ECHAT ad rtl %d %d\n", x + n * cw, y);	/* (the rig's check: its right end) */
+			}
+		}
+		text(x, y, t, n, fx, 1);
+	}
 	if (!ad.drawn && ad.on) {
 		ad.drawn = 1;	/* (told to the service after the drawing: net_turn) */
 		NF_LINE("ECHAT ad shown %s\n", ad.id);
@@ -2830,6 +2856,11 @@ static void draw_input(void)
 		n = strlen(r);
 		if (n > maxn)
 			n = maxn;
+		if (n <= BIDI_MAX && bidi_has_rtl(r, n)) {	/* a Hebrew name in display order */
+			static char vis[BIDI_MAX];
+			bidi_visual(r, n, 0, vis);
+			memcpy(r, vis, (size_t)n);
+		}
 		grey_text(on_byte(x1 + cw / 2, x1), ry + 2, r, n);
 		reply_x0 = on_byte(x1 + cw / 2, x1) + (n + 1) * cw;
 		text(reply_x0, ry + 2, "x", 1, 1, 1);
@@ -4460,6 +4491,14 @@ static void viewer_open(short m)
 	   lower case, the guidelines' 6.6) */
 	when_text(g->time, t, sizeof(t), 1);
 	snprintf(v_title, sizeof(v_title), " EChat - Photo: %s, %s ", g->from[0] ? g->from : "You", t);
+	{	/* a Hebrew name in display order (the AES draws the title as it is) */
+		short n = (short)strlen(v_title);
+		if (n <= BIDI_MAX && bidi_has_rtl(v_title, n)) {
+			static char vis[BIDI_MAX];
+			bidi_visual(v_title, n, 0, vis);
+			memcpy(v_title, vis, (size_t)n);
+		}
+	}
 	{
 		const char *f = g->from[0] ? g->from : "mine";
 		short k, n = 0;

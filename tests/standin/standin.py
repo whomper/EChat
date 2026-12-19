@@ -232,6 +232,16 @@ HISTORY = {
 }
 # Falcon News' sponsored message (Telegram's terms 3.3): its random_id, which views and clicks name
 AD_RANDOM_ID = bytes(range(1, 17))
+# Club Notices' (the bidi of the box): its title, words, button, sponsor and small print, in Hebrew
+# (offered only with HEB_AD set: the itest's client counts Club Notices' as none)
+HEB_AD = [False]
+AD_RANDOM_ID_HE = bytes(range(17, 33))
+AD_HE = ("\u05d7\u05dc\u05e7\u05d9\u05dd \u05dc-Falcon 030",
+         "\u05de\u05d0\u05e8\u05d6\u05d9\u05dd \u05d5\u05d6\u05d9\u05db\u05e8\u05d5\u05df 14 MB, "
+         "\u05de\u05e9\u05dc\u05d5\u05d7 \u05ea\u05d5\u05da 3 \u05d9\u05de\u05d9\u05dd.",
+         "\u05dc\u05e2\u05e8\u05d5\u05e5",
+         "\u05de\u05e4\u05e8\u05e1\u05dd: Atari Parts \u05d1\u05e2\"\u05de",
+         "\u05de\u05de\u05d5\u05de\u05df")
 # many(n): the account's list made long (the paging's tests): n quiet chats of made-up people, each older
 # than the last, and a pen pal's chat of LONG_N messages (the history's paging); many(0) takes them out
 MANY_PEOPLE = {}
@@ -1167,6 +1177,12 @@ class Session:
             if flags & 1:
                 r.int()                 # msg_id
             self.dc.calls.append(("ads", kind, pid))
+            if (kind, pid) == ("c", ADMIN_CHANNEL[0]) and HEB_AD[0]:  # Club Notices' in Hebrew (the window rig's)
+                ad = (i32(0x7dbf8673) + i32(1 << 7 | 1 << 8) + tlbytes(AD_RANDOM_ID_HE) +
+                      tlbytes(b"https://t.me/atari_he") + tlbytes(AD_HE[0].encode()) + tlbytes(AD_HE[1].encode()) +
+                      tlbytes(AD_HE[2].encode()) + tlbytes(AD_HE[3].encode()) + tlbytes(AD_HE[4].encode()))
+                self.result(mid, i32(0x9aa4ce9f) + i32(0) + vec([ad]) + vec([]) + vec([]))
+                return
             if (kind, pid) != ("c", CHANNEL[0]):
                 self.result(mid, i32(0x1839490f))      # messages.sponsoredMessagesEmpty
                 return

@@ -604,7 +604,8 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   one "Loading...", one narrower still nothing), dark grey on its light grey, black in mono on a white piece of the
   dots; one that failed or was stopped says "Photo not loaded" (decided 16 Dec 2026). Day headings are centred, and
   service lines ("Avi joined") grey and centred, with no bubble; a channel's sponsored message has its own framed
-  grey box.
+  grey box, its Hebrew lines right to left as a message's (bidi), right-aligned in the box; "Sponsored" and the
+  button's brackets as the window's words go (decided 16 Dec 2026).
 - **The reply line** sits at the bottom, with the family's long text field (G 5.4). It grows to 4 lines and Return
   sends. Shift+Return makes a new line, which is a setting. "Reply to Dana ✕" shows over it while replying; a click
   on ✕ or Esc on an empty field drops the reply.

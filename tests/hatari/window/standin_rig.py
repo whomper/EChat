@@ -225,6 +225,7 @@ def run(work, spec, transport):
     os.makedirs(work, exist_ok=True)
     standin.LOG = open(os.path.join(work, "standin.log"), "a")
     standin.many(120)               # a long list (126 chats) and a long chat: their pages
+    standin.HEB_AD[0] = True        # Club Notices' sponsored message, in Hebrew
     r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
     print("ECHATT on %s, %s to the stand-in" % (r.m.describe(), transport))
     r.start()
@@ -535,6 +536,13 @@ def run(work, spec, transport):
                  "scrolled back down to the newest letter: %s" % newest)
         got = open_next("s4002")
         r.expect(got and got.endswith(" s4002 channel"), "Club Notices opened: a channel the account runs")
+        # its sponsored message in Hebrew (decided 16 Dec 2026): its lines right to left, in display order,
+        # right-aligned in the box, the button's brackets as the window's words go
+        rtl = r.wait(lambda l: l.startswith("ECHAT ad rtl "), 40)
+        time.sleep(2)
+        r.shot("5d2-sponsored-hebrew")
+        ends = {int(l.split()[3]) for l in r.lines() if l.startswith("ECHAT ad rtl ")}
+        r.expect(rtl and len(ends) == 1, "the Hebrew sponsored message right-aligned: %s" % sorted(ends))
         r.type("Notes from the Atari")
         r.key(RETURN)
         r.expect(r.wait(lambda l: l == "ECHAT sent", 30), "a post sent to it")
