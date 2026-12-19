@@ -241,9 +241,14 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   attachments. Each driver can be an overlay so that a small machine loads only the service it uses.
 - Native on the Falcon and up (TLS 1.2 or newer). To check first: whether tls.ovl takes Discord's certificate chain, a
   WebSocket upgrade, zlib inflate, and JSON in the memory left beside Telegram.
-- **Open, the owner's call:** bot account (allowed; sees only the servers it was added to; no personal DMs) or the
-  owner's own account (all servers and DMs, but a program logging in as a user is, as understood, against Discord's
-  rules and can get the account banned; read the current terms before building anything).
+- **The account: the owner's own (decided 19 Dec 2026).** All servers and DMs, so EChat logs in as a user. Discord's
+  Terms (read 19 Dec; effective 15 Dec 2026) do not name this, but forbid "using any unauthorized software designed to
+  modify the services" and scraping, and let Discord end an account that breaches them; its help article on
+  automated user accounts and its Developer Policy could not be fetched (403), so they are unread. The risk is the
+  owner's, taken knowingly. Guardrails: the stand-in Discord server first, as with Telegram; the first live checks on
+  a throwaway account, never the owner's; the owner's account only by his terms (read only, nothing sent, counts and
+  timings reported, he types the login himself, nothing kept in the repo); no bulk or fast requests; the token read
+  only from the owner's input, never in a file, a log or a message.
 - Signal waits until Discord is in place.
 
 ## Planned: Signal, evaluated first (decided 18 Dec 2026; deprioritised 19 Dec 2026: after Discord; nothing built)
