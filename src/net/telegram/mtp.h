@@ -92,10 +92,19 @@ typedef struct {
 	MTP_MONT m;
 	uint64_t c, y, x, ys, qq, g, r, k, i;
 	int ph;
+	int nw;				/* 1: mtp_pq.c's copy without the 64-bit mulu.l (MTP_PQ_NW) */
 } MTP_FACTOR;
 int mtp_factor_begin(MTP_FACTOR *f, uint64_t pq);
 /* at most `budget` steps: 1 and *p < *q when done, 0 for more, -1 when it can't */
 int mtp_factor_step(MTP_FACTOR *f, unsigned long budget, uint32_t *p, uint32_t *q);
+#ifdef MTP_PQ_NW
+/* the second copy of mtp_pq.c (built without the 68030's 64-bit mulu.l, which a 68040
+   or 68060 traps) and the host's word on which to run: 1 on those CPUs */
+int mtp_factor_begin_nw(MTP_FACTOR *f, uint64_t pq);
+int mtp_factor_step_nw(MTP_FACTOR *f, unsigned long budget, uint32_t *p, uint32_t *q);
+int mtp_factor_nw(uint64_t pq, uint32_t *p, uint32_t *q);
+int mc_pq_nowide(void);
+#endif
 
 /* the auth key's creation (3.1) as a job */
 typedef struct {

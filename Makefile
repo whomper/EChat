@@ -115,7 +115,15 @@ $(B)/test_mtp_tlsc: tests/telegram/mtp/test_mtp.c $(TLSC_SRC) $(TG)/mtp.h $(TG)/
 $(B)/dhprime.hex: $(TG)/mtp_keys.c | $(B)
 	python3 -c "import re;s=open('$(TG)/mtp_keys.c').read().split('mtp_dh_prime')[1];print(''.join('%02x'%int(x,16) for x in re.findall(r'0x([0-9a-f]{2})',s)))" > $@
 
-test-mtp: $(B)/test_mtp $(B)/test_mtp_tlsc $(B)/dhprime.hex
+# mtp_pq.c's second copy, for a 68040 and 68060 (-DMTP_PQ_NW: no 64-bit mulu.l), against the first
+$(B)/pq_nw.o: $(TG)/mtp_pq.c $(TG)/mtp.h | $(B)
+	$(CC) $(SAN) $(HOSTINC) -DMTP_PQ_NW -c -o $@ $<
+$(B)/test_pq_nw: tests/telegram/mtp/test_pq_nw.c $(TG)/mtp_pq.c $(B)/pq_nw.o $(TG)/mtp.h | $(B)
+	$(CC) $(SAN) $(HOSTINC) -DMTP_PQ_NW -c -o $(B)/pq_030.o $(TG)/mtp_pq.c -UMTP_PQ_NW
+	$(CC) $(SAN) $(HOSTINC) -DMTP_PQ_NW -o $@ tests/telegram/mtp/test_pq_nw.c $(B)/pq_030.o $(B)/pq_nw.o
+
+test-mtp: $(B)/test_mtp $(B)/test_mtp_tlsc $(B)/dhprime.hex $(B)/test_pq_nw
+	$(B)/test_pq_nw
 	for s in 1 2 3; do python3 tests/telegram/mtp/ref.py $$s $(B)/dhprime.hex > $(B)/vectors.txt && $(B)/test_mtp $(B)/vectors.txt && $(B)/test_mtp_tlsc $(B)/vectors.txt || exit 1; done
 
 # the live check on Telegram's test DCs (MTProto over HTTP: this container passes only HTTP)

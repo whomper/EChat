@@ -34,7 +34,7 @@ LDFLAGS := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(COMMON)/
            -Wl,--build-id=none -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments -Wl,--gc-sections
 
 # the network core: the networks, Telegram's adapter and MTProto
-NET     := nets tg_net tg_chats tg_srp tg_thumb tg_link mtp mtp_keys mtp_pq tl tl_gen
+NET     := nets tg_net tg_chats tg_srp tg_thumb tg_link mtp mtp_keys mtp_pq mtp_pq_nw tl tl_gen
 # the Atari's: the host for the networks, files, TCP, TLS.OVL
 ATARI   := echat_host plat_tos libc tos net_tos sting tls_ovl ovl conn util secret ctime futil bigbuf inflate
 OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI)))
@@ -123,6 +123,11 @@ $(O)/tgnet.o: ../tests/hatari/tgnet/tgnet.c $(HDRS) | $(O)
 
 $(O)/mtp_pq.o: $(TG)/mtp_pq.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -m68030 -c -o $@ $<
+$(O)/mtp.o $(O)/st/mtp.o: CFLAGS += -DMTP_PQ_NW
+# the same without the 68030's 64-bit mulu.l, for a 68040 and 68060 (mtp.c's
+# pq_begin takes it where echat_host.c's mc_pq_nowide says so)
+$(O)/mtp_pq_nw.o: $(TG)/mtp_pq.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -m68060 -DMTP_PQ_NW -c -o $@ $<
 $(O)/%.o: $(TG)/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/%.o: ../src/net/%.c $(HDRS) | $(O)
