@@ -228,6 +228,8 @@ def wait_phone(r):
             return l
         if l:
             r.key(RETURN)
+            time.sleep(1)
+            r.cmd("hatari-event keyup 0x%02x" % RETURN)   # (a lost break left Return repeating into the phone dialog)
     return None
 
 
