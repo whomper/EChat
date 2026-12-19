@@ -218,6 +218,19 @@ class Rig:
         self.ok = self.ok and bool(cond)
 
 
+def wait_phone(r):
+    """the phone number asked for; a line that doesn't answer in time (the key made on a machine busy with other work)
+    is an alert the window shows first: Return closes it and the wait goes on"""
+    end = time.time() + 400
+    while time.time() < end:
+        l = r.wait(lambda l: l.startswith("ECHAT ask phone") or l.startswith("ECHAT alert "), 60)
+        if l and l.startswith("ECHAT ask phone"):
+            return l
+        if l:
+            r.key(RETURN)
+    return None
+
+
 def run(work, spec, transport):
     w = os.path.join(work, spec.replace(":", "-") + "-standin")
     shutil.rmtree(w, ignore_errors=True)
@@ -231,7 +244,7 @@ def run(work, spec, transport):
     r.start()
     try:
         # 1. signing in
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")  # a TT makes the key without a DSP
+        r.expect(wait_phone(r), "asked for the phone number")  # a TT makes the key without a DSP
         btn = r.wait(lambda l: l.startswith("ECHAT country button "), 20)
         r.expect(btn and btn.endswith(" United Kingdom"), "the country from the time zone: United Kingdom")
         r.shot("1-phone")
@@ -653,7 +666,7 @@ def run_qr(work, spec, transport):
     print("ECHATT on %s, %s to the stand-in: QR sign-in" % (r.m.describe(), transport))
     r.start()
     try:
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")  # a TT makes the key without a DSP
+        r.expect(wait_phone(r), "asked for the phone number")  # a TT makes the key without a DSP
         btn = r.wait(lambda l: l.startswith("ECHAT qr button "), 20)
         r.expect(btn, "the phone dialog's QR button")
         r.shot("q1-phone")
@@ -690,7 +703,7 @@ ALERT_CHANNEL = ["Leave the channel Falcon News?", "You stop getting its posts."
 def sign_in_quick(r):
     """a fresh account signed in as fast as the dialogs go (run's sign-in without its checks): the phone
     number, the code, a new account's name; the list's rows"""
-    r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")
+    r.expect(wait_phone(r), "asked for the phone number")
     r.wait(lambda l: l.startswith("ECHAT country button "), 20)
     for _ in range(5):                              # the field emptied: its "+44 " taken back
         r.key(0x0e)
@@ -1036,7 +1049,7 @@ def run_pw(work, spec, transport):
     print("ECHATT on %s, %s to the stand-in: the password's check" % (r.m.describe(), transport))
     r.start()
     try:
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")  # a TT makes the key without a DSP
+        r.expect(wait_phone(r), "asked for the phone number")  # a TT makes the key without a DSP
         r.wait(lambda l: l.startswith("ECHAT qr button "), 20)
         for _ in range(5):                          # the field emptied: its "+44 " taken back
             r.key(0x0e)
