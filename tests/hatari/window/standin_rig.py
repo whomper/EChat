@@ -742,7 +742,7 @@ def list_menu(r, want, downs):
 def alert_button(r, text, labels, first):
     """an alert's first button, clicked where alert.c puts it (its lines as they are, an icon, the buttons
     centred in the box, the widest label and one cell wide, two cells apart, the box centred in the
-    desktop's 640 x 460 below the menu bar, 8 x 16 cells), or its default (Return) when first is false"""
+    desktop below the 20-pixel menu bar, 8 x 16 cells), or its default (Return) when first is false"""
     if not first:
         r.key(RETURN)
         return
@@ -759,10 +759,13 @@ def alert_button(r, text, labels, first):
     by = max(1 + 32 // ch, nl + 1) + 1 if 1 + 32 // ch > nl + 1 else nl + 1
     by += 1
     ah = max(by + 1, 1 + 32 // ch) + 1
-    x0, y0 = (640 - aw * cw) // 2, 20 + (460 - ah * ch) // 2
     time.sleep(1)
     r.shot("alert-now")
-    r.click(x0 + bx * cw + blen * cw // 2, y0 + by * ch + ch // 2, os.path.join(r.shots, "alert-now.png"))
+    png = os.path.join(r.shots, "alert-now.png")
+    from PIL import Image
+    sw, sh = Image.open(png).size                   # (the screen as Hatari's shot has it)
+    x0, y0 = (sw - aw * cw) // 2, 20 + (sh - 20 - ah * ch) // 2
+    r.click(x0 + bx * cw + blen * cw // 2, y0 + by * ch + ch // 2, png)
 
 
 def run_chats(work, spec, transport):
@@ -938,7 +941,12 @@ def run_links(work, spec, transport):
         # 3. @name: a public channel that isn't in the list
         open_ann(r)
         r.click(*pts["@atari_forum"], png)
-        r.expect(r.wait(lambda l: l == "ECHAT link chat s4003 -", 30), "@atari_forum opened a channel not in the list")
+        r.expect(r.wait(lambda l: l == "ECHAT ask join s4003", 30), "@atari_forum: a channel not in the list: Join or look")
+        time.sleep(1)
+        r.shot("l5a-join")
+        r.key(RETURN)                               # Join, the default
+        r.expect(r.wait(lambda l: l == "ECHAT join s4003", 20), "Join asked of the service")
+        r.expect(r.wait(lambda l: l == "ECHAT link chat s4003 -", 30), "the channel joined and opened")
         r.expect(r.wait(lambda l: l.startswith("ECHAT msg 31 "), 30), "its posts came")
         time.sleep(3)
         r.shot("l5-public")
@@ -950,9 +958,9 @@ def run_links(work, spec, transport):
         r.shot("l6-web")
         r.key(ESC)
         r.expect(r.wait(lambda l: l.startswith("ECHAT ad alert "), 20), "the alert that says where it leads")
-        calls = [c[:2] for c in standin.DCS.calls[before:] if c[0] in ("resolve", "invite", "join")]
+        calls = [c[:2] for c in standin.DCS.calls[before:] if c[0] in ("resolve", "invite", "join", "joinchannel")]
         r.expect(calls == [("resolve", "falcon_news"), ("invite", "AbCdEf123456"), ("join", "AbCdEf123456"),
-                           ("invite", "AbCdEf123456"), ("resolve", "atari_forum")], "the stand-in's calls: %s" % calls)
+                           ("invite", "AbCdEf123456"), ("resolve", "atari_forum"), ("joinchannel", 4003)], "the stand-in's calls: %s" % calls)
     finally:
         r.stop()
         standin.restore_chats()
@@ -1002,6 +1010,8 @@ def run_find(work, spec, transport):
         r.key(DOWN)
         r.key(RETURN)
         r.expect(r.wait(lambda l: l == "ECHAT find pick s4003 found", 20), "Atari Forum picked, not one of ours")
+        r.expect(r.wait(lambda l: l == "ECHAT ask join s4003", 20), "not in the list: Join or look")
+        r.key(ESC)                                  # Look: the last button
         r.expect(r.wait(lambda l: l.startswith("ECHAT open telegram s4003"), 20), "its chat opened")
         r.expect(r.wait(lambda l: l.startswith("ECHAT msg 31 "), 30), "its posts came")
         time.sleep(3)

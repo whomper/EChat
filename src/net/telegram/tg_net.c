@@ -96,7 +96,7 @@ typedef struct {
 #define HPAGES 8
 #define ADS 4
 enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_ADS, R_ADSEEN, R_CHATOP, R_RESOLVE, R_SEARCH, R_OTHER };
-enum { RS_NONE, RS_NAME, RS_INVITE, RS_JOIN };	/* RS_JOIN: importChatInvite asked, the invite checked again after */
+enum { RS_NONE, RS_NAME, RS_INVITE, RS_JOIN, RS_JOIN_CH };	/* RS_JOIN: importChatInvite asked, the invite checked again after */
 enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
 /* a connection to one DC: the account's home, or the one photos kept at
@@ -2211,7 +2211,7 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				} else if (kind == R_SEARCH) {
 					search_answer(n, &u, q->random_id);
 				} else if (kind == R_RESOLVE) {
-					if (n->rs_what == RS_JOIN)
+					if (n->rs_what == RS_JOIN || n->rs_what == RS_JOIN_CH)
 						resolve_joined(n);
 					else
 						resolve_answer(n, &u);
@@ -2312,7 +2312,7 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				search_answer(n, r, q->random_id);
 			} else if (kind == R_RESOLVE) {
 				r->p -= 4;
-				if (n->rs_what == RS_JOIN)
+				if (n->rs_what == RS_JOIN || n->rs_what == RS_JOIN_CH)
 					resolve_joined(n);
 				else
 					resolve_answer(n, r);
@@ -4085,6 +4085,25 @@ static int tg_join(ECN *n, const char *token)
 		return ECN_E_STATE;
 	snprintf(n->rs_hash, sizeof n->rs_hash, "%s", token);
 	n->rs_msg = 0;
+	if (token[0] == 's' && token[1]) {	/* a public channel or supergroup, by its chat id (found by name or by a link) */
+		unsigned char b[64];
+		char kind;
+		uint64_t id;
+		TG_PEER *p;
+		TLW w;
+		if (tg_chat_parse(token, &kind, &id) || !(p = tg_peer(&n->peers, kind, id)))
+			return ECN_E_STATE;
+		tlw_init(&w, b, sizeof b);
+		tlw_int(&w, (uint32_t)TL_channels_joinChannel);
+		tlw_int(&w, 0);				/* flags */
+		tlw_int(&w, (uint32_t)TL_inputChannel);
+		tlw_long(&w, id);
+		tlw_long(&w, p->hash);
+		if (w.err || api_call(n, R_RESOLVE, b, tlw_len(&w)))
+			return ECN_E_MEMORY;
+		n->rs_what = RS_JOIN_CH;
+		return ECN_OK;
+	}
 	return resolve_send(n, RS_JOIN, token);
 }
 
@@ -4155,6 +4174,15 @@ static void resolve_answer(ECN *n, TLR *r)
 /* a join's answer: the invite checked again, which now says the chat is ours; the chat list asked for again */
 static void resolve_joined(ECN *n)
 {
+	if (n->rs_what == RS_JOIN_CH) {		/* a public chat joined: it is ours, the list asked for again */
+		char kind;
+		uint64_t id;
+		n->rs_what = RS_NONE;
+		if (!tg_chat_parse(n->rs_hash, &kind, &id))
+			link_chat(n, kind, id);
+		list_first(n);
+		return;
+	}
 	if (resolve_send(n, RS_INVITE, n->rs_hash) == ECN_OK)
 		list_first(n);
 	else
@@ -4166,7 +4194,8 @@ static void resolve_error(ECN *n, const char *msg)
 	int what = n->rs_what;
 	char t[160];
 	n->rs_what = RS_NONE;
-	if (what == RS_JOIN && !strcmp(msg, "USER_ALREADY_PARTICIPANT")) {
+	if ((what == RS_JOIN || what == RS_JOIN_CH) && !strcmp(msg, "USER_ALREADY_PARTICIPANT")) {
+		n->rs_what = what;
 		resolve_joined(n);
 		return;
 	}

@@ -332,10 +332,11 @@ got = [l.split(None, 1)[1] for l in r.stdout.splitlines() if l.startswith("  lin
 want = ["1 s4001 14 Falcon News (0) ", "1 u2001  Ann Levi (0) ", "1 s4003  Atari Forum (0) ",
         "3    (0) That name isn't on Telegram.",
         "2   Atari Hackers (12) A group for people who hack their Ataris.", "1 s5001  Atari Hackers (0) ",
-        "1 s4002 15 Club Notices (0) ", "3    (0) That chat isn't one of yours."]
-calls = [c for c in standin.DCS.calls[before:] if c[0] in ("resolve", "invite", "join")]
+        "1 s4002 15 Club Notices (0) ", "3    (0) That chat isn't one of yours.", "1 s4003  Atari Forum (0) "]
+calls = [c for c in standin.DCS.calls[before:] if c[0] in ("resolve", "invite", "join", "joinchannel")]
 wcalls = [("resolve", "falcon_news"), ("resolve", "ann_levi"), ("resolve", "atari_forum"), ("resolve", "nobody_here"),
           ("invite", "AbCdEf123456"), ("join", "AbCdEf123456"), ("invite", "AbCdEf123456")]
+wcalls += [("joinchannel", 4003)]   # (the private link asks nobody; the public channel found above is joined last)
 ok = r.returncode == 0 and got == want and calls[:len(wcalls)] == wcalls
 print("itest links: %s" % ("PASS" if ok else "FAIL"))
 if not ok:

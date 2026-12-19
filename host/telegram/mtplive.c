@@ -570,13 +570,15 @@ static int run(const char *what, unsigned long limit_ms)
 								  "t.me/c/4002/15", "t.me/c/9999/1", "t.me/addstickers/Falcons" };
 				if (link_step == 0 && t->resolve(n, to[0]) == ECN_OK)
 					link_step = 1;
-				else if (link_step > 0 && link_step < 10 && link_seen == link_step) {
+				else if (link_step > 0 && link_step < 11 && link_seen == link_step) {
 					int k;
 					link_step++;
 					if (link_step == 6)
 						k = t->join(n, "AbCdEf123456");
 					else if (link_step == 7)
 						k = t->resolve(n, to[6]) == ECN_E_NOTSUP ? ECN_OK : -1, link_seen++;
+					else if (link_step == 11)
+						k = t->join(n, "s4003");	/* the public channel found above, joined */
 					else if (link_step == 10)
 						k = t->resolve(n, to[9]) == ECN_E_NOTSUP ? ECN_OK : -1, link_seen++;
 					else
@@ -585,7 +587,7 @@ static int run(const char *what, unsigned long limit_ms)
 						done = 1;
 					links_ok += k == ECN_OK;
 				}
-				if (link_step >= 10 && link_seen >= 10)
+				if (link_step >= 11 && link_seen >= 11)
 					done = 1;
 			} else if (getenv("MTPLIVE_CHATOPS") && !ops_asked) {
 				/* MTPLIVE_CHATOPS=1: Dana's history deleted for both, the club left and deleted, the
@@ -720,7 +722,7 @@ int main(int argc, char **argv)
 	}
 	if (getenv("MTPLIVE_LINKS")) {		/* this run only follows links */
 		printf("links followed: %d, %d answers\n", link_step, link_seen);
-		bad = signed_in != 2 || link_step < 10 || link_seen < 10;
+		bad = signed_in != 2 || link_step < 11 || link_seen < 11;
 	}
 	if (getenv("MTPLIVE_CHATOPS")) {	/* this run only deletes and leaves chats */
 		printf("chats deleted and left: %d gone, the calls %s\n", gone_seen, ops_asked ? "made" : "NOT made");

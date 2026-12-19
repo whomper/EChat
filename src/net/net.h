@@ -243,7 +243,8 @@ typedef struct {
 	/* a link in a message (a t.me link, an invite, @name) followed: ECN_OK and ECN_EV_LINK
 	   follows, or ECN_E_NOTSUP when it is not a link to a chat of this network's (the core then
 	   shows where it leads); join(token) joins the chat an ECN_LINK_INVITE named, and ECN_EV_LINK
-	   (ECN_LINK_CHAT) follows. NULL: the network has none */
+	   (ECN_LINK_CHAT) follows; a chat id (a public channel or group not joined: the chat of a link or a
+	   search result) is joined the same way. NULL: the network has none */
 	int (*resolve)(ECN *n, const char *link);
 	int (*join)(ECN *n, const char *token);
 	/* people, groups and channels whose names start with q (3 characters or more, UTF-8): ECN_EV_FOUND

@@ -611,7 +611,8 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   follows it: the service takes a link to a chat (contacts.resolveUsername for a name, messages.checkChatInvite for an
   invite) and the chat opens; a link to a message ends the chat's first page at that message, which is put at the top
   (its newer messages asked for at once); an invite shows an alert with the group's name, members and description,
-  [Join] (messages.importChatInvite) or [Cancel]; a chat that isn't in the list is added to its end. A link the service
+  [Join] (messages.importChatInvite) or [Cancel]; a group or channel not in the list, reached by a name, a link or the find dialog, asks [Join]
+  (channels.joinChannel; the default) or [Look] (opened to read) before it is opened; a chat that isn't in the list is added to its end. A link the service
   doesn't take (a web address) shows where it leads, with Copy link, as the sponsored message's does.
 - **The reply line** sits at the bottom, with the family's long text field (G 5.4). It grows to 4 lines and Return
   sends. Shift+Return makes a new line, which is a setting. "Reply to Dana ✕" shows over it while replying; a click

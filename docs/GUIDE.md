@@ -440,6 +440,11 @@ click on one that leads to a chat opens the chat:
   the group or channel with its members, and **Join** joins it and opens
   it. **Cancel** (or Esc) leaves it.
 
+A group or channel that is not in your list (found by **@name**, a
+link or **Find people and groups...**) first asks **Join** it or **Look**:
+Look opens it to read, Join (the default) joins it, and it is then in
+your list.
+
 EChat can't open a web address (it has no browser): a click on one says
 where it leads, with **Copy link** to put it on the clipboard. A name or
 an invite that Telegram doesn't know, or one that has run out, says so in

@@ -7,7 +7,7 @@
 
 #define TL_NTYPES 262
 #define TL_NCTORS 1028
-#define TL_NCALLS 53
+#define TL_NCALLS 54
 
 typedef struct { uint32_t id; uint16_t type, first; uint8_t n; } TLCTOR;
 typedef struct { uint8_t kind, vec, flag, bit; uint16_t ref; } TLFIELD;
@@ -2443,8 +2443,10 @@ extern const char *const tl_names[];	/* the constructors' names, for the log */
 #define TLC_messages_checkChatInvite 1078
 #define TL_messages_importChatInvite 0xde91436eUL
 #define TLC_messages_importChatInvite 1079
+#define TL_channels_joinChannel 0x416cb50cUL
+#define TLC_channels_joinChannel 1080
 #define TL_contacts_search 0x05f58d0fUL
-#define TLC_contacts_search 1080
+#define TLC_contacts_search 1081
 
 #define TLF_resPQ_nonce 0
 #define TLF_resPQ_server_nonce 1
@@ -6362,6 +6364,9 @@ extern const char *const tl_names[];	/* the constructors' names, for the log */
 #define TLF_contacts_resolveUsername_referer 2
 #define TLF_messages_checkChatInvite_hash 0
 #define TLF_messages_importChatInvite_hash 0
+#define TLF_channels_joinChannel_flags 0
+#define TLF_channels_joinChannel_for_news 1
+#define TLF_channels_joinChannel_channel 2
 #define TLF_contacts_search_flags 0
 #define TLF_contacts_search_broadcasts 1
 #define TLF_contacts_search_bots 2

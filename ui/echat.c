@@ -8285,6 +8285,40 @@ static void chat_set_open(short what)
 		chat_set(i, what);
 }
 
+/* a group or channel that isn't in the list (a link's, a search result): Join it or just look. 1: Join
+   was asked of the service (its answer, a chat to open, comes as ECN_EV_LINK); else 0, and it is opened to
+   look at */
+static char joining[ECN_ID];
+static short joined_invite;		/* an invite's Join asked: the chat that answers is ours, not to be asked about */		/* the chat Join was asked for: its answer opens it without asking again */
+
+static short ask_join(short sv, const ECN_CHAT *c)
+{
+	char nm[ECN_NAME], t[ECN_NAME];
+	short b, i;
+	if (!(c->flags & (ECN_CHAT_GROUP | ECN_CHAT_CHANNEL)) || !svc[sv].acct || !svc[sv].net->join ||
+	    !strcmp(joining, c->id))
+		return 0;
+	if (joined_invite) {
+		joined_invite = 0;
+		return 0;
+	}
+	to_atari(c->title, t, sizeof(t), 0);
+	for (i = 0; t[i]; i++)
+		if (strchr("|[]", t[i]))
+			t[i] = ' ';
+	snprintf(nm, sizeof(nm), "%s", t);
+	NF_LINE("ECHAT ask join %s\n", c->id);
+	flush_dirty();
+	b = alert(1, "[2][%.30s|%s you are not in.|Join it, or just look?][Join|Look]", nm,
+		  c->flags & ECN_CHAT_CHANNEL ? "A channel" : "A group");
+	dirty |= D_ALL;
+	if (b != 1 || svc[sv].net->join(svc[sv].acct, c->id) != ECN_OK)
+		return 0;
+	strlcpy_(joining, c->id, sizeof(joining));
+	NF_LINE("ECHAT join %s\n", c->id);
+	return 1;
+}
+
 /* ---- a link's answer (ECN_EV_LINK): a chat is opened (put in the list when it isn't there), an invite
    shown with its members and Join, a refusal said in an alert ---- */
 static void link_event(short sv, const ECN_EVENT *ev)
@@ -8292,10 +8326,14 @@ static void link_event(short sv, const ECN_EVENT *ev)
 	char t[sizeof(ev->text) + 8], title[ECN_NAME + 8], about[96];
 	if (ev->code == ECN_LINK_CHAT) {
 		short k = find_item(sv, ev->chat.id);
+		if (k < 0 && ask_join(sv, &ev->chat))
+			return;		/* joining: its answer opens it */
 		if (k < 0) {
 			take_chat(sv, &ev->chat);
 			k = find_item(sv, ev->chat.id);
 		}
+		if (!strcmp(joining, ev->chat.id))
+			joining[0] = 0;
 		NF_LINE("ECHAT link chat %s %s\n", ev->chat.id, ev->msg.id[0] ? ev->msg.id : "-");
 		if (k >= 0)
 			open_item_msg(k, ev->msg.id);
@@ -8318,13 +8356,17 @@ static void link_event(short sv, const ECN_EVENT *ev)
 		flush_dirty();
 		b = alert(1, "[2][%.30s|%s, %d members.|%s][Join|Cancel]", title,
 			  ev->chat.flags & ECN_CHAT_CHANNEL ? "Channel" : "Group", ev->seconds, about);
-		if (b == 1 && svc[sv].acct && svc[sv].net->join && svc[sv].net->join(svc[sv].acct, ev->hint) == ECN_OK)
+		if (b == 1 && svc[sv].acct && svc[sv].net->join && svc[sv].net->join(svc[sv].acct, ev->hint) == ECN_OK) {
+			joined_invite = 1;
 			NF_LINE("ECHAT link join\n");
+		}
 		else if (b == 1)
 			say_notice("Not joined");
 		dirty |= D_ALL;
 		return;
 	}
+	joined_invite = 0;
+	joining[0] = 0;
 	NF_LINE("ECHAT link none\n");
 	flush_dirty();
 	alert(1, "[1][%s][ OK ]", t[0] ? t : "That link leads nowhere.");
@@ -8404,6 +8446,8 @@ static void find_open_row(const FIND_ROW *f)
 		strlcpy_(c.id, f->id, sizeof(c.id));
 		strlcpy_(c.title, f->title8, sizeof(c.title));
 		c.flags = f->flags;
+		if (ask_join(f->svc, &c))
+			return;
 		take_chat(f->svc, &c);
 		k = find_item(f->svc, f->id);
 	}

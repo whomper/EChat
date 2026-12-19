@@ -474,6 +474,8 @@ def chats_and_users(me, keys=()):
              channel_obj(ADMIN_CHANNEL[0], ADMIN_CHANNEL[1], True, now)]
     if ("c", INVITE[1]) in HISTORY:     # the invite's group, once joined
         chats.append(channel_obj(INVITE[1], INVITE[2], False, now, True))
+    if ("c", PUBLIC_CHANNEL[0]) in HISTORY:     # the public channel, once joined
+        chats.append(channel_obj(PUBLIC_CHANNEL[0], PUBLIC_CHANNEL[1], False, now))
     users = [user_obj(*p) for p in PEOPLE] + [user_obj(me["id"], me["first"], me["last"], "", True)]
     users += [user_obj(pid, *MANY_PEOPLE[pid]) for kind, pid in keys if kind == "u" and pid in MANY_PEOPLE]
     return chats, users
@@ -1118,6 +1120,22 @@ class Session:
                     chats.append(channel_obj(pid, nm, pid == 4002, now, pid == INVITE[1]))
             self.result(mid, i32(0xb3134d9d) + vec([peer_obj(k, pid) for k, pid, _, _ in mine]) +
                         vec([peer_obj(k, pid) for k, pid, _, _ in rest]) + vec(chats) + vec(users))
+        elif cid == 0x416cb50c:         # channels.joinChannel: a public channel joined (it gets its messages)
+            r.int()
+            if r.int() != 0xf35aec28:
+                raise ValueError("an InputChannel the stand-in doesn't know")
+            pid, h = r.long(), r.long()
+            self.dc.calls.append(("joinchannel", pid))
+            if h != pid * 31 or pid != PUBLIC_CHANNEL[0]:
+                self.error(mid, 400, "CHANNEL_INVALID")
+                return
+            if ("c", pid) in JOINED_CHATS:
+                self.error(mid, 400, "USER_ALREADY_PARTICIPANT")
+                return
+            with self.dc.lock:
+                JOINED_CHATS.add(("c", pid))
+                HISTORY[("c", pid)] = list(PREVIEW[("c", pid)])
+            self.result(mid, i32(0x445663a7) + i32(0x74ae4240) + vec([]) + vec([]) + vec([]) + i32(int(time.time())) + i32(0))
         elif cid == 0xe5bfffcd:         # auth.exportAuthorization: for another DC of this account
             phone = self.dc.signed.get(self.kid)
             to = r.int()
