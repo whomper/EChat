@@ -124,8 +124,15 @@ Three branches from the same base, merged:
 - **Rigs:** the window rig runs links, find, join, delete and leave, and takes `XDISPLAY` (or `RIG_DISPLAY`);
   the speed rig has two rows more, "find dialog opened" and "link clicked: chat opened".
 
-Speed: the colour work's rows over 0.6 are listed in the Backlog below; the figures of the merged result are in the
-commit that carries them.
+Speed (`tests/hatari/speed.py`, interleaved pairs, two of each, AESGAP longest stretch in ms; the commits that
+carry the figures say the rest):
+- the f07 features over their base (no colour): every old row within a tick, except the chat with a photo's turns
+  55 -> 60 (the loading label) and a context menu 40-45 -> 50-55 under NVDI (the new items);
+- the merged result over 0.6: the colour work's rows (Backlog, "Faster bubbles") and, new, the context menu
+  45 -> 50 and About box closed 140 -> 160 under NVDI;
+- the new rows are over their limits: **the find dialog opened** 260-265 on Falcon-4:16 and 170 under NVDI (limit
+  150; TT mono 110), the same without the colour work. Not yet profiled; a lever is drawing the list's rows
+  only when the first search answer comes.
 
 ## Planned: other machines (decided 16 Dec 2026, built only on the owner's order)
 
