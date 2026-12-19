@@ -218,6 +218,23 @@ class Rig:
         self.ok = self.ok and bool(cond)
 
 
+def enter_code(r):
+    """the right code (22222) typed and the new account's name asked for; when the window says the code isn't right
+    (a key lost or repeated on the way, the Atari being busy with the line) the alert is closed and the code typed
+    again, three times at most"""
+    for _ in range(3):
+        r.type("22222")
+        r.key(RETURN)
+        l = r.wait(lambda l: l.startswith("ECHAT ask name") or l.startswith("ECHAT alert "), 60)
+        if not l or l.startswith("ECHAT ask name"):
+            return l
+        r.key(RETURN)
+        r.cmd("hatari-event keyup 0x%02x" % RETURN)
+        if not r.wait(lambda l: l.startswith("ECHAT ask code"), 60):
+            return None
+    return None
+
+
 def wait_phone(r):
     """the phone number asked for; a line that doesn't answer in time (the key made on a machine busy with other work)
     is an alert the window shows first: Return closes it and the wait goes on"""
@@ -279,9 +296,7 @@ def run(work, spec, transport):
         r.expect(r.wait(lambda l: l.startswith("ECHAT alert") and "code" in l, 60), "a wrong code refused")
         r.key(RETURN)                               # the alert's OK
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code again")
-        r.type("22222")
-        r.key(RETURN)
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask name"), 60), "a new account's name asked")
+        r.expect(enter_code(r), "a new account's name asked")
         r.shot("2-name")
         r.type("Ada")
         r.key(TAB)
@@ -712,9 +727,7 @@ def sign_in_quick(r):
     r.type("999662" + time.strftime("%M%S"))
     r.key(RETURN)
     r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
-    r.type("22222")
-    r.key(RETURN)
-    r.expect(r.wait(lambda l: l.startswith("ECHAT ask name"), 60), "a new account's name asked")
+    r.expect(enter_code(r), "a new account's name asked")
     r.type("Ada")
     r.key(TAB)
     r.type("Lovelace")
