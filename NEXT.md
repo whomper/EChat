@@ -188,8 +188,13 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
      output the host's. Not run: the window or the Direct connection on the FireBee stand-in (Hatari); GEM, the
      screen, STinG and the real speed only from a tester's FireBee and its log.
    - 68040 (Milan040, Afterburner040): `tls_ovl.c` picks `tls060.ovl` only on `_CPU` >= 60; a patch for common
-     (`>= 40`) is written, not applied (it is common's). ARAnyM was not on the build machine and nothing was
-     installed, so the 040 run (key exchange with `tls060.ovl`, no slower than `tls.ovl`) is not made.
+     (`>= 40`) is written, not applied (it is common's). Run in ARAnyM's 68040 (EmuTOS 1.4, FreeMiNT, XaAES,
+     fVDI; `tests/aranym/run.py`, `make -C atari tlsbench`): TLSBENCH.TOS loads each file as TLS.OVL and
+     computes a key exchange's 2048-bit modular exponentiation (answer checked against Python's), SHA-256,
+     AES-IGE and pq. Both files load and give the right answers. **Not faster, slower: six exponentiations took
+     386 to 460 ms with tls.ovl and 1543 to 1950 ms with tls060.ovl.** ARAnyM does the 64-bit `mulu.l` itself
+     and never traps it, so it can't show a real 040's support package; there the 030 file crashes without
+     one, and with one pays a trap a multiply. Only a real 040 settles which is faster there.
 
 No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
 

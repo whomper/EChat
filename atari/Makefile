@@ -121,6 +121,15 @@ $(O)/tgnet.elf: $(OBJS) $(O)/tgnet.o $(COMMON)/atari/link.ld
 $(O)/tgnet.o: ../tests/hatari/tgnet/tgnet.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# TLSBENCH.TOS (tests/aranym: a key exchange's costs through TLS.OVL's crypto, no network); not in `all`
+tlsbench: $(O)/TLSBENCH.TOS
+$(O)/TLSBENCH.TOS: $(O)/tlsbench.elf $(COMMON)/tools/elf2tos.py
+	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
+$(O)/tlsbench.elf: $(OBJS) $(O)/tlsbench.o $(COMMON)/atari/link.ld
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(O)/tlsbench.o -lgcc
+$(O)/tlsbench.o: ../tests/aranym/tlsbench.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -DMTP_PQ_NW -c -o $@ $<
+
 $(O)/mtp_pq.o: $(TG)/mtp_pq.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -m68030 -c -o $@ $<
 $(O)/mtp.o $(O)/st/mtp.o: CFLAGS += -DMTP_PQ_NW
@@ -176,4 +185,4 @@ $(O):
 
 clean:
 	rm -rf $(O)
-.PHONY: all clean speed
+.PHONY: all clean speed tlsbench
