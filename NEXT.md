@@ -234,8 +234,8 @@ No speed pairs on these machines: the stock ones (Falcon-4:16, the reference con
 
 EChat becomes a multi-service client: Telegram and Discord connected at the same time (DESIGN decision 15).
 
-- The look: layout A (a service rail on colour screens, a Service menu with Alt+1, Alt+2, Alt+Tab everywhere and as
-  the only way on mono and small screens), and option B (View, All services: one list, newest first, TG/DC tags).
+- The look: **layout A, the owner's choice** (a service rail on colour screens, a Service menu with Alt+1, Alt+2, Alt+Tab everywhere and as
+  the only way on mono and small screens). Option B (View, All services: one list, newest first, TG/DC tags) is not planned.
 - Order of work: 1. a service interface in EChat (chats, history, send, events); 2. Telegram moved behind it with no
   visible change (the window rig and the speed rows must not move); 3. Discord read-only; 4. sending; 5. photos and
   attachments. Each driver can be an overlay so that a small machine loads only the service it uses.
