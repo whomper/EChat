@@ -4200,7 +4200,7 @@ static void ph_job(void *arg)
 	free(pens);
 	if (e && ph_in.id[0] == 'v')
 		viewer_ready(ok);
-	else if (ok && e)
+	else if (e)	/* (a failed one too: its box's words) */
 		ph_rows_dirty(ph_in.id[0] == 't' && ph_in.id[1] == ':' ? ph_in.id + 2 : ph_in.id);
 }
 
@@ -4986,7 +4986,37 @@ static struct {
 	short iy1, iy2;			/* the inside's rows, -1: none yet */
 	PHOTO *p;			/* its picture (top: the picture's first row), else 0: grey */
 	short top, h, cx1, cx2;
+	short lab;			/* grey: its label (photo_label: 1 loading, 2 not loaded) */
 } ph_pend;
+static short ph_lab;			/* draw_photo_row: the label of the grey it adds (ph_add) */
+
+/* the words in a photo's box with no picture in it yet (5.1, decided 16
+   Dec 2026): "Loading the photo...", or "Loading..." in a narrower box,
+   nothing in one narrower still; "Photo not loaded" once it failed or
+   was stopped (lab 2), else nothing. Centred, dark grey on the light
+   grey, black in mono on a white piece of the dots (no text over a
+   pattern). Drawn with the box's grey, where its rows are drawn: only
+   when the box is drawn */
+static short photo_label(short x, short w, short top, short h, short iy1, short iy2, short lab)
+{
+	const char *t = lab == 2 ? "Photo not loaded" : "Loading the photo...";
+	short n = (short)strlen(t), lx, ly = top + 1 + (h - ch) / 2;
+	if (lab != 1 && lab != 2)
+		return 0;
+	if (n * cw > w - 8 && lab == 1) {
+		t = "Loading...";
+		n = 10;
+	}
+	if (n * cw > w - 8 || h < ch + 2)
+		return 0;
+	if (ly > iy2 || ly + ch - 1 < iy1)
+		return 1;
+	lx = on_byte(x + 1 + (w - n * cw) / 2, x + 1);
+	if (ncolors < 16)
+		fill(lx - 4, ly, lx + n * cw + 3, ly + ch - 1, 0);
+	text(lx, ly, t, n, 0, ncolors >= 16 ? tos_pen[9] : 1);
+	return 1;
+}
 
 static void ph_flush(void)
 {
@@ -5033,6 +5063,8 @@ static void ph_flush(void)
 		vc_fint = 1;
 		vc_fcol = 1;
 	}
+	if (!ph_pend.p)
+		photo_label(ph_pend.x, ph_pend.w, ph_pend.top, ph_pend.h, ph_pend.iy1, ph_pend.iy2, ph_pend.lab);
 }
 
 /* this row's part of the box (sides y1..y2, inside iy1..iy2, -1 none;
@@ -5056,12 +5088,15 @@ static void ph_add(short x, short w, short y1, short y2, short iy1, short iy2, P
 		ph_pend.h = h;
 		ph_pend.cx1 = cx1;
 		ph_pend.cx2 = cx2;
+		ph_pend.lab = p ? 0 : ph_lab;
 	}
 	ph_pend.y2 = y2;
 	if (iy1 >= 0) {
 		if (ph_pend.iy1 < 0)
 			ph_pend.iy1 = iy1;
 		ph_pend.iy2 = iy2;
+		if (!p)
+			ph_pend.lab = ph_lab;
 	}
 }
 
@@ -5132,6 +5167,7 @@ static void draw_photo_row(short li, short y)
 			p = t;
 		}
 	}
+	ph_lab = p->st == PH_READY && p->form ? 0 : p->st == PH_FAILED || p->st == PH_STOPPED ? 2 : 1;
 	if (ph_defer && p->st != PH_FAILED) {
 		/* pending, drawn with the box's next rows (ph_flush) */
 		if (p->st == PH_READY && p->form) {
@@ -5209,8 +5245,11 @@ static void draw_photo_row(short li, short y)
 		vc_fint = 1;
 		vc_fcol = 1;
 	}
-	if (p->st == PH_FAILED && p->id[0] != 't') {
-		/* a failed one crossed: each diagonal's part in this row */
+	if (!(p->st == PH_READY && p->form) && photo_label(x, w, top, h, iy1, iy2, ph_lab))
+		;		/* its words in place of the cross */
+	else if (p->st == PH_FAILED && p->id[0] != 't') {
+		/* a failed one crossed (a box too small for its words): each
+		   diagonal's part in this row */
 		short yy;
 		for (yy = iy1; yy <= iy2; yy++) {
 			short dx = (short)((long)(yy - top - 1) * (w - 1) / (h > 1 ? h - 1 : 1));
@@ -8801,6 +8840,8 @@ static void stop_work(void)
 			free(photos[i].jpg);
 			photos[i].jpg = 0;
 			photos[i].st = PH_STOPPED;
+			if (photos[i].id[0] != 't')	/* its box says so */
+				ph_rows_dirty(photos[i].id);
 		}
 	ph_due = 0;
 }

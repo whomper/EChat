@@ -306,6 +306,12 @@ def run(work, spec, transport):
                 r.wait(lambda l: l.startswith("ECHAT msg 7 "), 20)
                 time.sleep(3)               # (drawn in the turn after they came)
                 r.shot("4a-club")
+                # Tom's photo still coming (from DC 1): its box says so; Esc stops it, and the box says it
+                # wasn't loaded (5.1, decided 16 Dec 2026)
+                r.key(ESC)
+                r.expect(r.wait(lambda l: l.startswith("ECHAT esc line kept"), 20), "Esc in the club's chat")
+                time.sleep(3)
+                r.shot("4a2-club-stopped")
         r.expect(opened and "u2001" in opened, "Ann's chat opened from the list")
         msgs = []
         while True:

@@ -600,8 +600,11 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   line stays in the bubble above the text after ↳, in the time's colour, with a 2 px bar at its left; the ↳ and the
   bar are dark grey (black in mono). Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
   the stripped thumbnail until the real one comes, in the bubble with the same padding, the caption and time under
-  them; a click opens the viewer. Day headings are centred, and service lines ("Avi joined") grey and centred, with
-  no bubble; a channel's sponsored message has its own framed grey box.
+  them; a click opens the viewer. Until a picture is in it the box says "Loading the photo..." centred (a narrower
+  one "Loading...", one narrower still nothing), dark grey on its light grey, black in mono on a white piece of the
+  dots; one that failed or was stopped says "Photo not loaded" (decided 16 Dec 2026). Day headings are centred, and
+  service lines ("Avi joined") grey and centred, with no bubble; a channel's sponsored message has its own framed
+  grey box.
 - **The reply line** sits at the bottom, with the family's long text field (G 5.4). It grows to 4 lines and Return
   sends. Shift+Return makes a new line, which is a setting. "Reply to Dana ✕" shows over it while replying; a click
   on ✕ or Esc on an empty field drops the reply.

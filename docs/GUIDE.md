@@ -438,16 +438,17 @@ steps so the window stays usable. On a Falcon the DSP decodes ordinary
 (baseline) JPEGs and, with PIC.OVL, shares the dithering.
 
 - **Esc** (or **Undo**) stops the photos: the one being fetched or made
-  ready, and those waiting for their turn. Their boxes stay grey until
-  the chat is opened again.
+  ready, and those waiting for their turn. Their boxes say "Photo not
+  loaded" until the chat is opened again.
 - A **progressive JPEG** is shown **blurred** for now: EChat draws it
   from each 8 by 8 block's average colour.
-- A photo that can't be fetched or read stays a grey box with a cross
-  over it, and a grey notice at the top right says why, in the service's
-  words, or "The photo didn't come" or "Not enough memory for the
-  photo".
-- While the photo comes, its box shows the tiny preview the service
-  sends with the message, enlarged and blurred, in place of the grey.
+- A photo that can't be fetched or read stays a grey box saying "Photo
+  not loaded" (a box too small for the words has a cross over it), and
+  a grey notice at the top right says why, in the service's words, or
+  "The photo didn't come" or "Not enough memory for the photo".
+- While the photo comes, its box says "Loading the photo..." (in a
+  narrow box "Loading..."), until the tiny preview the service sends
+  with the message comes, shown enlarged and blurred, then the photo.
 
 EChat keeps the eight photos shown last in memory, and lets them go when
 you open another chat.
