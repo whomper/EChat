@@ -1289,18 +1289,48 @@ static void pens_init(void)
 	}
 }
 
-/* the bubbles' grounds (5.1, decided 16 Dec 2026): theirs [0] and
-   yours [1], and the grey of their times, ticks and quoted lines. With 16
-   colours both VDI 8, the palest there is, and the times black (VDI 9 on
-   it can't be read). With 256 the two palest greys the palette holds
-   short of white, yours the lighter (the stock palette's 18 and 17,
-   #DDDDDD and #EEEEEE; NVDI's 8 and 250), and the lightest grey that is
-   4.5:1 or more on the darker of them (the stock 26, NVDI's 254), else
-   black. Read from the palette as it is (vq_color): no register is set */
+/* EChat's own colours (5.1, decided 16 Dec 2026), after the family's six
+   (theme.h; the guidelines 5.2): theme_init gives each a pen, with 256
+   colours pens 16 up set to the RGB here (put back at exit and in
+   crash_quit), with 16 the screen's own pen nearest want16 (a TT's 9 to 14
+   are light where a Falcon's are dark). The family's blue (P_SEL) is also
+   the unread badge, Send, a reply's quote bar and an avatar; the read
+   ticks' green an avatar too. Pane to ink are for 256 colours only */
+enum {
+	P_TICK = P_BASE,	/* the read ticks; an avatar */
+	P_AV_RED, P_AV_MAG, P_AV_CYAN, P_AV_OLIVE,	/* the avatars' other four */
+	P_PANE,			/* the chat pane's ground (256) */
+	P_THEIRS, P_YOURS,	/* the bubbles' grounds (256) */
+	P_DAY,			/* a day heading's pill (256) */
+	P_INK,			/* the times and quoted words in a bubble (256) */
+	P_END
+};
+
+static const THEME_ROLE echat_roles[P_END - P_BASE] = {
+	{ {   0, 533,   0 }, {   0, 667,   0 }, 1, 1 },	/* P_TICK: #008800 */
+	{ { 733, 110, 110 }, { 667,   0,   0 }, 1, 1 },	/* P_AV_RED */
+	{ { 600, 100, 600 }, { 667,   0, 667 }, 1, 1 },	/* P_AV_MAG */
+	{ {   0, 467, 533 }, {   0, 667, 667 }, 1, 1 },	/* P_AV_CYAN */
+	{ { 533, 467,   0 }, { 667, 667,   0 }, 1, 1 },	/* P_AV_OLIVE */
+	{ { 863, 902, 949 }, { 1000, 1000, 1000 }, 0, 0 },	/* P_PANE: #DCE6F2 */
+	{ { 1000, 1000, 1000 }, { 1000, 1000, 1000 }, 0, 0 },	/* P_THEIRS: white */
+	{ { 784, 902, 788 }, { 733, 733, 733 }, 0, 0 },	/* P_YOURS: #C8E6C9 */
+	{ { 400, 467, 580 }, { 533, 533, 533 }, 1, 0 },	/* P_DAY: #66778F, white on it 4.6:1 */
+	{ { 333, 333, 333 }, {   0,   0,   0 }, 1, 0 },	/* P_INK: #555555, 5.3:1 on yours */
+};
+
+/* the chat pane's ground: P_PANE with 256 colours, else white (pane_tint) */
+static short pane_pen;
+
+/* the bubbles' grounds (5.1): theirs [0] and yours [1], and the grey of
+   their times, ticks and quoted lines. With 16 colours both VDI 8, the
+   palest there is, and the times black (VDI 9 on it can't be read). With
+   256 (decided 16 Dec 2026) theirs white and yours pale green on the pane's
+   pale blue-grey, the times #555555: the theme's pens (above) */
 /* (bub_pen, bub_ink: above, with text_white) */
 
-/* a grey's relative luminance (WCAG's), x 10000, from the VDI's 0..1000:
-   the curve at every 100, straight between */
+/* a colour's relative luminance (WCAG's), x 10000, from the VDI's 0..1000:
+   a channel's curve at every 100, straight between */
 static long grey_lum(short v)
 {
 	static const short l[11] = { 0, 100, 331, 732, 1329, 2140, 3185, 4480, 6038, 7874, 10000 };
@@ -1312,50 +1342,61 @@ static long grey_lum(short v)
 	return l[i] + (long)(l[i + 1] - l[i]) * (v - i * 100) / 100;
 }
 
-static void bubble_pens(void)
+static long pen_lum(short p)
 {
-	short p, c[3], best[2] = { -1, -1 }, d0 = 0, d1 = 0, v0 = 0, ink = -1, inkv = -1;
-	static const short want[2] = { 867, 933 };
+	short c[3];
+	vq_color(vh, p, c);
+	return (2126L * grey_lum(c[0]) + 7152L * grey_lum(c[1]) + 722L * grey_lum(c[2])) / 10000;
+}
+
+/* white against pen p: 3:1 or more (WCAG's for marks and large letters) */
+static short reads_on_white(short p)
+{
+	return (10000L + 500) * 10 >= (pen_lum(p) + 500) * 30;
+}
+
+/* the theme's roles for EChat (after planes): with 16 colours a role that
+   must be read on white (the ticks) or carry white letters (the avatars)
+   but whose pen is too light for it (3:1: a Falcon's dark cyan and dark
+   yellow are 2.8 and 2.5, a TT's green 1.4) takes black, P_TEXT (the dark
+   grey reads under white letters, but a sender's name in it not on a
+   bubble's grey); the ticks keep their two marks, an avatar its letter
+   (5.2: never colour alone) */
+void statbar_colours(short ground, short ink_pen) __attribute__((weak));
+
+static void echat_theme(void)
+{
+	short i;
+	theme_init(ncolors >= 16, echat_roles, P_END - P_BASE);
+	/* the status bar blue with white words (decided 16 Dec 2026), where common has statbar_colours
+	   (the patch in the notes; weak, so until then the bar keeps the family's grey) */
+	if (statbar_colours)
+		statbar_colours(colour ? pen[P_SEL] : -1, 0);
+	pane_pen = 0;
 	bub_pen[0] = bub_pen[1] = tos_pen[8];
 	bub_ink = 1;
-	if (ncolors < 256)
+	if (!colour)
 		return;
-	for (p = 0; p < 256; p++) {	/* the palest two greys short of white */
-		short k;
-		vq_color(vh, p, c);
-		if (c[0] != c[1] || c[1] != c[2] || c[0] >= 980 || c[0] < 600)
-			continue;
-		for (k = 0; k < 2; k++) {
-			short d = c[0] > want[k] ? c[0] - want[k] : want[k] - c[0];
-			if (best[k] < 0 || d < (k ? d1 : d0)) {
-				best[k] = p;
-				if (k)
-					d1 = d;
-				else {
-					d0 = d;
-					v0 = c[0];
-				}
-			}
-		}
-	}
-	if (best[0] < 0 || best[1] < 0)
-		return;
-	vq_color(vh, best[1], c);
-	if (c[0] < v0 + 30)	/* yours not told from theirs: both theirs' */
-		best[1] = best[0];
-	bub_pen[0] = best[0];
-	bub_pen[1] = best[1];
-	for (p = 0; p < 256; p++) {	/* the lightest grey that reads on theirs */
-		vq_color(vh, p, c);
-		if (c[0] != c[1] || c[1] != c[2] || c[0] <= inkv)
-			continue;
-		if ((grey_lum(v0) + 500) * 10 >= (grey_lum(c[0]) + 500) * 45) {
-			ink = p;
-			inkv = c[0];
-		}
-	}
-	if (ink >= 0)
-		bub_ink = ink;
+	if (ncolors >= 256 && planes == 8) {	/* (past 8 planes the pens are not set: the 16 colours' look) */
+		pane_pen = pen[P_PANE];
+		bub_pen[0] = pen[P_THEIRS];
+		bub_pen[1] = pen[P_YOURS];
+		bub_ink = pen[P_INK];
+	} else if (planes < 8)
+		for (i = P_TICK; i <= P_AV_OLIVE; i++)
+			if (!reads_on_white(pen[i]))
+				pen[i] = pen[P_TEXT];
+	NF_LINE("ECHAT pens sel %d tick %d av %d %d %d %d pane %d bubbles %d %d ink %d day %d\n", pen[P_SEL], pen[P_TICK],
+		pen[P_AV_RED], pen[P_AV_MAG], pen[P_AV_CYAN], pen[P_AV_OLIVE], pane_pen, bub_pen[0], bub_pen[1], bub_ink,
+		pen[P_DAY]);
+}
+
+/* the six colours of the avatars and of a group's senders (5.1): the
+   family's blue and the ticks' green among them */
+static short av_pen(unsigned short k)
+{
+	static const unsigned char r[6] = { P_AV_RED, P_TICK, P_SEL, P_AV_CYAN, P_AV_MAG, P_AV_OLIVE };
+	return pen[r[k % 6]];
 }
 
 /* the selection bar: the family's one selection colour (theme.c, D42),
@@ -1418,6 +1459,140 @@ static void blit_mask(unsigned short *m, short w, short h, short x, short y,
 	vrt_cpyfm(vh, mode, pxy, &src, &dst, colors);
 }
 
+/* a round shape filled in pen p, w x h at x, y: its ends half circles (a
+   circle when w == h; a pill when wider), 5.1's avatars, unread badges and
+   day headings (decided 16 Dec 2026). One raster copy of TOS's or NVDI's,
+   transparent, from a one-bit mask made by the CPU and kept for the next
+   of the same size: a VDI call each, as a box is, where the VDI's rounded
+   box is a polygon of many. With s (n letters) and on TOS's own screen
+   (text_sys_form), the letters cut out of it, centred: the ground under
+   it shows through them (white letters on a white row, the blue's on the
+   chosen row), the shape and its words one call; 1 then, else 0 (the
+   caller draws the words) */
+#define SH_W 20				/* words per row: up to 320 pixels */
+#define SH_H 40
+static unsigned short sh_mask[SH_W * SH_H], sh_cut[SH_W * SH_H];
+/* the ends' insets by row, for the three heights in use (avatar, badge,
+   pill), worked out once: the 68000's multiply is a short's, and a row's
+   mask is words set whole, not a pixel at a time (a chat opened, 0.7's
+   profile: the first version's per-pixel mask and long multiplies were
+   40 ms of it) */
+static struct { short h; unsigned char in[SH_H]; } sh_in[3];
+static short sh_next;
+
+static const unsigned char *shape_insets(short h)
+{
+	short i, j;
+	for (i = 0; i < 3; i++)
+		if (sh_in[i].h == h)
+			return sh_in[i].in;
+	i = sh_next;
+	sh_next = (short)((sh_next + 1) % 3);
+	sh_in[i].h = h;
+	for (j = 0; j < h; j++) {
+		short dy = (short)(2 * j + 1 - h), q = (short)(h * h - dy * dy), sq = 0;	/* (half pixels: the radius h / 2) */
+		while ((short)((sq + 1) * (sq + 1)) <= q)
+			sq++;			/* the half chord */
+		sh_in[i].in[j] = (unsigned char)((h - sq + 1) / 2);	/* the end's inset this row */
+	}
+	return sh_in[i].in;
+}
+
+/* the avatars' masks, kept: a letter's disc is the same each time a row is
+   drawn (a chat opened redraws the list's ten rows), 24 of up to 32 x 24 */
+#define AV_SLOTS 24
+static struct { short w, h; char c; unsigned short m[24 * 2]; } av_cache[AV_SLOTS];
+static short av_next;
+
+static short blit_shape(short x, short y, short w, short h, short p, const char *s, short n)
+{
+	MFDB src, dst;
+	short pxy[8], colors[2], cut, j, words, stride, hit = 0;
+	unsigned short *buf;
+	const unsigned char *in, *f = s && n > 0 && ch == 16 ? text_sys_form(16) : 0;
+	if (w > SH_W * 16)
+		w = SH_W * 16;
+	if (h > SH_H)
+		h = SH_H;
+	if (w < h)
+		w = h;
+	if (w <= 0 || h <= 0)
+		return 0;
+	cut = f && n * 8 <= w && h >= 16;	/* the letters cut out as the shape is made: one buffer */
+	buf = cut ? sh_cut : sh_mask;
+	words = stride = (short)((w + 15) >> 4);	/* its rows packed: the VDI is given only what it copies */
+	if (cut && n == 1 && w <= 32 && h <= 24) {
+		short i;
+		for (i = 0; i < AV_SLOTS && !hit; i++)
+			if (av_cache[i].w == w && av_cache[i].h == h && av_cache[i].c == *s) {
+				buf = av_cache[i].m;
+				hit = 1;
+			}
+		if (!hit) {
+			i = av_next;
+			av_next = (short)((av_next + 1) % AV_SLOTS);
+			av_cache[i].w = w;
+			av_cache[i].h = h;
+			av_cache[i].c = *s;
+			buf = av_cache[i].m;
+		}
+	}
+	if (!hit) {
+		in = shape_insets(h);
+		for (j = 0; j < h; j++) {
+			unsigned short *m = buf + j * stride;
+			short a = in[j], e = (short)(w - 1 - in[j]), wa = (short)(a >> 4), we = (short)(e >> 4), k;
+			for (k = 0; k < words; k++)
+				m[k] = 0;
+			if (wa == we)
+				m[wa] = (unsigned short)((0xFFFFu >> (a & 15)) & (0xFFFFu << (15 - (e & 15))));
+			else {
+				m[wa] = (unsigned short)(0xFFFFu >> (a & 15));
+				for (k = (short)(wa + 1); k < we; k++)
+					m[k] = 0xFFFF;
+				m[we] = (unsigned short)(0xFFFFu << (15 - (e & 15)));
+			}
+		}
+		if (cut) {
+			/* the letters' pixels out of it, a glyph's byte against the row's words at once */
+			short k, lx = (short)((w - n * 8) / 2), ly = (short)((h - 16) / 2);
+			for (j = 0; j < 16; j++) {
+				unsigned short *m = buf + (ly + j) * stride;
+				for (k = 0; k < n; k++) {
+					unsigned short g = f[j * 256 + (u8)s[k]];
+					short at = (short)(lx + k * 8), sh = (short)(8 - (at & 15));
+					if (!g)
+						continue;
+					if (sh >= 0)
+						m[at >> 4] &= (unsigned short)~(g << sh);
+					else {
+						m[at >> 4] &= (unsigned short)~(g >> -sh);
+						m[(at >> 4) + 1] &= (unsigned short)~(g << (16 + sh));
+					}
+				}
+			}
+		}
+	}
+	memset(&src, 0, sizeof(src));
+	memset(&dst, 0, sizeof(dst));
+	src.fd_addr = buf;
+	src.fd_w = words * 16;
+	src.fd_h = h;
+	src.fd_wdwidth = words;
+	src.fd_nplanes = 1;
+	pxy[0] = 0;
+	pxy[1] = 0;
+	pxy[2] = w - 1;
+	pxy[3] = h - 1;
+	pxy[4] = x;
+	pxy[5] = y;
+	pxy[6] = x + w - 1;
+	pxy[7] = y + h - 1;
+	colors[0] = p;
+	colors[1] = 0;
+	vrt_cpyfm(vh, 2, pxy, &src, &dst, colors);
+	return cut;
+}
 
 /* the list's own scroll bar (guideline 5.1): AES objects from
    common/ui/panebar.c at the sidebar's right, from the line under the
@@ -1433,10 +1608,17 @@ static void place_bar(void)
 
 static void layout(void)
 {
-	short min_sb = 18 * cw, max_sb = 30 * cw, r;
+	short min_sb = 18 * cw, max_sb = 30 * cw, r, av;
 
 	for (r = 0; r < SHOWN_MAX; r++)		/* the pane moves: all of it drawn */
 		shown[r].off = -1;
+
+	/* the list's rows two lines each (DESIGN 5.1); in colour an avatar
+	   before them (draw_sidebar), the list that much wider */
+	lrow_h = 2 * ch + (ch >= 16 ? 6 : 3);
+	av = colour ? on_byte(wx + lrow_h, wx + cw) - on_byte(wx + cw, wx) : 0;
+	min_sb += av;
+	max_sb += av;
 
 	if (sb_hidden) {
 		sb_w = -1;		/* the chat from the window's left edge */
@@ -1447,7 +1629,7 @@ static void layout(void)
 		if (sb_w < 14 * cw)
 			sb_w = 14 * cw;
 	} else {
-		sb_w = ww * 3 / 10;
+		sb_w = ww * 3 / 10 + av;
 		if (sb_w < min_sb)
 			sb_w = min_sb;
 		if (sb_w > max_sb)
@@ -1455,6 +1637,8 @@ static void layout(void)
 		if (ww < 56 * cw)
 			sb_w = 16 * cw;
 		sb_w -= sb_w % cw;
+		if (colour && ((wx + sb_w + 1 - pb_width()) & 15) + pb_width() > 32)
+			sb_w += cw;	/* the list's bar over two 16-pixel groups of the screen, not three: panebar's quick way (the avatars moved it) */
 	}
 
 	row_h = ch + (ch >= 16 ? 4 : 2);
@@ -1480,9 +1664,7 @@ static void layout(void)
 	pane_fit();
 	NF_LINE("ECHAT pane %d %d %d %d\n", px, ty, pw, th);	/* (the window rig's: the chat's pane) */
 
-	/* the list's heading on the title's row, its rows under it, two
-	   lines each (DESIGN 5.1) */
-	lrow_h = 2 * ch + (ch >= 16 ? 6 : 3);
+	/* the list's heading on the title's row, its rows under it */
 	list_y = wy + title_h + 3;
 	list_rows = (status_y - list_y) / lrow_h;
 	if (list_rows < 1)
@@ -1528,7 +1710,7 @@ static void grey_text(short x, short y, const char *s, short n)
    the row turned over after (ClaudeST's way, scr_xor) */
 static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 {
-	short lmaxc = (lr + 1 - x) / cw, wn = strlen(it->when), n, un = 0, k, mn = it->muted ? 2 : 0;
+	short lmaxc = (lr + 1 - x) / cw, wn = strlen(it->when), n, un = 0, uc = 0, bw = 0, k, mn = it->muted ? 2 : 0;
 	short y1 = y + (lrow_h - 2 * ch) / 2 - 1, y2 = y1 + ch;
 	char u[8];
 
@@ -1586,25 +1768,41 @@ second:
 	if (!row_visible(y2, y2 + ch - 1))
 		return;
 	if (it->unread > 0) {
+		/* "(3)", bold; in colour the count alone on a badge (below) */
 		u[0] = '(';
 		strcpy(put_num(u + 1, (u16)(it->unread > 9999 ? 9999 : it->unread)), ")");
 		un = strlen(u);
-		if (un > lmaxc / 2)
-			un = 0;
+		if (colour) {
+			memmove(u, u + 1, --un);
+			u[--un] = 0;
+			bw = un * cw + cw;	/* (half a cell each side) */
+			if (bw < ch)
+				bw = ch;
+		}
+		uc = colour ? (bw + cw - 1) / cw : un;
+		if (uc > lmaxc / 2)
+			un = uc = 0;
 	}
 	n = strlen(it->preview);
-	k = lmaxc - (un ? un + 1 : 0) - mn;
+	k = lmaxc - (uc ? uc + 1 : 0) - mn;
 	if (n > k)
 		n = k > 0 ? k : 0;
-	text_bidi_on(x, y2, it->preview, n, it->muted ? 2 : 0, fg, lr - 1 - (un ? (un + 1) * cw : 0) - mn * cw, fg);
+	text_bidi_on(x, y2, it->preview, n, it->muted ? 2 : 0, fg, lr - 1 - (uc ? (uc + 1) * cw : 0) - mn * cw, fg);
 	if (it->muted) {
-		short mx = lr + 1 - (un ? un + 1 : 0) * cw - 2 * cw;
+		short mx = lr + 1 - (uc ? uc + 1 : 0) * cw - 2 * cw;
 		if (fg)
 			grey_text(mx, y2, "\x0a", 1);
 		else
 			text(mx, y2, "\x0a", 1, 0, 0);
 	}
-	if (un) {
+	if (un && colour) {
+		/* the unread count on a round badge (5.1, decided 16 Dec 2026):
+		   white on the family's blue (grey while muted); on the chosen
+		   row, the blue's on white */
+		short bx = lr + 1 - bw, ground = !fg ? 0 : it->muted ? pen[P_DIM] : pen[P_SEL];
+		if (!blit_shape(bx, y2, bw, ch, ground, u, un))
+			text(bx + (bw - un * cw) / 2, y2, u, un, 0, !fg ? (it->muted ? pen[P_DIM] : pen[P_SEL]) : 0);
+	} else if (un) {
 		if (fg)
 			text_white(lr + 1 - un * cw, y2, u, un, it->muted ? 2 : 1, fg);
 		else
@@ -1619,25 +1817,37 @@ static void draw_sidebar(void)
 
 	short i, y;
 	short x = sx, lr = lbar.r.x - 3, lmaxc = (lr + 1 - x) / cw;	/* the rows' right */
+	/* in colour a round avatar before each row (5.1, decided 16 Dec
+	   2026), its words after it */
+	short ad = lrow_h - 12, ax = wx + 6, wx0 = colour ? on_byte(wx + lrow_h, sx) : sx;
 
 	/* white but under the list's bar, which objc_draw paints whole:
 	   blanked first, the bar flashed as it scrolled. What the clip
 	   doesn't touch isn't given to the VDI (a row's redraw: the boxes
 	   beside the bar and the edge's line, each a call of TOS's for
-	   nothing) */
-	fill_in(wx, wy, lbar.r.x - 1, status_y - 1, 0);
-	fill_in(lbar.r.x, wy, wx + sb_w - 1, lbar.r.y - 1, 0);
+	   nothing). In colour the heading's row the family's blue (5.1,
+	   decided 16 Dec 2026), across the bar's column: the same fills */
+	if (colour) {
+		fill_in(wx, wy, wx + sb_w - 1, wy + title_h - 1, pen[P_SEL]);
+		fill_in(wx, wy + title_h, lbar.r.x - 1, status_y - 1, 0);
+	} else {
+		fill_in(wx, wy, lbar.r.x - 1, status_y - 1, 0);
+		fill_in(lbar.r.x, wy, wx + sb_w - 1, lbar.r.y - 1, 0);
+	}
 	fill_in(lbar.r.x, lbar.r.y + lbar.r.h, wx + sb_w - 1, status_y - 1, 0);
 	if (clip[0] <= wx + sb_w && clip[2] >= wx + sb_w)
 		line(wx + sb_w, wy, wx + sb_w, status_y - 1, 1);
 
 	/* the list's heading, on the title's row, where ClaudeST has its
-	   brand */
+	   brand: white on the blue in colour */
 	if (row_visible(wy, wy + title_h)) {
 		short n = strlen(list_title);
 		if (n > lmaxc)
 			n = lmaxc;
-		text_white(x, wy + (title_h - ch) / 2, list_title, n, 1, 1);
+		if (colour)
+			text(x, wy + (title_h - ch) / 2, list_title, n, 1, 0);
+		else
+			text_white(x, wy + (title_h - ch) / 2, list_title, n, 1, 1);
 		line(wx, wy + title_h, wx + sb_w - 1, wy + title_h, 1);
 	}
 
@@ -1671,7 +1881,27 @@ static void draw_sidebar(void)
 			} else {
 				if (sel)
 					fill(box[0], box[1], box[2], box[3], sel_pen());
-				draw_item_words(it, x, y, lr, sel ? 0 : 1);
+				if (colour && row_visible(y + (lrow_h - ad) / 2 - 2, y + (lrow_h + ad) / 2 - 2)) {
+					/* the avatar: the chat's first letter, white on one
+					   of six colours by its id (the chosen row's white
+					   with a blue letter); never the colour alone, its
+					   letter tells it (5.2) */
+					const char *c = it->id;
+					unsigned short hsh = 0;
+					short ay = y + (lrow_h - ad) / 2 - 2;
+					char l;
+					while (*c)
+						hsh = (unsigned short)(hsh * 31 + (u8)*c++);
+					c = it->label;
+					while (*c == ' ')
+						c++;
+					l = *c ? *c : '?';
+					if (l >= 'a' && l <= 'z')
+						l = (char)(l - 'a' + 'A');
+					if (!blit_shape(ax, ay, ad, ad, sel ? 0 : av_pen(hsh), &l, 1))
+						text(ax + (ad - cw) / 2, ay + (ad - ch) / 2, &l, 1, 0, sel ? pen[P_SEL] : 0);
+				}
+				draw_item_words(it, wx0, y, lr, sel ? 0 : 1);
 			}
 			if (!sel && cur) {
 				/* the open chat, while another item is targeted */
@@ -1718,21 +1948,27 @@ static void draw_title(void)
 	const char *t = notice[0] ? notice : !cur_id[0] ? 0 : cur_group ? "group" : cur_channel ? "channel" : 0;
 	short tl = t ? strlen(t) : 0;
 
-	fill(px, wy, px + pw - 1, wy + title_h, 0);
+	/* in colour the family's blue, the words white (5.1, decided 16 Dec
+	   2026): as the list's heading */
+	fill(px, wy, px + pw - 1, wy + title_h, colour ? pen[P_SEL] : 0);
 	maxc -= badge;
 	title_cut = n > maxc;
 	title_xr = xr - badge * cw;
 	if (n > maxc)
 		n = maxc;
-	text_bidi_on(tx, ty0, chat_title, n, 1, 1, 0, 1);
-	/* a passing notice, else "group" or "channel", right-aligned in grey:
-	   whole, or not at all */
-	if (t && tl <= maxc - n - 1)
-		grey_text(title_xr - (tl + 1) * cw, ty0, t, tl);
+	text_bidi_on(tx, ty0, chat_title, n, 1, colour ? 0 : 1, 0, !colour);
+	/* a passing notice, else "group" or "channel", right-aligned in grey
+	   (in colour white, not bold): whole, or not at all */
+	if (t && tl <= maxc - n - 1) {
+		if (colour)
+			text(title_xr - (tl + 1) * cw, ty0, t, tl, 0, 0);
+		else
+			grey_text(title_xr - (tl + 1) * cw, ty0, t, tl);
+	}
 	/* the keyboard types Hebrew: the family's badge at the right end of
 	   the window's info line, here the chat's header (5.8; common's
 	   hebrew_badge_right; nothing while it is off) */
-	hebrew_badge_right(vh, px + 1, wy + 1, pw - 2, title_h - 2, 1);
+	hebrew_badge_right(vh, px + 1, wy + 1, pw - 2, title_h - 2, colour ? 0 : 1);
 	line(px, wy + title_h, px + pw - 1, wy + title_h, 1);
 }
 
@@ -1774,7 +2010,7 @@ static short ph_defer;
 
 static void draw_time(short li, short y)
 {
-	short m = msg_at(lines[li].off), n;
+	short m = msg_at(lines[li].off), n, read = 0;
 	char t[TIMEW + 1];
 	DT d;
 	if (m < 0 || (li + 1 < nlines && lines[li + 1].off < msgs[m].end))
@@ -1782,11 +2018,17 @@ static void draw_time(short li, short y)
 	ct_split(zone ? tz_to_local(zone, (CTIME)(msgs[m].time / 60)) : (CTIME)(msgs[m].time / 60), &d);
 	snprintf(t, sizeof(t), "%02d:%02d", d.hour, d.min);
 	if (msgs[m].flags & ECN_MSG_OUT) {
-		short read = (msgs[m].flags & ECN_MSG_READ) || (read_upto[0] && id_cmp(msgs[m].id, read_upto) <= 0);
+		read = !(msgs[m].flags & ECN_MSG_SENDING) &&
+		       ((msgs[m].flags & ECN_MSG_READ) || (read_upto[0] && id_cmp(msgs[m].id, read_upto) <= 0));
 		strcat(t, msgs[m].flags & ECN_MSG_SENDING ? "" : read ? " \x08\x08" : " \x08");
 	}
 	n = strlen(t);
-	if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16)	/* in its bubble, at the bottom right, its grey (bub_ink) */
+	if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16 && read && colour) {
+		/* read: the two ticks green (5.1, decided 16 Dec 2026), the
+		   time in the bubble's grey; sent's one tick as the time */
+		ink_text(msgs[m].bx2 - 7 - n * cw, y, t, n - 2);
+		text(msgs[m].bx2 - 7 - 2 * cw, y, t + n - 2, 2, 0, pen[P_TICK]);
+	} else if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16)	/* in its bubble, at the bottom right, its grey (bub_ink) */
 		ink_text(msgs[m].bx2 - 7 - n * cw, y, t, n);
 	else if (msgs[m].bx2 > msgs[m].bx1)
 		grey_text(msgs[m].bx2 - 7 - n * cw, y, t, n);
@@ -1830,13 +2072,12 @@ static u16 row_meta(short li)
    always the same; black where there are too few (and underlined) */
 static short sender_pen(const char *name, short n)
 {
-	static const short six[6] = { 2, 3, 4, 5, 7, 9 };
 	unsigned short h = 0;
-	if (ncolors < 16)
+	if (!colour)
 		return 1;
 	while (n-- > 0)
 		h = (unsigned short)(h * 31 + (u8)*name++);
-	return tos_pen[six[h % 6]];
+	return av_pen(h);
 }
 
 /* a message's bubble (5.1, decided 15 and 16 Dec 2026), the part of it
@@ -2223,17 +2464,21 @@ static void draw_row_in(short r, short li, short y, short col)
 	short x, m = -1;
 	LINE *l;
 
+	if (pane_pen) {		/* (the pane's tint: text_white ORs it in) */
+		row_grey = 1;
+		row_ground = pane_pen;
+	}
 	if (col) {
 		/* the line grew or lost its end: only from col on */
 		l = &lines[li];
 		x = tx + col * cw;
-		fill(x, y, px + pw - 1, y + ch - 1, 0);
+		fill(x, y, px + pw - 1, y + ch - 1, pane_pen);
 		text_white(x, y, tb + l->off + col, l->len - col,
 		     (l->kind & L_TYPE) == L_GREY ? 2 : 0, (l->kind & L_TYPE) == L_CODE ? code_colour() : 1);
 		return;
 	}
 	if (!row_filled)
-		fill(px, y, px + pw - 1, y + row_hgt - 1, 0);
+		fill(px, y, px + pw - 1, y + row_hgt - 1, pane_pen);
 	if (li >= nlines)
 		return;
 	l = &lines[li];
@@ -2285,14 +2530,19 @@ static void draw_row_in(short r, short li, short y, short col)
 		return;
 	}
 	if (l->kind & L_CENTRE) {
-		/* a day's heading, a service line: centred, in grey */
-		short n = l->len > cols ? cols : l->len;
-		grey_text(tx + (cols - n) / 2 * cw, y, tb + l->off, n);
+		/* a day's heading, a service line: centred, in grey; with 256
+		   colours a day's heading white on a pill (decided 16 Dec 2026) */
+		short n = l->len > cols ? cols : l->len, x0 = tx + (cols - n) / 2 * cw;
+		if (pane_pen && n > 0 && msg_at(l->off) < 0) {
+			blit_shape(x0 - cw, y, (n + 2) * cw, ch, pen[P_DAY], 0, 0);
+			text(x0, y, tb + l->off, n, 0, 0);
+		} else
+			grey_text(x0, y, tb + l->off, n);
 		return;
 	}
 	draw_time(li, y);
 	if (m >= 0 && (l->kind & L_TYPE) == L_GREY && l->len && tb[l->off] == '\x03')
-		fill(x - 5, y, x - 4, y + ch - 1, ncolors >= 16 ? 9 : 1);	/* a quote's bar */
+		fill(x - 5, y, x - 4, y + ch - 1, colour ? pen[P_SEL] : 1);	/* a quote's bar: the family's blue (decided 16 Dec 2026) */
 	if (l->role == 'U' && m < 0) {
 		/* yours right-aligned (5.1; ClaudeST's 30 Nov 2026), before the
 		   time's columns */
@@ -2453,7 +2703,7 @@ static unsigned char is_white[SHOWN_MAX];	/* the row's place white already (RW_W
 static void white_rows(short a, short b, short y1)
 {
 	if (a < b && (skx2[a] >= 0 || is_white[a]) && y1 < ty + ry[a]) {
-		fill(px, y1, px + pw - 1, ty + ry[a] - 1, 0);	/* (the gap above the first row, all of it) */
+		fill(px, y1, px + pw - 1, ty + ry[a] - 1, pane_pen);	/* (the gap above the first row, all of it) */
 		y1 = ty + ry[a];
 	}
 	while (a < b) {
@@ -2467,12 +2717,12 @@ static void white_rows(short a, short b, short y1)
 		y2 = ty + ry[q] - 1;
 		if (y1 <= y2) {
 			if (x2 < 0)
-				fill(px, y1, px + pw - 1, y2, 0);
+				fill(px, y1, px + pw - 1, y2, pane_pen);
 			else {
 				if (x1 > px)
-					fill(px, y1, x1 - 1, y2, 0);
+					fill(px, y1, x1 - 1, y2, pane_pen);
 				if (x2 < px + pw - 1)
-					fill(x2 + 1, y1, px + pw - 1, y2, 0);
+					fill(x2 + 1, y1, px + pw - 1, y2, pane_pen);
 			}
 		}
 		a = q;
@@ -2603,12 +2853,12 @@ static void draw_text(short from_row)
 				if (band >= 0)
 					white_rows(band, r, band == 0 && top >= 0 ? top : ty + ry[band]);
 				else if (top >= 0 && r == 0 && top <= ty - 1)	/* the gap alone */
-					fill(px, top, px + pw - 1, ty - 1, 0);
+					fill(px, top, px + pw - 1, ty - 1, pane_pen);
 				band = -1;
 				top = -1;
 			}
 		} else if (from_row == 0)
-			fill(px, wy + title_h + 1, px + pw - 1, ty - 1, 0);
+			fill(px, wy + title_h + 1, px + pw - 1, ty - 1, pane_pen);
 		for (k = 0; !plan && k < ns; k++) {	/* the grounds first */
 			short a = sw[k] ? sa[k] - 1 : sa[k], b = sw[k] ? sb[k] + 1 : sb[k];
 			white_rows(a, b, ty + ry[a]);
@@ -2703,7 +2953,7 @@ static void draw_text(short from_row)
 	ph_flush();
 	y = ty + ry[rows];
 	if (row_visible(y, status_y - input_h - 1))
-		fill(px, y, px + pw - 1, status_y - input_h - 1, 0);
+		fill(px, y, px + pw - 1, status_y - input_h - 1, pane_pen);
 	vc_on = 0;
 	vc_forget();
 }
@@ -3036,9 +3286,18 @@ static void draw_input(void)
 	send_y0 = y2 - ch - (ch >= 16 ? 6 : 3);
 	if (send_y0 < y1)
 		send_y0 = y1;
-	frame(send_x0, send_y0, send_x1, send_y1, 1);
-	text(on_byte(send_x0 + (send_x1 - send_x0 + 1 - 4 * cw) / 2, send_x0), send_y0 + (send_y1 - send_y0 + 1 - ch) / 2,
-	     "Send", 4, inlen && cur_id[0] && !cur_readonly ? 1 : 2, 1);
+	{
+		/* in colour, while there is something to send, the family's
+		   blue with the word white (decided 16 Dec 2026): a box where
+		   the frame was; greyed as ever while there isn't */
+		short can = inlen && cur_id[0] && !cur_readonly, blue = can && colour;
+		if (blue)
+			fill(send_x0, send_y0, send_x1, send_y1, pen[P_SEL]);
+		else
+			frame(send_x0, send_y0, send_x1, send_y1, 1);
+		text(on_byte(send_x0 + (send_x1 - send_x0 + 1 - 4 * cw) / 2, send_x0),
+		     send_y0 + (send_y1 - send_y0 + 1 - ch) / 2, "Send", 4, blue ? 0 : can ? 1 : 2, blue ? 0 : 1);
+	}
 	text(tx0, tyy, prompt, pl, cur_id[0] && cur_readonly ? 2 : 1, 1);
 	if (inlen == 0 || (cur_id[0] && cur_readonly)) {
 		/* a channel the account only reads: its words in grey, no cursor */
@@ -5641,7 +5900,6 @@ static void bubbles_lay(void)
 	   stock palette: dark red, green, blue, cyan, magenta, yellow), given in
 	   the order the senders first come in the chat, none shared until a
 	   seventh comes (light cyan was two senders' at once, and too faint) */
-	static const short dark[6] = { 10, 11, 12, 13, 15, 14 };
 	static char seen[6][ECN_NAME];
 	short nseen = 0;
 	for (i = 0; i < 6; i++)
@@ -5677,7 +5935,7 @@ static void bubbles_lay(void)
 				strlcpy_(seen[k], g->from, sizeof(seen[k]));
 				nseen++;
 			}
-			g->bpen = dark[k];	/* a group's sender: their name in their pen */
+			g->bpen = av_pen(k);	/* a group's sender: their name in their pen, the avatars' six (5.2: the screen's own) */
 			g->bew = 2;
 		}
 	}
@@ -10290,7 +10548,6 @@ int app_main(void)
 	scr_h = work_out[1] + 1;
 	ncolors = work_out[13];
 	pens_init();
-	bubble_pens();
 	if (!screen_check("EChat", scr_w)) {	/* not in ST low */
 		v_clsvwk(vh);
 		appl_exit();
@@ -10327,7 +10584,7 @@ int app_main(void)
 	vq_extnd(vh, 1, work_out);
 	pb_vdi(vh);		/* the list's bar: its slider's move by the VDI (common's fast way) */
 	planes = work_out[4];
-	theme_init(ncolors >= 16, 0, 0);	/* the family's selection colour (D42): after planes */
+	echat_theme();		/* the family's roles and EChat's own (5.2): after planes */
 	set_logging();		/* (after planes: its first lines name them) */
 	win = wind_create(icon_kind(WKIND), dx, dy, dw, dh);
 	/* the place kept in WINDOW=, if it is on this screen and not under
