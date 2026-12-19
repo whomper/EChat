@@ -807,10 +807,23 @@ def run_chats(work, spec, transport):
         r.expect(r.wait(lambda l: l in ("ECHAT delete u2001 both", "ECHAT delete cancelled"), 20) ==
                  "ECHAT delete u2001 both", "the tick ticked: deleted for both")
         r.expect(r.wait(lambda l: l == "ECHAT gone u2001", 30), "Ann's row went from the list")
+        # Falcon News (a channel): Leave channel...
+        r.key(ESC)
+        got = list_menu(r, "s4001", 1)
+        for _ in range(6):
+            r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT ask leave s4001", 20), "Leave channel...: asked first")
+        time.sleep(1)
+        r.shot("c5-leave-channel")
+        alert_button(r, ALERT_CHANNEL, ['Leave', 'Cancel'], True)
+        r.expect(r.wait(lambda l: l == "ECHAT leave s4001", 20), "Leave: asked of the service")
+        r.expect(r.wait(lambda l: l == "ECHAT gone s4001", 30), "the channel's row went from the list")
         time.sleep(1)
         r.shot("c6-after")
         ops = [c for c in standin.DCS.calls[before:] if c[0] in ("delete", "leave")]
-        want = [("leave", "g", 3001), ("delete", "g", 3001, False, False), ("delete", "u", 2001, True, False)]
+        want = [("leave", "g", 3001), ("delete", "g", 3001, False, False), ("delete", "u", 2001, True, False),
+                ("leave", "c", 4001)]
         r.expect(ops == want, "the stand-in's calls: %s" % ops)
     finally:
         r.stop()

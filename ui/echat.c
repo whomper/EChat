@@ -494,6 +494,8 @@ static void say_notice(const char *s);
 static void chat_gone(short sv, const char *id);
 static void chat_delete_open(void);
 static void chat_delete(short i);
+static void chat_leave(short i);
+static void chat_leave_open(void);
 static char *put_num(char *p, u16 v);
 
 /* ------------------------------------------------------------------ */
@@ -505,7 +507,7 @@ static char *put_num(char *p, u16 v);
 enum {
 	C_NONE, C_ABOUT, C_QUIT, C_COPY, C_PASTE, C_FONT, C_HELP, C_KEYS, C_SET, C_SIDEBAR, C_LOG,
 	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH, C_CLOSE, C_NEXTWIN, C_CUT,
-	C_DELETE
+	C_DELETE, C_LEAVE
 };
 
 /* the menu bar, built by the AERA programs' shared builder
@@ -551,6 +553,7 @@ static const MBAR_ITEM m_chat[] = {
 	{ "Pin to top", 0, C_PIN },
 	{ "-", 0, 0 },
 	{ "Delete chat...", 0, C_DELETE },
+	{ "Leave...", 0, C_LEAVE },
 	{ 0, 0, 0 }
 };
 static const MBAR_ITEM m_opts[] = {
@@ -7989,9 +7992,10 @@ static void chat_set(short i, short what)
    greyed while the service has no set_chat */
 static void context_menu(short i, short x, short y)
 {
-	static const char *chat_menu[5];
+	static const char *chat_menu[6];
 	short r, y0, y1, can = svc[items[i].svc].acct && svc[items[i].svc].net->set_chat;
 	short can_del = svc[items[i].svc].acct && svc[items[i].svc].net->delete_chat;
+	short can_lv = svc[items[i].svc].acct && svc[items[i].svc].net->leave && (items[i].group || items[i].channel);
 
 	(void)y;
 	if (items[i].heading)
@@ -8013,10 +8017,11 @@ static void context_menu(short i, short x, short y)
 	/* Delete chat..., and Leave... where it is a group or a channel (DESIGN 5.2): greyed while
 	   the service can't; a supergroup or channel is left to be deleted */
 	chat_menu[4] = !can_del ? "~Delete chat..." : items[i].channel || items[i].sup ? "Leave and delete..." : "Delete chat...";
+	chat_menu[5] = !can_lv ? "~Leave..." : items[i].channel ? "Leave channel..." : "Leave group...";
 	NF_LINE("ECHAT chat menu %s %s\n", items[i].id, can ? "can mute" : "can't mute");
 	list_hold++;			/* its rows stay where they are */
 	set_menu_target(i);		/* highlight the item before the menu opens */
-	r = menu_popup(x, y1, y0, chat_menu, 5);
+	r = menu_popup(x, y1, y0, chat_menu, 6);
 	set_menu_target(-1);
 	list_hold--;
 	if (r == 0)
@@ -8029,6 +8034,8 @@ static void context_menu(short i, short x, short y)
 		chat_set(i, ECN_SET_PIN);
 	else if (r == 4)
 		chat_delete(i);
+	else if (r == 5)
+		chat_leave(i);
 }
 
 /* the Chat menu's Mute and Pin to top: ticked as the open chat is,
@@ -8037,7 +8044,7 @@ static void chat_menu_update(void)
 {
 	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
 	short can = i >= 0 && svc[cur_svc].acct && svc[cur_svc].net->set_chat;
-	short om = mbar_object(&mb, C_MUTE), op = mbar_object(&mb, C_PIN), od;
+	short om = mbar_object(&mb, C_MUTE), op = mbar_object(&mb, C_PIN), od, ol;
 	if (om >= 0) {
 		menu_ienable(mb.tree, om, can);
 		menu_icheck(mb.tree, om, i >= 0 && items[i].muted);
@@ -8047,8 +8054,12 @@ static void chat_menu_update(void)
 		menu_icheck(mb.tree, op, i >= 0 && items[i].pinned);
 	}
 	od = mbar_object(&mb, C_DELETE);
+	ol = mbar_object(&mb, C_LEAVE);
 	if (od >= 0)
 		menu_ienable(mb.tree, od, i >= 0 && svc[cur_svc].acct && svc[cur_svc].net->delete_chat);
+	if (ol >= 0)
+		menu_ienable(mb.tree, ol, i >= 0 && svc[cur_svc].acct && svc[cur_svc].net->leave &&
+			     (items[i].group || items[i].channel));
 }
 
 /* Chat > Mute, Chat > Pin to top: the open chat */
@@ -8059,7 +8070,7 @@ static void chat_set_open(short what)
 		chat_set(i, what);
 }
 
-/* ---- Delete chat (DESIGN 5.2): it asks first, and the service does the rest; its
+/* ---- Delete chat and Leave (DESIGN 5.2): both ask first, and the service does the rest; its
    answer (ECN_EV_GONE) takes the row out ---- */
 
 static char gone_word[24];		/* the notice when the row goes: what was asked */
@@ -8159,11 +8170,44 @@ static void chat_delete(short i)
 		say_notice("Not deleted");
 }
 
+/* Leave...: a group or a channel, asked first */
+static void chat_leave(short i)
+{
+	ITEM *it = &items[i];
+	const ECN_NET *net = svc[it->svc].net;
+	char nm[24];
+	short go;
+	if (!svc[it->svc].acct || !net->leave || !(it->group || it->channel))
+		return;
+	ask_name(it->label, nm, 20, 0);
+	NF_LINE("ECHAT ask leave %s\n", it->id);
+	if (it->channel)
+		go = alert(2, "[2][Leave the channel %s?|You stop getting its posts.|You can join it again.][Leave|Cancel]", nm) == 1;
+	else
+		go = alert(2, "[2][Leave the group %s?|You stop getting its messages.|You can join it again|if it lets you.][Leave|Cancel]", nm) == 1;
+	if (!go) {
+		NF_LINE("ECHAT leave cancelled\n");
+		return;
+	}
+	if (net->leave(svc[it->svc].acct, it->id) == ECN_OK) {
+		strcpy(gone_word, "Left the chat");
+		NF_LINE("ECHAT leave %s\n", it->id);
+	} else
+		say_notice("Not left");
+}
+
 static void chat_delete_open(void)
 {
 	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
 	if (i >= 0)
 		chat_delete(i);
+}
+
+static void chat_leave_open(void)
+{
+	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
+	if (i >= 0)
+		chat_leave(i);
 }
 
 /* ECN_EV_GONE: the chat's row out of the list, the chat closed if it was the open one */
@@ -9389,6 +9433,7 @@ static void handle_msg(short *msg)
 		case C_MUTE: chat_set_open(ECN_SET_MUTE); break;
 		case C_PIN: chat_set_open(ECN_SET_PIN); break;
 		case C_DELETE: chat_delete_open(); break;
+		case C_LEAVE: chat_leave_open(); break;
 		case C_ACCOUNT: account_open(); break;
 		}
 		menu_tnormal(mb.tree, msg[3], 1);

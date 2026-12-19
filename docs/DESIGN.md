@@ -658,6 +658,10 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   (messages.deleteChatUser for oneself, then deleteHistory); a supergroup or channel is "Leave and delete..." in
   an alert (channels.leaveChannel). The row goes from the list and an open chat closes. The Chat menu has the same
   item for the open chat, greyed while the service can't.
+- **Leave...** (right after it, in the same menus; decided 19 Dec 2026) is for a group or a channel: "Leave group..." or
+  "Leave channel..." in the right-click menu, always asked first in an alert with Cancel the default (messages.deleteChatUser
+  for oneself in a basic group, channels.leaveChannel in a supergroup or channel). The chat's row goes from the list
+  and an open chat closes, as for a delete. Greyed for a one-to-one chat and while the service can't.
 
 ### 5.3 The photo viewer
 

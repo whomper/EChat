@@ -300,6 +300,11 @@ reads **Leave and delete...**. The row goes from the list, and the chat
 closes if it was open. A chat the service refuses to delete stays, with
 a notice.
 
+**Leave...** is for a group or a channel: it asks first (Cancel is the
+default), and the group or channel goes from your list, its messages no
+more coming; you may join it again where it lets you. It is greyed in a
+one-to-one chat.
+
 ### New messages
 
 A new message in a chat that isn't on show (another chat is open, or
@@ -611,7 +616,7 @@ EChat shows and types Hebrew as every AERA program does.
 | Return | send what you typed; with the list's frame on a chat, open that chat |
 | Shift+Return | a new line in the message |
 | Tab, Shift+Tab | the keys to the chat list and back to the reply line |
-| Insert | the menu of the framed chat (else the open one): Open, Mark as read, Mute, Pin to top, Delete chat |
+| Insert | the menu of the framed chat (else the open one): Open, Mark as read, Mute, Pin to top, Delete chat, Leave |
 | Shift+^S | hide or show the chat list (View > Hide chat list) |
 | ^T | send a photo (File > Send photo...) |
 | ^S | save the viewer's photo (File > Save photo as...); with no photo open, nothing |
