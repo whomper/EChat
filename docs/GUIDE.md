@@ -247,7 +247,10 @@ list** (Shift+^S) gives the chat the whole window; the item then reads
 
 ### The chat list
 
-Its heading is **Chats**. Each chat is a row of two lines:
+Its heading is **Chats**, white on blue in colour, as the open chat's
+name over it. Each chat is a row of two lines, and in colour a round
+badge before them with the chat's first letter, white on one of six
+colours (the chosen row's white with a blue letter):
 
 - its name in bold, and at the right the time of its last message: the
   time today, the day's name this week (Mon, Tue...), else the date
@@ -259,8 +262,9 @@ Its heading is **Chats**. Each chat is a row of two lines:
 The marks on a row:
 
 - **a bar at its left edge**: the chat has unread messages (blue in
-  colour, black in monochrome); their number is in brackets at the
-  row's end, as "(2)";
+  colour, black in monochrome); their number is at the row's end, in
+  colour white on a small blue badge (grey for a muted chat), in
+  monochrome in brackets, as "(2)";
 - **a star** before the time: a pinned chat;
 - **a bell** before the count, and the row's last line in grey: a muted
   chat.
@@ -304,7 +308,7 @@ chats stay quiet unless Settings says otherwise
 
 ### The status bar
 
-Along the whole foot of the window, on a grey ground (white in
+Along the whole foot of the window, on a light grey ground (white in
 monochrome): the connection's words, and, while something is sent or
 fetched in parts, a thin bar along its bottom that fills as it goes
 ("Sending the photo: 12 KB of 30 KB", "Checking your password...
@@ -338,25 +342,26 @@ EChat isn't online.
 
 ## A chat
 
-The chat's name is at the top, with "group" at the right for a group and
-"channel" for a channel. Under it, the messages:
+The chat's name is at the top, white on blue in colour, with "group" at
+the right for a group and "channel" for a channel. Under it, the
+messages, with 256 colours on a pale blue-grey ground:
 
 - a heading for each day ("Today", "Yesterday", else "12 December
-  2026"), centred;
+  2026"), centred, with 256 colours white on a small grey-blue pill;
 - each message in a rounded bubble: theirs on the left and yours on the
-  right, both pale grey in colour (with 256 colours yours a little
-  lighter); in monochrome white with a black edge, and yours with a
-  shadow;
+  right; with 256 colours theirs white and yours pale green, with 16
+  both pale grey; in monochrome white with a black edge, and yours with
+  a shadow;
 - in a group, the sender's name at the top of the first bubble of each
   run of their messages, in bold and in one of six dark colours (with 16
   colours or more); a channel's posts are on the left, with no name in
   them;
 - each message's time at its bubble's bottom right (in grey with 256
   colours or in monochrome, black with 16), and after yours **one tick**
-  (sent) or **two ticks** (read by the other side);
+  (sent) or **two ticks** (read by the other side; green in colour);
 - a reply starts with a quoted line in its bubble, with a bar at its
-  left: an arrow, who wrote the message it answers, and that message's
-  start;
+  left (blue in colour): an arrow, who wrote the message it answers, and
+  that message's start;
 - a change to the chat (someone joined or left, a new name) is a grey
   line in the middle: "A change to the chat";
 - a photo is a framed box in the message (see [Photos](#photos)); a
@@ -403,7 +408,8 @@ A right-click on a message opens its menu: **Reply** and **Copy text**
 
 The reply line is under the chat: "> " and "Write a message..." while it
 is empty ("Pick a chat on the left" while no chat is open), with a
-**Send** button at its right. In a channel only its admins can post: in
+**Send** button at its right, blue with white words in colour while
+there is something to send, greyed while there isn't. In a channel only its admins can post: in
 one you only read, the line is grey and says "Only the channel's admins
 can post.", and nothing you type goes in; in one you run, you write as
 in any chat. Type, and press **Return** (or click

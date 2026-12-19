@@ -24,6 +24,7 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 | 11 | The api_id (decided 13 Dec 2026) | **Each user brings their own api_id and api_hash**, from my.telegram.org, typed into Settings' Telegram page and kept encrypted on the Atari with its keys. A release carries none. Section 4.6 |
 | 12 | Other machines (decided 16 Dec 2026) | **Planned, built only on the owner's order, by the family's rules (ATARI-APP-GUIDELINES 7.4, 6.5; TEST-MATRIX)**: the 68060 first (ECHAT.PRG free of 64-bit mulu.l/divu.l and MOVEP, checked by mkfirebee.py --68060; a V4SA's 68080 told by cpu_is_080() and given the 68030 files), then the FireBee as a native ColdFire package of its own (echat-x.y-firebee.zip: mkfirebee.py, tlsfb.ovl, a ColdFire PIC.OVL). No speed pairs on these machines: they are only faster than the stock ones. NEXT.md, "Planned: other machines" |
 | 13 | Signal as the next service (decided 18 Dec 2026) | **Planned; evaluate before deciding the path.** First measure whether EChat can speak Signal itself on the Atari: on a Falcon with its DSP and on the accelerated machines (68060, FireBee, V4SA). Only then decide: Direct, Gateway only (signal-cli on the Pi), or both. Linked as a device by QR code, not registered as a number. Reviewed when work starts again; nothing is built. NEXT.md, "Planned: Signal" |
+| 14 | More colour (decided 16 Dec 2026) | **The family's blue and a few colours of EChat's own, from the theme's roles**: blue pane headings, unread counts on blue badges, green read ticks, a blue Send button and quote bar, a round letter avatar before each chat; with 256 colours also a pale blue-grey chat, theirs white and yours pale green, and day headings on pills. Mono unchanged. Section 5.1 |
 
 The project's own api_id (for the rigs and the live checks only) comes from the build machine's environment and is
 never written in a message, a document or git.
@@ -582,8 +583,15 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 
 - **The chat list (left).** It has its own scroll bar and the divider can be dragged, as in ClaudeST. Each row is
   two lines: the bold name and the time, then the preview and the unread count in brackets. ★ marks pinned chats;
-  muted chats show the muted mark in grey. An unread chat has a bar at its left edge. The selected row is inverted
-  on the press (G 5.8). In mono, the marks are glyphs; in colour, the unread bar is the family's blue.
+  muted chats show the muted mark in grey. An unread chat has a bar at its left edge: the mark in the row's first
+  column, blue where there is colour, never a bold name (the guidelines' rule for a row's state). The selected row is
+  inverted on the press (G 5.8). In mono, the marks are glyphs. In colour (decision 14, decided 16 Dec 2026) the
+  unread bar is the family's blue (theme.c's P_SEL), the count white on a small blue badge with round ends (grey,
+  P_DIM, for a muted chat), and each row has a round avatar before it: the chat's first letter in white on one of six
+  colours chosen by its id (the chosen row's white with a blue letter); the list is that much wider. The list's
+  heading "Chats" and the chat's name over the chat are white on the family's blue. The window's title bar is the
+  AES's own (G 5.1: never drawn by hand) and the status bar common's statbar.c, so both stay as the family draws
+  them; a blue status bar with white words waits on common (statbar_colours).
 - **The chat (right).** Their messages are on the left and mine on the right, each in a rounded speech bubble
   (decided 15 Dec 2026), at most about 78% of the pane wide, with 4 px of padding at the top and bottom and 8 px at
   the sides. In colour both sides are filled in a pale grey with no edge line (decided 16 Dec 2026): with 16 colours
@@ -598,12 +606,22 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   (dark grey can't be read on light grey). In a group, the sender's name is the first line of their run's first
   bubble, bold, in one of 6 dark colours (in mono bold and underlined, with the 1 px black edge). A reply's quoted
   line stays in the bubble above the text after ↳, in the time's colour, with a 2 px bar at its left; the ↳ and the
-  bar are dark grey (black in mono). Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
+  bar are dark grey (black in mono). **In colour (decision 14, decided 16 Dec 2026):** the quote's bar is the
+  family's blue, and yours read (✓✓) have the ticks green; with 256 colours the chat's ground is a pale blue-grey
+  (#DCE6F2), theirs white and yours pale green (#C8E6C9) in place of the greys above, the time, ticks and quoted
+  words #555555, and a day's heading white on a small grey-blue pill (#66778F). 16 colours keep the pale grey
+  bubbles on white: they have no pale tints, and neither has a screen past 8 planes (true colour: the theme's pens
+  are not set there). The roles are theme.c's: P_HEAD, P_SEL, P_PANEL, P_DIM, P_TEXT and P_LINE, and EChat's ten after
+  P_BASE (the read ticks, four more avatar colours, the 256-colour pane, theirs, yours, the day pill and the times'
+  ink). With 16 colours each is the screen's pen nearest its colour (a TT's 9 to 14 are light, a Falcon's dark), and a
+  role that would carry white letters or be read on white but whose pen is too light takes black; the avatar's letter
+  and the ticks' two marks still tell them apart. Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
   the stripped thumbnail until the real one comes, in the bubble with the same padding, the caption and time under
   them; a click opens the viewer. Day headings are centred, and service lines ("Avi joined") grey and centred, with
   no bubble; a channel's sponsored message has its own framed grey box.
 - **The reply line** sits at the bottom, with the family's long text field (G 5.4). It grows to 4 lines and Return
-  sends. Shift+Return makes a new line, which is a setting. "Reply to Dana ✕" shows over it while replying; a click
+  sends. Shift+Return makes a new line, which is a setting. In colour, Send is the family's blue with the word white
+  while there is something to send, the framed grey button while there isn't (decided 16 Dec 2026). "Reply to Dana ✕" shows over it while replying; a click
   on ✕ or Esc on an empty field drops the reply.
 - **The status bar** runs across the window's foot, under both panes: the family's, common's `statbar.c` (decided
   14 Dec 2026), one line of the connection's words, cut with "…" when too long (an error's whole words go to the log),
