@@ -406,8 +406,8 @@ In a channel, Telegram shows sponsored messages, and EChat shows them as
 Telegram requires: one in a framed box after the newest post, marked
 **Sponsored**, with its sponsor, its words, its button and, in grey, who
 it is from. Hebrew in it reads right to left, as in the messages: its
-lines right-aligned in the box. A click on it says where it leads; EChat can't open links,
-so the alert shows the link, with **Copy link** to put it on the
+lines right-aligned in the box. A click on it says where it leads (EChat has no
+browser, as under Links): the alert shows the link, with **Copy link** to put it on the
 clipboard. Groups and one-to-one chats have none.
 
 The newest messages show when the chat opens ("Loading..." until they

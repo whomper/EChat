@@ -103,6 +103,30 @@ This page is where to pick the work up.
   times on `Falcon-4:16`, `Falcon-4:256` and mono); the icon (the owner's decision); the read-only survey of a
   real account (when the owner can scan); the release and the phase report.
 
+## What is in 0.7 (release candidate branch `rc07`, 19 Dec 2026; nothing released, `VERSION` stays 0.6)
+
+Three branches from the same base, merged:
+
+- **Features (`f07`):**
+  - a photo's empty box says "Loading the photo..." and, if it failed, "Photo not loaded";
+  - Hebrew in a sponsored message is drawn right to left, as a message's;
+  - Delete chat (with "Also delete for <name>") and Leave group or channel, each asked first;
+  - links in messages (t.me, `@name`, invite links, web addresses) drawn underlined and followed by a click;
+  - Chat > Find people and groups... (Shift+^F): own chats at once, the service after a pause;
+  - Join a public channel or group found by a link or a search, or just look.
+  The stand-in takes joining and leaving; a real account never does (checked by `make itest` and the window rig).
+- **Colour (`colour`, DESIGN decision 14):** the family's blue headings, unread counts on blue badges, round
+  avatars, green read ticks, and with 256 colours a tinted chat. Mono is unchanged and 16 colours keep 0.6's greys.
+- **Other machines (`mach`, DESIGN decision 12):** ECHAT.PRG without the 68030's 64-bit instructions (a 68060 runs
+  it, with `tls060.ovl` beside `tls.ovl`), `make check060`, the FireBee package (`make firebee`, ColdFire code, tested
+  under QEMU with `make test-cf`), `make dist` making two zips (the standard one last), TLSBENCH under ARAnyM's 68040.
+  The 68040 is not a supported row; the real CT60, CT63 and FireBee are a tester's.
+- **Rigs:** the window rig runs links, find, join, delete and leave, and takes `XDISPLAY` (or `RIG_DISPLAY`);
+  the speed rig has two rows more, "find dialog opened" and "link clicked: chat opened".
+
+Speed: the colour work's rows over 0.6 are listed in the Backlog below; the figures of the merged result are in the
+commit that carries them.
+
 ## Planned: other machines (decided 16 Dec 2026, built only on the owner's order)
 
 By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX); DESIGN decision 12. In this order:
