@@ -435,6 +435,6 @@ int mc_pq_nowide(void)
 {
 	static signed char v = -1;
 	if (v < 0)
-		v = get_cookie(0x5F435055L) >= 40 && !cpu_is_080();	/* '_CPU' */
+		v = mtp_pq_nowide_for(get_cookie(0x5F435055L), cpu_is_080());	/* '_CPU' */
 	return v;
 }

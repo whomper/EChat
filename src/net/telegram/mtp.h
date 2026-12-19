@@ -105,6 +105,13 @@ int mtp_factor_step_nw(MTP_FACTOR *f, unsigned long budget, uint32_t *p, uint32_
 int mtp_factor_nw(uint64_t pq, uint32_t *p, uint32_t *q);
 int mc_pq_nowide(void);
 #endif
+/* which copy a CPU runs: the second on a 68040 or better (its _CPU cookie), except a Vampire's 68080
+   (is080: common's cpu_is_080(), whatever _CPU reads: its TOS 80, EmuTOS 40, FreeMiNT 60 or 80), which
+   does the 64-bit mulu.l in hardware. Here, not in echat_host.c, so the table is tested on the build machine */
+static inline int mtp_pq_nowide_for(long cpu, int is080)
+{
+	return cpu >= 40 && !is080;
+}
 
 /* the auth key's creation (3.1) as a job */
 typedef struct {
