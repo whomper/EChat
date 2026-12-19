@@ -230,7 +230,23 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
 
 No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
 
-## Planned: Signal, evaluated first (decided 18 Dec 2026; reviewed when work starts again, nothing built)
+## Planned: Discord, before Signal (decided 19 Dec 2026; nothing built; starts after 0.7)
+
+EChat becomes a multi-service client: Telegram and Discord connected at the same time (DESIGN decision 15).
+
+- The look: layout A (a service rail on colour screens, a Service menu with Alt+1, Alt+2, Alt+Tab everywhere and as
+  the only way on mono and small screens), and option B (View, All services: one list, newest first, TG/DC tags).
+- Order of work: 1. a service interface in EChat (chats, history, send, events); 2. Telegram moved behind it with no
+  visible change (the window rig and the speed rows must not move); 3. Discord read-only; 4. sending; 5. photos and
+  attachments. Each driver can be an overlay so that a small machine loads only the service it uses.
+- Native on the Falcon and up (TLS 1.2 or newer). To check first: whether tls.ovl takes Discord's certificate chain, a
+  WebSocket upgrade, zlib inflate, and JSON in the memory left beside Telegram.
+- **Open, the owner's call:** bot account (allowed; sees only the servers it was added to; no personal DMs) or the
+  owner's own account (all servers and DMs, but a program logging in as a user is, as understood, against Discord's
+  rules and can get the account banned; read the current terms before building anything).
+- Signal waits until Discord is in place.
+
+## Planned: Signal, evaluated first (decided 18 Dec 2026; deprioritised 19 Dec 2026: after Discord; nothing built)
 
 Signal is EChat's next service after Telegram (DESIGN decision 13; the adapter interface of decision 9 fits).
 The owner wants it **evaluated on the Atari itself before deciding whether it is Gateway-only**: on a Falcon with
