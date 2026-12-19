@@ -119,7 +119,7 @@ class Rig:
         net = self.m.network()
         if os.path.exists(self.fifo):
             os.remove(self.fifo)
-        disp = ":%d" % (70 + os.getpid() % 20)
+        disp = os.environ.get("RIG_DISPLAY") or ":%d" % (70 + os.getpid() % 20)   # (RIG_DISPLAY=:95: a display of one's own)
         self.x = machines.xvfb(disp, size="1600x1200x24")     # (a TT's mono screen: 1280 x 960)
         env = self.m.env(dict(os.environ, DISPLAY=disp, SDL_VIDEODRIVER="x11"))
         self.env = env
@@ -682,6 +682,144 @@ def run_qr(work, spec, transport):
     return r.ok
 
 
+# the alerts' lines (echat.c's chat_delete and chat_leave, with the names)
+ALERT_GROUP = ["Delete the chat Atari Club?", "You leave the group, and its", "messages go from your account."]
+ALERT_CHANNEL = ["Leave the channel Falcon News?", "You stop getting its posts.", "You can join it again."]
+
+
+def sign_in_quick(r):
+    """a fresh account signed in as fast as the dialogs go (run's sign-in without its checks): the phone
+    number, the code, a new account's name; the list's rows"""
+    r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")
+    r.wait(lambda l: l.startswith("ECHAT country button "), 20)
+    for _ in range(5):                              # the field emptied: its "+44 " taken back
+        r.key(0x0e)
+    r.type("999662" + time.strftime("%M%S"))
+    r.key(RETURN)
+    r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
+    r.type("22222")
+    r.key(RETURN)
+    r.expect(r.wait(lambda l: l.startswith("ECHAT ask name"), 60), "a new account's name asked")
+    r.type("Ada")
+    r.key(TAB)
+    r.type("Lovelace")
+    r.key(RETURN)
+    r.expect(r.wait(lambda l: l == "ECHAT status Signed in", 60), "signed in")
+    rows = []
+    while True:
+        l = r.wait(lambda l: l.startswith("ECHAT row "), 15)
+        if not l:
+            break
+        rows.append(l)
+    return rows
+
+
+def list_menu(r, want, downs):
+    """the chat menu (Insert) of the list's row `downs` rows down from the frame's first place (Tab puts it on
+    the first row): the menu's line for `want`"""
+    r.key(TAB)
+    for _ in range(downs):
+        r.key(DOWN)
+    r.key(0x52)
+    got = r.wait(lambda l: l.startswith("ECHAT chat menu "), 20)
+    r.expect(got and got.split()[3] == want, "the chat menu of %s: %s" % (want, got))
+    return got
+
+
+def alert_button(r, text, labels, first):
+    """an alert's first button, clicked where alert.c puts it (its lines as they are, an icon, the buttons
+    centred in the box, the widest label and one cell wide, two cells apart, the box centred in the
+    desktop's 640 x 460 below the menu bar, 8 x 16 cells), or its default (Return) when first is false"""
+    if not first:
+        r.key(RETURN)
+        return
+    cw, ch = 8, 16
+    mlen, nl, n = max(len(t) for t in text), len(text), len(labels)
+    blen = max(len(t) for t in labels) + 1
+    aw = 1 + (32 // cw) + 1
+    all_ = n * blen + 2 * (n - 1)
+    if mlen + aw > all_ + 1:
+        aw += mlen + 1
+        bx = (aw - all_) // 2
+    else:
+        aw, bx = all_ + 2, 1
+    by = max(1 + 32 // ch, nl + 1) + 1 if 1 + 32 // ch > nl + 1 else nl + 1
+    by += 1
+    ah = max(by + 1, 1 + 32 // ch) + 1
+    x0, y0 = (640 - aw * cw) // 2, 20 + (460 - ah * ch) // 2
+    time.sleep(1)
+    r.shot("alert-now")
+    r.click(x0 + bx * cw + blen * cw // 2, y0 + by * ch + ch // 2, os.path.join(r.shots, "alert-now.png"))
+
+
+def run_chats(work, spec, transport):
+    """Delete chat and Leave (DESIGN 5.2), from the chat list's menu: a group deleted (an alert: Cancel first,
+    then the first button: it is left, then deleted), a one-to-one chat deleted for both (the family's box and
+    its tick), a channel left; each row goes from the list and the calls reach the stand-in"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-chats")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    print("ECHATT on %s, %s to the stand-in: chats deleted and left" % (r.m.describe(), transport))
+    r.start()
+    before = len(standin.DCS.calls)
+    try:
+        rows = sign_in_quick(r)
+        r.expect(len(rows) >= 5, "its chat list: %d rows" % len(rows))
+        # Atari Club (pinned, a basic group): Delete chat... asks first; Return is Cancel
+        list_menu(r, "g3001", 0)
+        for _ in range(5):
+            r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT ask delete g3001 group", 20), "Delete chat...: the group's alert")
+        time.sleep(1)
+        r.shot("c1-delete-group")
+        alert_button(r, None, None, False)
+        r.expect(r.wait(lambda l: l == "ECHAT delete cancelled", 20), "Return: Cancel, the chat stays")
+        r.key(ESC)
+        list_menu(r, "g3001", 0)
+        for _ in range(5):
+            r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT ask delete g3001 group", 20), "Delete chat... again")
+        alert_button(r, ALERT_GROUP, ['Delete', 'Cancel'], True)
+        r.expect(r.wait(lambda l: l == "ECHAT delete g3001 me", 20), "Delete: asked of the service")
+        r.expect(r.wait(lambda l: l == "ECHAT gone g3001", 30), "the group's row went from the list")
+        time.sleep(1)
+        r.shot("c2-group-gone")
+        # Ann (one-to-one): the family's box with its tick, "Also delete for Ann Levi"
+        r.key(ESC)
+        list_menu(r, "u2001", 0)
+        for _ in range(5):
+            r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT ask delete u2001 box", 20), "Delete chat...: the box")
+        tick = r.wait(lambda l: l.startswith("ECHAT delete box tick "), 20)
+        okb = r.wait(lambda l: l.startswith("ECHAT delete box ok "), 20)
+        time.sleep(1)
+        r.shot("c3-delete-box")
+        if tick:
+            tx, ty = (int(v) for v in tick.split()[4:6])
+            r.click(tx, ty, os.path.join(r.shots, "c3-delete-box.png"))
+            r.shot("c4-delete-box-ticked")
+        if okb:                                     # Delete (Cancel is the default)
+            r.click(int(okb.split()[4]), int(okb.split()[5]), os.path.join(r.shots, "c3-delete-box.png"))
+        r.expect(r.wait(lambda l: l in ("ECHAT delete u2001 both", "ECHAT delete cancelled"), 20) ==
+                 "ECHAT delete u2001 both", "the tick ticked: deleted for both")
+        r.expect(r.wait(lambda l: l == "ECHAT gone u2001", 30), "Ann's row went from the list")
+        time.sleep(1)
+        r.shot("c6-after")
+        ops = [c for c in standin.DCS.calls[before:] if c[0] in ("delete", "leave")]
+        want = [("leave", "g", 3001), ("delete", "g", 3001, False, False), ("delete", "u", 2001, True, False)]
+        r.expect(ops == want, "the stand-in's calls: %s" % ops)
+    finally:
+        r.stop()
+        standin.restore_chats()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def run_pw(work, spec, transport):
     """a two-step verification's account (the stand-in's 99966 X 9yyy numbers): its password typed, the check's
     dialog with the family's progress bar and [ Stop ] (DESIGN 3.4, 5.4); Stop ends the check and the
@@ -741,7 +879,7 @@ def log_ok(work, spec):
     import check_log
     out = os.path.join(work, spec.replace(":", "-") + "-ECHAT.LOG")
     with open(out, "wb") as f:
-        for kind in ("standin", "standin-qr", "standin-pw"):
+        for kind in ("standin", "standin-qr", "standin-pw", "standin-chats"):
             p = machines.ci_path(os.path.join(work, spec.replace(":", "-") + "-" + kind, "hd"), "echat.log")
             if os.path.exists(p):
                 f.write(open(p, "rb").read())
@@ -762,7 +900,8 @@ def main():
         sys.exit(__doc__)
     specs = sys.argv[2:] or ["Falcon-4"]
     bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport) &
-                                    run_pw(sys.argv[1], s, transport) & log_ok(sys.argv[1], s))]
+                                    run_pw(sys.argv[1], s, transport) & run_chats(sys.argv[1], s, transport) &
+                                    log_ok(sys.argv[1], s))]
     print("window with the stand-in: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
     sys.exit(1 if bad else 0)
 

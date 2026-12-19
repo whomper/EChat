@@ -102,10 +102,12 @@ enum {
 	ECN_EV_AD,			/* a sponsored message for a channel (Telegram's terms 3.3), to
 					   show after its newest post marked "Sponsored": msg.chat,
 					   msg.id (the adapter's, for ad()), ad */
-	ECN_EV_PAGE			/* a page of a chat's messages (open, open_newer) has come
+	ECN_EV_PAGE,			/* a page of a chat's messages (open, open_newer) has come
 					   whole, after its ECN_EV_MESSAGEs: msg.chat; ask which way
 					   (ECN_PAGE_...); code the messages it held, seconds the
 					   count asked for (fewer: the chat's start, or its newest) */
+	ECN_EV_GONE			/* a chat left or its history deleted (leave, delete_chat): msg.chat; the
+					   core takes its row out and closes it if it is open */
 };
 enum { ECN_PAGE_NEWEST, ECN_PAGE_OLDER, ECN_PAGE_NEWER };
 
@@ -120,7 +122,9 @@ typedef struct {
 /* CHANNEL: a broadcast channel (its posts have no sender of their own);
    READONLY: the account can't write in it (a channel it doesn't run) */
 enum { ECN_CHAT_GROUP = 1, ECN_CHAT_PINNED = 2, ECN_CHAT_MUTED = 4, ECN_CHAT_ONLINE = 8, ECN_CHAT_CHANNEL = 16,
-       ECN_CHAT_READONLY = 32 };
+       ECN_CHAT_READONLY = 32, ECN_CHAT_SUPER = 64 };
+/* SUPER: a group that is a channel in the network's own terms (Telegram's supergroup): the account
+   leaves it as it leaves a channel, and deleting it is leaving it */
 
 typedef struct {
 	char chat[ECN_ID], id[ECN_ID], reply_to[ECN_ID];
@@ -221,6 +225,12 @@ typedef struct {
 	   once) or clicked (ECN_AD_CLICK): told to the network, as its terms
 	   ask; NULL: the network has none */
 	int (*ad)(ECN *n, const char *chat, const char *id, int what);
+	/* a group, supergroup or channel left; a chat's history deleted from the account's list
+	   (revoke: for the other side too, where the network lets it: a one-to-one chat), a group
+	   left first. The answer is ECN_EV_GONE, or ECN_EV_ERROR with the network's words; NULL: the
+	   network has none */
+	int (*leave)(ECN *n, const char *chat);
+	int (*delete_chat)(ECN *n, const char *chat, int revoke);
 } ECN_NET;
 enum { ECN_AD_VIEW = 1, ECN_AD_CLICK = 2 };
 enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };

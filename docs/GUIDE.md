@@ -291,6 +291,15 @@ same way. They are greyed while the service
 can't mute or pin; when it refuses, a notice says "Not muted" or "Not
 pinned".
 
+**Delete chat...** (in the same menus) takes a chat out of your list and
+its messages out of your account, after asking: Cancel is the default.
+For a one-to-one chat the box has a tick, **Also delete for** the other
+person, which takes their copy of the messages too. For a group you
+leave it first, and its messages go; for a supergroup or channel the item
+reads **Leave and delete...**. The row goes from the list, and the chat
+closes if it was open. A chat the service refuses to delete stays, with
+a notice.
+
 ### New messages
 
 A new message in a chat that isn't on show (another chat is open, or
@@ -602,7 +611,7 @@ EChat shows and types Hebrew as every AERA program does.
 | Return | send what you typed; with the list's frame on a chat, open that chat |
 | Shift+Return | a new line in the message |
 | Tab, Shift+Tab | the keys to the chat list and back to the reply line |
-| Insert | the menu of the framed chat (else the open one): Open, Mark as read, Mute, Pin to top |
+| Insert | the menu of the framed chat (else the open one): Open, Mark as read, Mute, Pin to top, Delete chat |
 | Shift+^S | hide or show the chat list (View > Hide chat list) |
 | ^T | send a photo (File > Send photo...) |
 | ^S | save the viewer's photo (File > Save photo as...); with no photo open, nothing |

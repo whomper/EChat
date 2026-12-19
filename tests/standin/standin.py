@@ -377,6 +377,34 @@ PINNED = {3001}
 MUTED = {}              # peer -> mute_until
 
 
+# chats the account left or deleted: a basic group left is gone from its list but its messages stay
+# (LEFT) until they are deleted too; GONE keeps what was taken out, for restore_chats (the window
+# rig's runs share one process)
+LEFT = set()
+GONE = {}
+
+
+def chat_gone(kind, pid):
+    """a chat taken out of the account's list: its messages, pin and mute"""
+    if (kind, pid) in HISTORY:
+        GONE[(kind, pid)] = (HISTORY.pop((kind, pid)), pid in PINNED, MUTED.get(pid))
+    PINNED.discard(pid)
+    MUTED.pop(pid, None)
+    LEFT.discard((kind, pid))
+
+
+def restore_chats():
+    for (kind, pid), (msgs, pinned, muted) in GONE.items():
+        HISTORY[(kind, pid)] = msgs
+        if pinned:
+            PINNED.add(pid)
+        if muted:
+            MUTED[pid] = muted
+    GONE.clear()
+    LEFT.clear()
+
+
+
 def user_obj(uid, first, last, phone="", self_=False):
     flags = 1 << 0 | 1 << 1 | 1 << 2 | (1 << 4 if phone else 0) | (1 << 10 if self_ else 0)
     return (i32(C["user"]) + i32(flags) + i32(0) + i64(uid) + i64(user_hash(uid)) + tlbytes(first.encode()) +
@@ -438,7 +466,7 @@ def dialog_order():
     """the account's dialogs in Telegram's order: (pinned, date, top message id, kind, peer), the pinned
     ones first, then by their top message's date, newest first"""
     now = int(time.time())
-    ds = [(pid in PINNED, now - msgs[-1][3] * 60, msgs[-1][0], kind, pid) for (kind, pid), msgs in HISTORY.items()]
+    ds = [(pid in PINNED, now - msgs[-1][3] * 60, msgs[-1][0], kind, pid) for (kind, pid), msgs in HISTORY.items() if (kind, pid) not in LEFT]
     return sorted(ds, key=lambda d: (d[0], d[1], d[2], d[3], d[4]), reverse=True)
 
 
@@ -977,6 +1005,36 @@ class Session:
             (PINNED.add if fl & 1 else PINNED.discard)(pid)
             self.dc.calls.append(("pin", kind, pid, bool(fl & 1)))
             self.result(mid, i32(C["boolTrue"]))
+        elif cid == 0xb08f922a:         # messages.deleteHistory: the chat's messages gone (and its row)
+            fl = r.int()
+            kind, pid = read_input_peer(r)
+            r.int()                     # max_id
+            if fl & 12:
+                raise ValueError("a deleteHistory with dates: the stand-in doesn't know")
+            self.dc.calls.append(("delete", kind, pid, bool(fl & 2), bool(fl & 1)))
+            if (kind, pid) in HISTORY and not fl & 1:
+                chat_gone(kind, pid)
+            self.result(mid, i32(0xb45c69d1) + i32(self.dc.pts.get(self.dc.signed.get(self.kid), 0)) + i32(0) + i32(0))
+        elif cid == 0xa2185cab:         # messages.deleteChatUser: the account leaves a basic group
+            fl = r.int()
+            gid = r.long()
+            if r.int() != 0xf7c1b13f:
+                raise ValueError("a deleteChatUser of someone else: the stand-in doesn't know")
+            self.dc.calls.append(("leave", "g", gid))
+            if ("g", gid) in HISTORY:
+                LEFT.add(("g", gid))
+            self.result(mid, i32(0x74ae4240) + vec([]) + vec([]) + vec([]) + i32(int(time.time())) + i32(0))
+        elif cid == 0xf836aa95:         # channels.leaveChannel
+            if r.int() != 0xf35aec28:
+                raise ValueError("an InputChannel the stand-in doesn't know")
+            pid, h = r.long(), r.long()
+            if h != pid * 31:
+                self.error(mid, 400, "CHANNEL_INVALID")
+                return
+            self.dc.calls.append(("leave", "c", pid))
+            if ("c", pid) in HISTORY:
+                chat_gone("c", pid)
+            self.result(mid, i32(0x74ae4240) + vec([]) + vec([]) + vec([]) + i32(int(time.time())) + i32(0))
         elif cid == 0xe5bfffcd:         # auth.exportAuthorization: for another DC of this account
             phone = self.dc.signed.get(self.kid)
             to = r.int()

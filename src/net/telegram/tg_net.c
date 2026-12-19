@@ -95,7 +95,7 @@ typedef struct {
 #define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
 #define HPAGES 8
 #define ADS 4
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_ADS, R_ADSEEN, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_ADS, R_ADSEEN, R_CHATOP, R_OTHER };
 enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
 /* a connection to one DC: the account's home, or the one photos kept at
@@ -190,6 +190,10 @@ struct ECN {
 	   given out kept by its random_id (ad[], a ring), told once when seen */
 	int ad_on, ad_next, ad_count;
 	char ad_chat[ECN_ID];
+	/* a chat left or its history deleted (tg_leave, tg_delete_chat): one at a time; op_what
+	   OP_..., the chat, whether the history goes for the other side too */
+	int op_what, op_revoke;
+	char op_chat[ECN_ID];
 	struct { int id, viewed; uint32_t rlen; unsigned char rid[64]; } ad[ADS];
 	unsigned long list_at;
 	long list_got;
@@ -2112,6 +2116,8 @@ static void jobs_free(ECN *n)
 
 static int tg_list(ECN *n, int off, int cnt);
 static void list_first(ECN *n);
+static void chatop_answer(ECN *n, TLR *r);
+static void chatop_error(ECN *n, const char *msg);
 static void signed_out(ECN *n);
 static void up_end(ECN *n, const char *why);
 static void up_next(ECN *n);
@@ -2230,7 +2236,8 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				else if (kind == R_SETCHAT) {
 					snprintf(t, sizeof t, "Telegram: that chat's setting couldn't be changed (%s).", msg);
 					event_text(n, ECN_EV_ERROR, t);
-				}
+				} else if (kind == R_CHATOP)
+					chatop_error(n, msg);
 				else if (kind == R_EXPORT || kind == R_IMPORT) {
 					n->exporting = 0;
 					photo_failed(n, msg);
@@ -2269,6 +2276,9 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				file_imported(n);
 			} else if (kind == R_SETCHAT) {
 				list_first(n);		/* the rows again, changed */
+			} else if (kind == R_CHATOP) {
+				r->p -= 4;
+				chatop_answer(n, r);
 			} else if (kind == R_REFETCH) {
 				r->p -= 4;
 				photo_refetched(n, r);
@@ -3724,6 +3734,128 @@ static int tg_set_chat(ECN *n, const char *chat, int what, int on)
 	return api_call(n, R_SETCHAT, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
 }
 
+/* ---------------- a chat left, its history deleted ---------------- */
+
+/* what the one call at a time is doing */
+enum { OP_NONE, OP_LEAVE, OP_DELETE, OP_LEAVE_FIRST };	/* OP_LEAVE_FIRST: a group left, its history next */
+
+/* the chat's call asked: leaving (a basic group: messages.deleteChatUser with oneself; a
+   supergroup or channel: channels.leaveChannel) or deleting its history */
+static int chatop_send(ECN *n, int what)
+{
+	unsigned char b[96];
+	char kind;
+	uint64_t id;
+	TG_PEER *p;
+	TLW w;
+	if (tg_chat_parse(n->op_chat, &kind, &id))
+		return ECN_E_STATE;
+	p = tg_peer(&n->peers, kind, id);
+	tlw_init(&w, b, sizeof b);
+	if (what == OP_LEAVE && kind == 'g') {
+		tlw_int(&w, (uint32_t)TL_messages_deleteChatUser);
+		tlw_int(&w, 0);				/* flags */
+		tlw_long(&w, id);
+		tlw_int(&w, (uint32_t)TL_inputUserSelf);
+	} else if (what == OP_LEAVE && (kind == 's' || kind == 'b') && p) {
+		tlw_int(&w, (uint32_t)TL_channels_leaveChannel);
+		tlw_int(&w, (uint32_t)TL_inputChannel);
+		tlw_long(&w, id);
+		tlw_long(&w, p->hash);
+	} else if (what == OP_DELETE && kind != 'u' && kind != 'g') {
+		return chatop_send(n, OP_LEAVE);	/* (a channel's history goes with leaving it) */
+	} else if (what == OP_DELETE) {
+		tlw_int(&w, (uint32_t)TL_messages_deleteHistory);
+		tlw_int(&w, n->op_revoke && kind == 'u' ? 1 << 1 : 0);	/* flags: revoke */
+		if (input_peer(n, &w, n->op_chat, &kind, &id))
+			return ECN_E_STATE;
+		tlw_int(&w, 0);				/* max_id: all of it */
+	} else {
+		return ECN_E_NOTSUP;
+	}
+	n->op_what = what;
+	return w.err || api_call(n, R_CHATOP, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+}
+
+static void chatop_gone(ECN *n)
+{
+	ECN_EVENT ev;
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_GONE;
+	snprintf(ev.msg.chat, sizeof ev.msg.chat, "%s", n->op_chat);
+	push(n, &ev);
+	n->op_what = OP_NONE;
+}
+
+/* the call's answer: a group left, its history next; a history deleted, again while Telegram says
+   there is more (messages.affectedHistory's offset); else the chat is gone from the list */
+static void chatop_answer(ECN *n, TLR *r)
+{
+	uint32_t id = tlr_int(r);
+	if (n->op_what == OP_LEAVE_FIRST) {
+		if (chatop_send(n, OP_DELETE) != ECN_OK)
+			chatop_gone(n);			/* (the group is left all the same) */
+	} else if (n->op_what == OP_DELETE) {
+		if (id == (uint32_t)TL_messages_affectedHistory) {
+			tlr_int(r);			/* pts */
+			tlr_int(r);			/* pts_count */
+			if (!r->err && tlr_int(r) > 0 && !r->err && chatop_send(n, OP_DELETE) == ECN_OK)
+				return;			/* more of it */
+		}
+		chatop_gone(n);
+	} else if (n->op_what == OP_LEAVE) {
+		chatop_gone(n);
+	}
+}
+
+static void chatop_error(ECN *n, const char *msg)
+{
+	char t[160];
+	int what = n->op_what;
+	/* not a member any more is what leaving wants */
+	if (!strcmp(msg, "USER_NOT_PARTICIPANT") || !strcmp(msg, "CHAT_ID_INVALID") || !strcmp(msg, "CHANNEL_PRIVATE")) {
+		if (what == OP_LEAVE_FIRST && chatop_send(n, OP_DELETE) == ECN_OK)
+			return;
+		chatop_gone(n);
+		return;
+	}
+	n->op_what = OP_NONE;
+	snprintf(t, sizeof t, "Telegram: that chat couldn't be %s (%s).", what == OP_LEAVE ? "left" : "deleted", msg);
+	event_text(n, ECN_EV_ERROR, t);
+}
+
+/* a group, supergroup or channel left */
+static int tg_leave(ECN *n, const char *chat)
+{
+	char kind;
+	uint64_t id;
+	if (n->home.state != S_ONLINE || !n->signed_in || n->op_what)
+		return ECN_E_STATE;
+	if (tg_chat_parse(chat, &kind, &id) || kind == 'u')
+		return ECN_E_NOTSUP;
+	snprintf(n->op_chat, sizeof n->op_chat, "%s", chat);
+	return chatop_send(n, OP_LEAVE);
+}
+
+/* a chat's history deleted from the account's list: a one-to-one chat's messages (revoke: the
+   other side's too); a basic group left first (its history after); a channel left */
+static int tg_delete_chat(ECN *n, const char *chat, int revoke)
+{
+	char kind;
+	uint64_t id;
+	int k;
+	if (n->home.state != S_ONLINE || !n->signed_in || n->op_what)
+		return ECN_E_STATE;
+	if (tg_chat_parse(chat, &kind, &id))
+		return ECN_E_NOTSUP;
+	snprintf(n->op_chat, sizeof n->op_chat, "%s", chat);
+	n->op_revoke = revoke;
+	k = chatop_send(n, kind == 'g' ? OP_LEAVE : OP_DELETE);
+	if (k == ECN_OK && kind == 'g')
+		n->op_what = OP_LEAVE_FIRST;	/* (answered by leaving: its history is next) */
+	return k;
+}
+
 const ECN_NET ecn_telegram = {
 	"telegram", "Telegram",
 	"An unofficial client that uses Telegram's API.",
@@ -3733,5 +3865,6 @@ const ECN_NET ecn_telegram = {
 	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop,
 	tg_set_chat,
 	"TGAPI",			/* the user's own api_id and api_hash (decision 11) */
-	tg_take_data, tg_free_data, tg_open_newer, tg_ad
+	tg_take_data, tg_free_data, tg_open_newer, tg_ad,
+	tg_leave, tg_delete_chat
 };

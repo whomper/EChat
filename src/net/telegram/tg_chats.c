@@ -403,7 +403,7 @@ static int dialog_row(TG_PEERS *ps, const TG_DLG *g, TG_LAST *last, int nlast, E
 	if (channel)			/* posts, no senders; written in only by its admins */
 		row->flags |= ECN_CHAT_CHANNEL | (p->post ? 0 : ECN_CHAT_READONLY);
 	else if (g->kind != 'u')
-		row->flags |= ECN_CHAT_GROUP;
+		row->flags |= ECN_CHAT_GROUP | (g->kind == 's' ? ECN_CHAT_SUPER : 0);
 	if (k < nlast) {
 		TG_LAST *l = &last[k];
 		TG_PEER *from = l->from_kind == 'u' ? tg_peer(ps, 'u', l->from) : 0;

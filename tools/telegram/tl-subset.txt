@@ -76,3 +76,8 @@ messages.clickSponsoredMessage
 # a chat's settings: mute, pin
 account.updateNotifySettings
 messages.toggleDialogPin
+
+# a chat's history deleted, a group or channel left
+messages.deleteHistory
+messages.deleteChatUser
+channels.leaveChannel

@@ -652,7 +652,12 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 - **The right-click menu on a message:** Reply, Copy text, Save photo as…, and Open photo for a photo (the
   double-click action is first, G 3.3).
 - **The right-click menu on a chat:** Open, Mark as read, Mute, Pin to top (phase 2: pinning is a write; listed but
-  greyed in phase 1).
+  greyed in phase 1), then Delete chat... (decided 19 Dec 2026). Delete chat... always asks first, Cancel the
+  default: a one-to-one chat in the family's box with a tick "Also delete for <name>" (the other side's copy too:
+  messages.deleteHistory with revoke); a basic group in an alert, since deleting it leaves it first
+  (messages.deleteChatUser for oneself, then deleteHistory); a supergroup or channel is "Leave and delete..." in
+  an alert (channels.leaveChannel). The row goes from the list and an open chat closes. The Chat menu has the same
+  item for the open chat, greyed while the service can't.
 
 ### 5.3 The photo viewer
 
