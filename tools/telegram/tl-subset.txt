@@ -86,3 +86,6 @@ channels.leaveChannel
 contacts.resolveUsername
 messages.checkChatInvite
 messages.importChatInvite
+
+# the find dialog: people, groups and channels by name
+contacts.search

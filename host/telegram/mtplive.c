@@ -195,7 +195,7 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked, out_asked, out_seen, phone_after_out, photo_sent, sent_shown, ops_asked, gone_seen, link_step, link_seen, links_ok;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked, out_asked, out_seen, phone_after_out, photo_sent, sent_shown, ops_asked, gone_seen, link_step, link_seen, links_ok, find_step, found_n, found_mine, found_end;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 /* MTPLIVE_PAGING=1 (the stand-in's long list, standin.many()): the chat list paged to its end, the
    channels (one read-only, one the account runs) and the pen pal's long chat paged to its start */
@@ -408,6 +408,15 @@ static int run(const char *what, unsigned long limit_ms)
 				printf("  gone   %s\n", ev.msg.chat);
 				gone_seen++;
 				listed = ms_now();
+			} else if (ev.type == ECN_EV_FOUND) {	/* MTPLIVE_FIND=1: a search's results */
+				printf("  found  %s %s %u%s\n", ev.chat.id, ev.chat.title, ev.chat.flags, ev.code ? " (ours)" : "");
+				found_n++;
+				found_mine += ev.code;
+				listed = ms_now();
+			} else if (ev.type == ECN_EV_FOUND_END) {
+				printf("  found end\n");
+				found_end++;
+				listed = ms_now();
 			} else if (ev.type == ECN_EV_LINK) {	/* MTPLIVE_LINKS=1: links followed, one after another */
 				printf("  link   %d %s %s %s (%d) %s\n", ev.code, ev.chat.id, ev.msg.id, ev.chat.title, ev.seconds, ev.text);
 				link_seen++;
@@ -540,6 +549,18 @@ static int run(const char *what, unsigned long limit_ms)
 					done = 1;
 			} else if (getenv("MTPLIVE_SETCHAT")) {
 				done = 1;
+			} else if (getenv("MTPLIVE_FIND")) {
+				/* MTPLIVE_FIND=1: two searches asked at once (the first's answer dropped), then one that finds
+				   nothing; two letters are not asked */
+				if (find_step == 0) {
+					find_step = t->search(n, "at") == ECN_E_STATE ? 1 : -1;	/* (3 characters or more) */
+					if (find_step > 0)
+						find_step = t->search(n, "ata") == ECN_OK && t->search(n, "atari") == ECN_OK ? 2 : -1;
+				} else if (find_step == 2 && found_end == 1) {
+					find_step = t->search(n, "zzzz") == ECN_OK ? 3 : -1;
+				}
+				if (find_step < 0 || (find_step == 3 && found_end == 2))
+					done = 1;
 			} else if (getenv("MTPLIVE_LINKS")) {
 				/* MTPLIVE_LINKS=1: a link to a message of a channel we are in, @name, a public channel we
 				   are not in, a name nobody has, an invite (its preview, then joined), a link that is
@@ -692,6 +713,10 @@ int main(int argc, char **argv)
 	if (getenv("MTPLIVE_SETCHAT")) {	/* this run only sets and checks the chats' settings */
 		printf("chat settings: muted %s, pinned %s\n", muted_seen ? "seen" : "NOT seen", pinned_seen ? "seen" : "NOT seen");
 		bad = signed_in != 2 || !muted_seen || !pinned_seen;
+	}
+	if (getenv("MTPLIVE_FIND")) {		/* this run only searches */
+		printf("search: %d results, %d ours, %d answers\n", found_n, found_mine, found_end);
+		bad = signed_in != 2 || found_n != 3 || found_mine != 1 || found_end != 2;
 	}
 	if (getenv("MTPLIVE_LINKS")) {		/* this run only follows links */
 		printf("links followed: %d, %d answers\n", link_step, link_seen);

@@ -307,6 +307,21 @@ if not ok or os.environ.get("ITEST_VERBOSE"):
 bad += not ok
 standin.many(0)
 # (after the runs that count Ann's messages: each run adds one to her chat)
+# people, groups and channels found by name: two searches asked at once (the first's answer is dropped), then
+# one that finds nothing; a name of two letters isn't asked
+before = len(standin.DCS.calls)
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_FIND="1")
+env.pop("TG_API_ID", None)
+r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % tcp], env=env, capture_output=True, text=True, timeout=120)
+got = [l.strip() for l in r.stdout.splitlines() if l.startswith("  found")]
+want = ["found  g3001 Atari Club 1 (ours)", "found  u2502 Atari Hacker 0", "found  s4003 Atari Forum 48", "found end", "found end"]
+calls = [c for c in standin.DCS.calls[before:] if c[0] == "search"]
+ok = r.returncode == 0 and got == want and calls == [("search", "ata"), ("search", "atari"), ("search", "zzzz")]
+print("itest find: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(got, calls)
+    print(r.stdout + r.stderr)
+bad += not ok
 # links followed: a name (with a message), @name, a public channel the account isn't in, a name nobody has,
 # an invite (its preview, then joined, which puts the group in the list), links that are no chat's
 before = len(standin.DCS.calls)
@@ -353,7 +368,7 @@ bad += not reads
 # one key a run at home (two for the runs that move to DC 3), and one at DC 1 for each run that fetched Tom's photo
 # (tcp, http, the lost line, the faults, another DC); the photo sent again after bad_server_salt is a run too,
 # and so are the answer slow to come, the clock 2 hours ahead, the long list's and the chats deleted and left
-ok = len(keys) - len(files) == 19 and len(files) == 5
+ok = len(keys) - len(files) == 20 and len(files) == 5
 print("itest: %d auth keys made (one a run, two for the moved QR sign-in), %d of them for photos at DC 1: %s" %
       (len(keys) - len(files), len(files), "PASS" if not bad and ok else "FAIL"))
 sys.exit(1 if bad or not ok else 0)

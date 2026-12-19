@@ -949,6 +949,82 @@ def run_links(work, spec, transport):
     return r.ok
 
 
+def find_keys(r):
+    """Shift+^F: Find people and groups..."""
+    r.cmd("hatari-event keydown 29")
+    r.key(SCAN["f"], shift=True)
+    r.cmd("hatari-event keyup 29")
+
+
+def run_find(work, spec, transport):
+    """Find people and groups... (DESIGN 5.2), Shift+^F: the dialog lists the own chats and filters them at once as
+    "atari" is typed (no search for two letters); about half a second after the typing stops the stand-in is asked,
+    and a person and a channel it has but the account hasn't are added below Atari Club; a pick opens the chat
+    (a channel that isn't in the chat list is put in it); a name only the search knows is found and opened;
+    Esc cancels"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-find")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    print("ECHATT on %s, %s to the stand-in: find" % (r.m.describe(), transport))
+    r.start()
+    before = len(standin.DCS.calls)
+    try:
+        sign_in_quick(r)
+        find_keys(r)
+        r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "Shift+^F: the dialog")
+        time.sleep(2)
+        r.shot("f1-open")
+        r.type("at")
+        time.sleep(2)
+        r.shot("f2-local")
+        asked = [l for l in r.lines() if l.startswith("ECHAT find asks")]
+        r.expect(not asked, "two letters: no search")
+        r.type("ari")
+        r.expect(r.wait(lambda l: l == "ECHAT find asks 1", 30), "the service asked after the pause")
+        time.sleep(4)
+        r.shot("f3-found")
+        # Atari Club (ours), then Atari Hacker (a person), then Atari Forum (a channel): Down, Down, Return
+        r.key(DOWN)
+        r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT find pick s4003 found", 20), "Atari Forum picked, not one of ours")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open telegram s4003"), 20), "its chat opened")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg 31 "), 30), "its posts came")
+        time.sleep(3)
+        r.shot("f4-opened")
+        # a name only the search knows
+        find_keys(r)
+        r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the dialog again")
+        r.type("stev")
+        r.expect(r.wait(lambda l: l == "ECHAT find asks 1", 30), "asked for stev")
+        time.sleep(4)
+        r.shot("f5-person")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT find pick u2501 found", 20), "Bo Stevens picked")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open telegram u2501"), 20), "his chat opened")
+        # one of ours, at once, and Esc cancels
+        find_keys(r)
+        r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the dialog a third time")
+        r.type("dana")
+        time.sleep(1)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT find pick u2003 mine", 20), "Dana picked from our own, at once")
+        find_keys(r)
+        r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the dialog a fourth time")
+        r.key(ESC)
+        r.expect(r.wait(lambda l: l == "ECHAT find cancelled", 20), "Esc cancels")
+        calls = [c[1] for c in standin.DCS.calls[before:] if c[0] == "search"]
+        r.expect(calls[:2] == ["atari", "stev"] and "at" not in calls and "da" not in calls,
+                 "the stand-in's searches (none for two letters, one after each typing): %s" % calls)
+    finally:
+        r.stop()
+        standin.restore_chats()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def run_pw(work, spec, transport):
     """a two-step verification's account (the stand-in's 99966 X 9yyy numbers): its password typed, the check's
     dialog with the family's progress bar and [ Stop ] (DESIGN 3.4, 5.4); Stop ends the check and the
@@ -1008,7 +1084,7 @@ def log_ok(work, spec):
     import check_log
     out = os.path.join(work, spec.replace(":", "-") + "-ECHAT.LOG")
     with open(out, "wb") as f:
-        for kind in ("standin", "standin-qr", "standin-pw", "standin-chats", "standin-links"):
+        for kind in ("standin", "standin-qr", "standin-pw", "standin-chats", "standin-links", "standin-find"):
             p = machines.ci_path(os.path.join(work, spec.replace(":", "-") + "-" + kind, "hd"), "echat.log")
             if os.path.exists(p):
                 f.write(open(p, "rb").read())
@@ -1031,6 +1107,7 @@ def main():
     bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport) &
                                     run_pw(sys.argv[1], s, transport) & run_chats(sys.argv[1], s, transport) &
                                     run_links(sys.argv[1], s, transport) &
+                                    run_find(sys.argv[1], s, transport) &
                                     log_ok(sys.argv[1], s))]
     print("window with the stand-in: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
     sys.exit(1 if bad else 0)

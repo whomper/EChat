@@ -37,7 +37,9 @@ does. For each machine:
     and sent (the sent photo's own download and decode after it are the
     row after). Last, a channel opened (Falcon News): its posts, and its
     sponsored message's box drawn as its own row; and the pen pal's long
-    chat of bubbles, scrolled back a line and a page.
+    chat of bubbles, scrolled back a line and a page. Then the find dialog
+    (Shift+^F) opened and closed, and a link in a message clicked: the chat
+    it names opened at its message.
 Where a row's time goes: common/tests/speed/gemprof.py, or Hatari's
 profiler as the family's speed.py says, with build/atari/aprof/echat.elf.
 Screenshots of each step are left in WORK/MACHINE/shots.
@@ -406,6 +408,41 @@ def run(work, spec, display, port):
             ru.row("a long chat scrolled a page", speed.PAGE, lambda: r.key("shift+Up"), changed(1))
         else:
             ru.faults.append("the pen pal's chat not opened")
+        # Find people and groups... (Shift+^F) opened and closed (Undo), then used (not timed) to open Ann's chat
+        # (a, n, n, Return: her row, the own chats at once); the stand-in answers "links" with a message holding
+        # links, drawn, and a click on the first (a t.me link to a post of Falcon News) is a row: the chat opened
+        # at that message
+        ru.row("the find dialog opened", speed.DIALOG, lambda: r.key("shift+ctrl+f"), has("ECHAT find opens"))
+        ru.row("the find dialog closed (Undo)", speed.WINDOW, lambda: ru.scan(UNDO), changed())
+        r.key("shift+ctrl+f")
+        r.still()
+        for k in "ann":
+            r.key(k)
+        at = ru.size()
+        r.key("Return")
+        if ru.wait(at, lambda l: l.startswith("ECHAT open") and "u2001" in l, 30):
+            r.still()
+            at = ru.size()
+            for k in "links":
+                r.key(k)
+            r.key("Return")
+            ru.wait(at, lambda l: l.startswith("ECHAT msg ") and "Links: t.me" in l, 60)
+            time.sleep(3)
+            r.still()
+            pts = [l.split(None, 6) for l in ru.lines(at) if l.startswith("ECHAT link at ")]
+            pts = [f for f in pts if len(f) > 6 and f[6].startswith("t.me/falcon_news")]
+            if pts:
+                lx, ly = int(pts[-1][3]) + 4, int(pts[-1][4]) + 8
+                at = ru.size()
+
+                def click_link():
+                    r.click(lx, ly)
+                    ru.wait(at, lambda l: l.startswith("ECHAT msg 14 "), 60)
+                ru.row("a link clicked: the chat opened", speed.WINDOW, click_link, has("ECHAT link chat s4001 14"))
+            else:
+                ru.faults.append("the link: no t.me link drawn in Ann's answer")
+        else:
+            ru.faults.append("the find dialog: Ann's chat not opened from it")
         bad = r.report()
         for what, ms in ru.loads:
             print("  load  PIC.OVL's first load (%s): %d ms, one stretch of its own, as every overlay's first load"

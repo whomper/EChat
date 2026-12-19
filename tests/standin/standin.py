@@ -1091,6 +1091,33 @@ class Session:
             else:
                 self.result(mid, i32(0x5c9d3702) + i32(1 << 3 | 1 << 5) + tlbytes(INVITE[2].encode()) +
                             tlbytes(INVITE[3].encode()) + i32(0x2331b22d) + i64(0) + i32(INVITE[4]) + i32(0))
+        elif cid == 0x05f58d0f:         # contacts.search
+            r.int()                     # flags
+            q = r.bytes().decode().lower()
+            limit = r.int()
+            self.dc.calls.append(("search", q))
+            now = int(time.time())
+            names = [("u", p[0], p[1] + " " + p[2], None) for p in PEOPLE + EXTRA_PEOPLE]
+            names += [("g", GROUP[0], GROUP[1], None), ("c", CHANNEL[0], CHANNEL[1], "falcon_news"),
+                      ("c", ADMIN_CHANNEL[0], ADMIN_CHANNEL[1], "club_notices"),
+                      ("c", PUBLIC_CHANNEL[0], PUBLIC_CHANNEL[1], "atari_forum")]
+            if ("c", INVITE[1]) in JOINED_CHATS:
+                names.append(("c", INVITE[1], INVITE[2], None))
+            names = [(k, pid, nm, un) for k, pid, nm, un in names
+                     if any(w.startswith(q) for w in nm.lower().split()) or (un and un.startswith(q))]
+            mine = [e for e in names if (e[0], e[1]) in HISTORY and (e[0], e[1]) not in LEFT]
+            rest = [e for e in names if e not in mine][:limit]
+            chats, users = [], []
+            for k, pid, nm, un in mine + rest:
+                if k == "u":
+                    users.append(user_obj(pid, *next(p[1:] for p in PEOPLE + EXTRA_PEOPLE if p[0] == pid)))
+                elif k == "g":
+                    chats.append(i32(C["chat"]) + i32(0) + i64(pid) + tlbytes(nm.encode()) + i32(C["chatPhotoEmpty"]) +
+                                 i32(4) + i32(now - 86400) + i32(1))
+                else:
+                    chats.append(channel_obj(pid, nm, pid == 4002, now, pid == INVITE[1]))
+            self.result(mid, i32(0xb3134d9d) + vec([peer_obj(k, pid) for k, pid, _, _ in mine]) +
+                        vec([peer_obj(k, pid) for k, pid, _, _ in rest]) + vec(chats) + vec(users))
         elif cid == 0xe5bfffcd:         # auth.exportAuthorization: for another DC of this account
             phone = self.dc.signed.get(self.kid)
             to = r.int()

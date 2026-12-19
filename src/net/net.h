@@ -108,11 +108,14 @@ enum {
 					   count asked for (fewer: the chat's start, or its newest) */
 	ECN_EV_GONE,			/* a chat left or its history deleted (leave, delete_chat): msg.chat; the
 					   core takes its row out and closes it if it is open */
-	ECN_EV_LINK			/* a link followed (resolve, join): code says what it led to
+	ECN_EV_LINK,			/* a link followed (resolve, join): code says what it led to
 					   (ECN_LINK_...); for a chat, chat is its row (id, title, flags: not in
 					   the list, no time) and msg.id the message the link names ("" none); for an
 					   invite chat has the title and flags (id ""), hint the token join() takes,
 					   seconds its members, text its description; for none text says why */
+	ECN_EV_FOUND,			/* a result of search(): chat is its row (id, title, flags; a person's flags
+					   have no GROUP or CHANNEL); code 1: one of the account's own chats */
+	ECN_EV_FOUND_END		/* the search is answered: all its results came before this */
 };
 enum { ECN_LINK_CHAT = 1, ECN_LINK_INVITE, ECN_LINK_NONE };
 enum { ECN_PAGE_NEWEST, ECN_PAGE_OLDER, ECN_PAGE_NEWER };
@@ -243,6 +246,10 @@ typedef struct {
 	   (ECN_LINK_CHAT) follows. NULL: the network has none */
 	int (*resolve)(ECN *n, const char *link);
 	int (*join)(ECN *n, const char *token);
+	/* people, groups and channels whose names start with q (3 characters or more, UTF-8): ECN_EV_FOUND
+	   for each, then ECN_EV_FOUND_END; a search asked while another is on its way takes its place (the
+	   first's answer is dropped). NULL: the network has none */
+	int (*search)(ECN *n, const char *q);
 } ECN_NET;
 enum { ECN_AD_VIEW = 1, ECN_AD_CLICK = 2 };
 enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };

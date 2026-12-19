@@ -414,6 +414,17 @@ A right-click on a message opens its menu: **Reply** and **Copy text**
 (which says "Copied to the clipboard."). On a photo it starts with
 **Open photo** and ends with **Save photo as...**.
 
+### Finding people, groups and channels
+
+**Chat > Find people and groups...** (Shift+^F) opens a box with a field
+and a list. Your own chats whose names hold what you type are listed at
+once, as you type. When you stop typing for half a second, and have
+typed three letters or more, EChat asks Telegram, and what it finds is
+added below your chats, each marked **person**, **group** or **channel**.
+**Return**, a double click or **Open** opens the chat in the list's row
+(one that is not in your list yet is put at its end); **Esc** empties the
+field, and **Esc** again, **Undo** or **Cancel** closes the box.
+
 ### Links
 
 A web address (http:// or https://), a **t.me** link and a **@name** in
@@ -648,6 +659,7 @@ EChat shows and types Hebrew as every AERA program does.
 | Shift+Delete | empty the reply line |
 | ^R | reply to their newest message (Chat > Reply) |
 | ^M | mark the open chat as read (Chat > Mark as read) |
+| Shift+^F | Chat > Find people and groups... |
 | Esc | stop what the service is doing and the photos; drop the reply while the line is empty; give the keys back from the list; close the photo viewer. It never empties the reply line (Shift+Delete does) |
 | Undo | stop what the service is doing and the photos |
 | ^C ^X ^V | copy, cut, paste in the reply line |

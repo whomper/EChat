@@ -70,6 +70,7 @@ static char nf_buf[256];
 #include "net.h"
 #include "echat_host.h"
 #include "country.h"
+#include "find.h"
 #include "qr.h"
 #include "qrdraw.h"
 #include "pic.h"
@@ -500,6 +501,7 @@ static void chat_delete_open(void);
 static void chat_delete(short i);
 static void chat_leave(short i);
 static void chat_leave_open(void);
+static void find_dialog(void);
 static char *put_num(char *p, u16 v);
 
 /* ------------------------------------------------------------------ */
@@ -511,7 +513,7 @@ static char *put_num(char *p, u16 v);
 enum {
 	C_NONE, C_ABOUT, C_QUIT, C_COPY, C_PASTE, C_FONT, C_HELP, C_KEYS, C_SET, C_SIDEBAR, C_LOG,
 	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH, C_CLOSE, C_NEXTWIN, C_CUT,
-	C_DELETE, C_LEAVE
+	C_DELETE, C_LEAVE, C_FIND
 };
 
 /* the menu bar, built by the AERA programs' shared builder
@@ -558,6 +560,8 @@ static const MBAR_ITEM m_chat[] = {
 	{ "-", 0, 0 },
 	{ "Delete chat...", 0, C_DELETE },
 	{ "Leave...", 0, C_LEAVE },
+	{ "-", 0, 0 },
+	{ "Find people and groups...", "\x01^F", C_FIND },
 	{ 0, 0, 0 }
 };
 static const MBAR_ITEM m_opts[] = {
@@ -6027,6 +6031,22 @@ static void net_event(short i, const ECN_EVENT *ev)
 	case ECN_EV_LINK:		/* a link followed: its chat opened, an invite offered, or why not */
 		link_event(i, ev);
 		break;
+	case ECN_EV_FOUND: {		/* a result of the find dialog's search, if it is open */
+		FIND_ROW fr;
+		memset(&fr, 0, sizeof(fr));
+		strlcpy_(fr.id, ev->chat.id, sizeof(fr.id));
+		strlcpy_(fr.title8, ev->chat.title, sizeof(fr.title8));
+		to_atari(ev->chat.title, fr.label, sizeof(fr.label), 0);
+		fr.svc = i;
+		fr.flags = ev->chat.flags;
+		fr.kind = ev->chat.flags & ECN_CHAT_CHANNEL ? FIND_CHANNEL : ev->chat.flags & ECN_CHAT_GROUP ? FIND_GROUP : FIND_PERSON;
+		fr.mine = ev->code;
+		find_add(&fr);
+		break;
+	}
+	case ECN_EV_FOUND_END:
+		find_done();
+		break;
 	case ECN_EV_GONE:		/* a chat left or deleted: its row out, the chat closed if it was open */
 		chat_gone(i, ev->msg.chat);
 		break;
@@ -8311,6 +8331,103 @@ static void link_event(short sv, const ECN_EVENT *ev)
 	dirty |= D_ALL;
 }
 
+/* ---- Find people and groups... (DESIGN 5.2): common's dialog machinery in ui/find.c; the own chats
+   are filtered at once, the services' searches come after a pause and are added ---- */
+
+/* q's letters in a name, upper or lower case, anywhere in it (a part of a word counts) */
+static short name_has(const char *name, const char *q)
+{
+	short n = (short)strlen(q), i, k;
+	for (i = 0; name[i]; i++) {
+		for (k = 0; k < n && name[i + k]; k++) {
+			char a = name[i + k], b = q[k];
+			if (a >= 'A' && a <= 'Z')
+				a = (char)(a + 32);
+			if (b >= 'A' && b <= 'Z')
+				b = (char)(b + 32);
+			if (a != b)
+				break;
+		}
+		if (k == n)
+			return 1;
+	}
+	return 0;
+}
+
+static short find_local(const char *q, FIND_ROW *rows, short max)
+{
+	short i, n = 0;
+	for (i = 0; i < nitems && n < max; i++) {
+		ITEM *it = &items[i];
+		FIND_ROW *f = &rows[n];
+		if (it->heading || (q[0] && !name_has(it->label, q)))
+			continue;
+		memset(f, 0, sizeof(*f));
+		strlcpy_(f->id, it->id, sizeof(f->id));
+		strlcpy_(f->label, it->label, sizeof(f->label));
+		f->svc = it->svc;
+		f->kind = it->channel ? FIND_CHANNEL : it->group ? FIND_GROUP : FIND_PERSON;
+		f->mine = 1;
+		n++;
+	}
+	return n;
+}
+
+/* the services that search, asked for what is typed (UTF-8): 1 if one was */
+static short find_ask(const char *q)
+{
+	short i, asked = 0;
+	long n;
+	char *u = atari_to_utf8(q, (long)strlen(q), &n);
+	if (!u)
+		return 0;
+	for (i = 0; i < nsvc; i++)
+		if (svc[i].acct && svc[i].net->search && svc[i].net->search(svc[i].acct, u) == ECN_OK)
+			asked = 1;
+	free(u);
+	NF_LINE("ECHAT find asks %d\n", asked);
+	return asked;
+}
+
+static void find_idle(void)
+{
+	net_turn();
+}
+
+/* a pick: the chat opened; one that isn't in the list is put in it first, as a link's is */
+static void find_open_row(const FIND_ROW *f)
+{
+	short k = find_item(f->svc, f->id);
+	if (k < 0) {
+		ECN_CHAT c;
+		memset(&c, 0, sizeof(c));
+		strlcpy_(c.id, f->id, sizeof(c.id));
+		strlcpy_(c.title, f->title8, sizeof(c.title));
+		c.flags = f->flags;
+		take_chat(f->svc, &c);
+		k = find_item(f->svc, f->id);
+	}
+	if (k >= 0)
+		open_item(k);
+}
+
+static void find_dialog(void)
+{
+	static const FIND_HOOKS hooks = { find_local, find_ask, find_idle };
+	static FIND_ROW pick;
+	short got;
+	flush_dirty();
+	NF_LINE("ECHAT find opens\n");
+	got = find_run(&hooks, &pick);
+	dirty |= D_ALL;
+	if (!got) {
+		NF_LINE("ECHAT find cancelled\n");
+		return;
+	}
+	NF_LINE("ECHAT find pick %s %s\n", pick.id, pick.mine ? "mine" : "found");
+	find_open_row(&pick);
+}
+
 /* ---- Delete chat and Leave (DESIGN 5.2): both ask first, and the service does the rest; its
    answer (ECN_EV_GONE) takes the row out ---- */
 
@@ -9430,6 +9547,10 @@ static void handle_key(short kstate, short kr)
 		else if (v_win >= 0)
 			viewer_save();
 		return;
+	case 0x06:				/* Shift+^F: Find people and groups... */
+		if (shift)
+			find_dialog();
+		return;
 	case 0x14:				/* ^T: Send photo... */
 		send_photo_open();
 		return;
@@ -9677,6 +9798,7 @@ static void handle_msg(short *msg)
 		case C_PIN: chat_set_open(ECN_SET_PIN); break;
 		case C_DELETE: chat_delete_open(); break;
 		case C_LEAVE: chat_leave_open(); break;
+		case C_FIND: find_dialog(); break;
 		case C_ACCOUNT: account_open(); break;
 		}
 		menu_tnormal(mb.tree, msg[3], 1);

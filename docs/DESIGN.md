@@ -642,7 +642,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
  Mark as read              ^M       Keys…               Font…
  Mute                                                   ─────────────
  Next unread chat          ^J                           Work offline
- Search chats…            ⇧^F                           Direct connection ✓
+ Find people and groups… ⇧^F                           Direct connection ✓
  ─────────────                                          Write a log
  Chat info…                ^I
 ```
@@ -665,6 +665,12 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   (messages.deleteChatUser for oneself, then deleteHistory); a supergroup or channel is "Leave and delete..." in
   an alert (channels.leaveChannel). The row goes from the list and an open chat closes. The Chat menu has the same
   item for the open chat, greyed while the service can't.
+- **Find people and groups...** (Chat menu, Shift+^F; decided 19 Dec 2026) is a dialog with a field and a list, built as
+  the country list is (common's dialog and pane bar). The own chats whose names hold what is typed are listed at once as
+  it is typed; after about 0.5 s with no typing, and from 3 characters, the service is asked (contacts.search) and what
+  it finds is added below, each row marked person, group or channel, those already in the list left out. Return, a
+  double click or [Open] opens the chat (one that isn't in the list is put at its end, as a link's is); Esc empties
+  the field, then cancels. Only the last search asked is taken.
 - **Leave...** (right after it, in the same menus; decided 19 Dec 2026) is for a group or a channel: "Leave group..." or
   "Leave channel..." in the right-click menu, always asked first in an alert with Cancel the default (messages.deleteChatUser
   for oneself in a basic group, channels.leaveChannel in a supergroup or channel). The chat's row goes from the list

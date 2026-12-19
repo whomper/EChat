@@ -95,7 +95,7 @@ typedef struct {
 #define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
 #define HPAGES 8
 #define ADS 4
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_ADS, R_ADSEEN, R_CHATOP, R_RESOLVE, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_ADS, R_ADSEEN, R_CHATOP, R_RESOLVE, R_SEARCH, R_OTHER };
 enum { RS_NONE, RS_NAME, RS_INVITE, RS_JOIN };	/* RS_JOIN: importChatInvite asked, the invite checked again after */
 enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
@@ -200,6 +200,8 @@ struct ECN {
 	int rs_what;
 	uint32_t rs_msg;
 	char rs_hash[64];
+	/* the search asked last (tg_search): its serial, the request's tag; an older answer is dropped */
+	uint64_t sr_serial;
 	struct { int id, viewed; uint32_t rlen; unsigned char rid[64]; } ad[ADS];
 	unsigned long list_at;
 	long list_got;
@@ -2127,6 +2129,7 @@ static void chatop_error(ECN *n, const char *msg);
 static void resolve_answer(ECN *n, TLR *r);
 static void resolve_error(ECN *n, const char *msg);
 static void resolve_joined(ECN *n);
+static void search_answer(ECN *n, TLR *r, uint64_t serial);
 static void signed_out(ECN *n);
 static void up_end(ECN *n, const char *why);
 static void up_next(ECN *n);
@@ -2205,6 +2208,8 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 					photo_refetched(n, &u);
 				} else if (kind == R_ADS) {
 					ads_answer(n, &u);
+				} else if (kind == R_SEARCH) {
+					search_answer(n, &u, q->random_id);
 				} else if (kind == R_RESOLVE) {
 					if (n->rs_what == RS_JOIN)
 						resolve_joined(n);
@@ -2254,6 +2259,13 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 					chatop_error(n, msg);
 				else if (kind == R_RESOLVE)
 					resolve_error(n, msg);
+				else if (kind == R_SEARCH) {
+					ECN_EVENT ev;
+					memset(&ev, 0, sizeof ev);
+					ev.type = ECN_EV_FOUND_END;	/* (nothing found: the search is over) */
+					if ((uint64_t)q->random_id == n->sr_serial)
+						push(n, &ev);
+				}
 				else if (kind == R_EXPORT || kind == R_IMPORT) {
 					n->exporting = 0;
 					photo_failed(n, msg);
@@ -2295,6 +2307,9 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 			} else if (kind == R_CHATOP) {
 				r->p -= 4;
 				chatop_answer(n, r);
+			} else if (kind == R_SEARCH) {
+				r->p -= 4;
+				search_answer(n, r, q->random_id);
 			} else if (kind == R_RESOLVE) {
 				r->p -= 4;
 				if (n->rs_what == RS_JOIN)
@@ -4170,6 +4185,78 @@ static void resolve_error(ECN *n, const char *msg)
 	}
 }
 
+/* ---------------- the find dialog: people, groups and channels by name ---------------- */
+
+static int tg_search(ECN *n, const char *q)
+{
+	unsigned char b[256];
+	TLW w;
+	if (n->home.state != S_ONLINE || !n->signed_in || strlen(q) < 3 || strlen(q) > 100)
+		return ECN_E_STATE;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_contacts_search);
+	tlw_int(&w, 0);					/* flags: no only-broadcasts, no bots */
+	tlw_string(&w, q);
+	tlw_int(&w, 12);				/* limit */
+	if (w.err || api_call(n, R_SEARCH, b, tlw_len(&w)))
+		return ECN_E_MEMORY;
+	last_req->random_id = ++n->sr_serial;
+	return ECN_OK;
+}
+
+/* contacts.found: its own chats' results and the others', their chats and users into the table, then
+   each as an ECN_EV_FOUND; dropped when a newer search has been asked since */
+static void search_answer(ECN *n, TLR *r, uint64_t serial)
+{
+	TLOBJ o;
+	struct { char kind; uint64_t id; int mine; } got[32];
+	int ng = 0, pass, i;
+	ECN_EVENT ev;
+	if (tl_open(&o, r, TLT_contacts_Found) || o.ctor != TLC_contacts_found)
+		return;
+	for (pass = 0; pass < 2; pass++) {
+		uint32_t cnt, k;
+		tl_field(&o, pass ? TLF_contacts_found_results : TLF_contacts_found_my_results);
+		if (tlr_int(r) != 0x1cb5c415UL)
+			return;
+		cnt = tlr_int(r);
+		for (k = 0; k < cnt && !r->err; k++) {
+			char kind;
+			uint64_t id;
+			if (tg_read_peer(r, &kind, &id))
+				return;
+			if (ng < 32) {
+				got[ng].kind = kind;
+				got[ng].id = id;
+				got[ng].mine = !pass;
+				ng++;
+			}
+		}
+		tl_took(&o);
+	}
+	tl_field(&o, TLF_contacts_found_chats);
+	if (tg_read_chats(&n->peers, r))
+		return;
+	tl_took(&o);
+	tl_field(&o, TLF_contacts_found_users);
+	if (tg_read_users(&n->peers, r))
+		return;
+	tl_took(&o);
+	tl_close(&o);
+	if (serial != n->sr_serial)
+		return;
+	for (i = 0; i < ng; i++) {
+		memset(&ev, 0, sizeof ev);
+		ev.type = ECN_EV_FOUND;
+		ev.code = got[i].mine;
+		if (!tg_peer_row(&n->peers, got[i].kind, got[i].id, &ev.chat))
+			push(n, &ev);
+	}
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_FOUND_END;
+	push(n, &ev);
+}
+
 const ECN_NET ecn_telegram = {
 	"telegram", "Telegram",
 	"An unofficial client that uses Telegram's API.",
@@ -4181,5 +4268,6 @@ const ECN_NET ecn_telegram = {
 	"TGAPI",			/* the user's own api_id and api_hash (decision 11) */
 	tg_take_data, tg_free_data, tg_open_newer, tg_ad,
 	tg_leave, tg_delete_chat,
-	tg_resolve, tg_join
+	tg_resolve, tg_join,
+	tg_search
 };
