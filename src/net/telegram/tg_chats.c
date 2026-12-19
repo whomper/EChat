@@ -203,10 +203,26 @@ void tg_chat_id(char kind, uint64_t id, char out[ECN_ID])
 {
 	char d[24];
 	int k = 0, i = 0;
-	do {
-		d[k++] = hex_digits[id % 10];
-		id /= 10;
-	} while (id);
+	uint32_t hi = (uint32_t)(id >> 32), lo = (uint32_t)id;
+	/* the digits from 32-bit divisions: a 64-bit one is common's ll64.c on the Atari (the cross
+	   compiler's libgcc has the 68020's divu.l, a trap on a 68060 and an illegal instruction on a
+	   68000), 64 shifts and subtracts a digit; a chat's id is formatted for every row and message */
+	if (!hi) {
+		do {
+			d[k++] = hex_digits[lo % 10];
+			lo /= 10;
+		} while (lo);
+	} else {
+		do {
+			uint32_t r = hi % 10, t, q;
+			hi /= 10;
+			t = r << 16 | lo >> 16;		/* (r:lo) / 10 in two 16-bit steps: r < 10, so no step overflows */
+			q = t / 10;
+			t = t % 10 << 16 | (lo & 0xFFFF);
+			lo = q << 16 | t / 10;
+			d[k++] = hex_digits[t % 10];
+		} while (hi | lo);
+	}
 	out[i++] = kind;
 	while (k)
 		out[i++] = d[--k];

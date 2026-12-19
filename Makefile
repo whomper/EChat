@@ -151,8 +151,13 @@ itest: $(B)/itest_live
 $(B)/test_net: tests/net/test_net.c src/net/net.h src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a | $(B)
 	$(CC) $(SAN) $(HOSTINC) -DTG_TEST_DC=1 -o $@ tests/net/test_net.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
 
-test-net: $(B)/test_net
+test-net: $(B)/test_net $(B)/test_chat_id
 	$(B)/test_net
+	$(B)/test_chat_id
+
+# tg_chat_id's digits from 32-bit divisions, the same as printf's
+$(B)/test_chat_id: tests/telegram/chats/test_chat_id.c $(TG)/tg_chats.c $(TG)/tl.c $(TG)/tl_gen.c | $(B)
+	$(CC) $(SAN) $(HOSTINC) -o $@ tests/telegram/chats/test_chat_id.c $(TG)/tg_chats.c $(TG)/tl.c $(TG)/tl_gen.c $(COMMON)/src/util.c
 
 # ECHAT.LOG without content: the window rig's (standin_rig.py --keep-log) kept as the sample
 test-log:
