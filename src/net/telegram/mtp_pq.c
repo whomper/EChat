@@ -6,9 +6,32 @@
  * products (the 68030's mulu.l), with a binary gcd: no 64-bit division in the
  * loop. The first version's bit-at-a-time product and libgcc's 64-bit `%`
  * took 23.7 s a pq on a stock Falcon (TGBENCH, 10 Dec 2026).
+ *
+ * Built twice on the Atari (atari/Makefile): as it is with -m68030, whose
+ * `(uint64_t)a * b` is the 64-bit mulu.l, and with -DMTP_PQ_NW (-m68020-60,
+ * the names ending _nw) where each 32 x 32 -> 64 product is four 16 x 16
+ * ones. A 68040 or 68060 traps the 64-bit mulu.l into its support package
+ * (an exception where none is installed), so mtp.c takes the second copy
+ * there (mc_pq_nowide); a 68030 and a Vampire's 68080 keep the first.
  */
 #include <stdint.h>
 #include "mtp.h"
+
+#ifdef MTP_PQ_NW
+#define mtp_factor_begin mtp_factor_begin_nw
+#define mtp_factor_step mtp_factor_step_nw
+#define mtp_factor mtp_factor_nw
+/* a 32 x 32 -> 64 product from four 16 x 16 ones: 32-bit multiplies only */
+static uint64_t mul32(uint32_t a, uint32_t b)
+{
+	uint32_t al = a & 0xFFFF, ah = a >> 16, bl = b & 0xFFFF, bh = b >> 16;
+	uint32_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
+	uint32_t mid = (ll >> 16) + (lh & 0xFFFF) + (hl & 0xFFFF);
+	return ((uint64_t)(hh + (lh >> 16) + (hl >> 16) + (mid >> 16)) << 32) | ((uint32_t)mid << 16) | (ll & 0xFFFF);
+}
+#else
+#define mul32(a, b) ((uint64_t)(uint32_t)(a) * (uint32_t)(b))
+#endif
 
 #define MONT MTP_MONT
 
@@ -16,7 +39,7 @@
 static void mul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
 {
 	uint32_t a0 = (uint32_t)a, a1 = (uint32_t)(a >> 32), b0 = (uint32_t)b, b1 = (uint32_t)(b >> 32);
-	uint64_t p00 = (uint64_t)a0 * b0, p01 = (uint64_t)a0 * b1, p10 = (uint64_t)a1 * b0, p11 = (uint64_t)a1 * b1;
+	uint64_t p00 = mul32(a0, b0), p01 = mul32(a0, b1), p10 = mul32(a1, b0), p11 = mul32(a1, b1);
 	uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
 	*lo = (mid << 32) | (uint32_t)p00;
 	*hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
@@ -26,7 +49,7 @@ static void mul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
 static uint64_t mullo(uint64_t a, uint64_t b)
 {
 	uint32_t a0 = (uint32_t)a, a1 = (uint32_t)(a >> 32), b0 = (uint32_t)b, b1 = (uint32_t)(b >> 32);
-	return (uint64_t)a0 * b0 + ((uint64_t)(a0 * b1 + a1 * b0) << 32);
+	return mul32(a0, b0) + ((uint64_t)(a0 * b1 + a1 * b0) << 32);
 }
 
 /* a * b / 2^64 mod n, for a, b < n < 2^63 */

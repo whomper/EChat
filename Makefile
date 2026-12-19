@@ -5,8 +5,11 @@
 #   make                   binary/TGBENCH.TOS, and the Atari build (atari/Makefile:
 #                          build/atari/TGNET.TOS, the adapter's rig); needs m68k-linux-gnu-gcc
 #   make test              the host tests (gcc only)
+#   make test-cf           the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee)
+#   make check060          ECHAT.PRG without the 64-bit mulu.l/divu.l a 68060 traps (needs the cross compiler)
 #   make itest             the adapter against tests/standin's stand-in DC
-#   make dist              dist/: each file and echat-<version>.zip
+#   make firebee           build/cf/ECHAT.PRG, the FireBee's (ColdFire)
+#   make dist              dist/: echat-<version>.zip and echat-<version>-firebee.zip
 #   make help              binary/ECHAT.HYP, the guide (HCP=/path/to/hcp)
 CC ?= gcc
 SAN = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
@@ -66,13 +69,24 @@ DIST    := build/atari/ECHAT.PRG $(COMMON)/tlsovl/tls.ovl $(COMMON)/tlsovl/tls06
            $(COMMON)/picovl/pic.ovl binary/ECHAT.HYP binary/ECHAT.REF
 ICONS   := icons/ECHAT.RSC icons/ECHATNV.RSC icons/ECHAT.ICN icons/ECHATMK.ICN
 lc = $(shell basename $(1) | tr A-Z a-z)
-dist: all help
+# the FireBee's package (decided 22 Nov 2026: native, a zip of its own, the same file names): ECHAT.PRG as
+# ColdFire code (tools/mkcf.py: common's mkfirebee.py's rules over atari/Makefile's), TLS.OVL as common's
+# tlsfb.ovl under its standard name, no PIC.OVL (pic_ovl.c never loads it where _CF_ is set: the CPU's own
+# path draws photos, and the FireBee has no DSP) and no tls060.ovl
+firebee: atari
+	python3 -I tools/mkcf.py build/cf/ECHAT.PRG
+FBDIST  := build/cf/ECHAT.PRG $(COMMON)/tlsovl/tlsfb.ovl binary/ECHAT.HYP binary/ECHAT.REF
+dist: all help firebee
 	rm -rf dist
-	mkdir -p dist/zip/icons
+	mkdir -p dist/zip/icons dist/fb/icons
 	$(foreach f,$(DIST),cp $(f) dist/zip/$(call lc,$(f)) &&) true
 	$(foreach f,$(ICONS),cp $(f) dist/zip/icons/$(call lc,$(f)) &&) true
 	cd dist/zip && zip -q -9 -X -r ../echat-$(VERSION_STR).zip .
-	rm -rf dist/zip
+	$(foreach f,$(FBDIST),cp $(f) dist/fb/$(call lc,$(f)) &&) true
+	mv dist/fb/tlsfb.ovl dist/fb/tls.ovl
+	$(foreach f,$(ICONS),cp $(f) dist/fb/icons/$(call lc,$(f)) &&) true
+	cd dist/fb && zip -q -9 -X -r ../echat-$(VERSION_STR)-firebee.zip .
+	rm -rf dist/zip dist/fb
 
 # ---- Telegram: the TL tables from the pinned schema ----
 $(TG)/tl_gen.c $(TG)/tl_gen.h: $(TGT)/tlgen.py $(TGT)/tl-subset.txt $(TG)/schema/PIN $(TG)/schema/telegram_api.tl $(TG)/schema/mtproto_api.tl
@@ -115,7 +129,15 @@ $(B)/test_mtp_tlsc: tests/telegram/mtp/test_mtp.c $(TLSC_SRC) $(TG)/mtp.h $(TG)/
 $(B)/dhprime.hex: $(TG)/mtp_keys.c | $(B)
 	python3 -c "import re;s=open('$(TG)/mtp_keys.c').read().split('mtp_dh_prime')[1];print(''.join('%02x'%int(x,16) for x in re.findall(r'0x([0-9a-f]{2})',s)))" > $@
 
-test-mtp: $(B)/test_mtp $(B)/test_mtp_tlsc $(B)/dhprime.hex
+# mtp_pq.c's second copy, for a 68040 and 68060 (-DMTP_PQ_NW: no 64-bit mulu.l), against the first
+$(B)/pq_nw.o: $(TG)/mtp_pq.c $(TG)/mtp.h | $(B)
+	$(CC) $(SAN) $(HOSTINC) -DMTP_PQ_NW -c -o $@ $<
+$(B)/test_pq_nw: tests/telegram/mtp/test_pq_nw.c $(TG)/mtp_pq.c $(B)/pq_nw.o $(TG)/mtp.h | $(B)
+	$(CC) $(SAN) $(HOSTINC) -DMTP_PQ_NW -c -o $(B)/pq_030.o $(TG)/mtp_pq.c -UMTP_PQ_NW
+	$(CC) $(SAN) $(HOSTINC) -DMTP_PQ_NW -o $@ tests/telegram/mtp/test_pq_nw.c $(B)/pq_030.o $(B)/pq_nw.o
+
+test-mtp: $(B)/test_mtp $(B)/test_mtp_tlsc $(B)/dhprime.hex $(B)/test_pq_nw
+	$(B)/test_pq_nw
 	for s in 1 2 3; do python3 tests/telegram/mtp/ref.py $$s $(B)/dhprime.hex > $(B)/vectors.txt && $(B)/test_mtp $(B)/vectors.txt && $(B)/test_mtp_tlsc $(B)/vectors.txt || exit 1; done
 
 # the live check on Telegram's test DCs (MTProto over HTTP: this container passes only HTTP)
@@ -143,8 +165,13 @@ itest: $(B)/itest_live
 $(B)/test_net: tests/net/test_net.c src/net/net.h src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a | $(B)
 	$(CC) $(SAN) $(HOSTINC) -DTG_TEST_DC=1 -o $@ tests/net/test_net.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
 
-test-net: $(B)/test_net
+test-net: $(B)/test_net $(B)/test_chat_id
 	$(B)/test_net
+	$(B)/test_chat_id
+
+# tg_chat_id's digits from 32-bit divisions, the same as printf's
+$(B)/test_chat_id: tests/telegram/chats/test_chat_id.c $(TG)/tg_chats.c $(TG)/tl.c $(TG)/tl_gen.c | $(B)
+	$(CC) $(SAN) $(HOSTINC) -o $@ tests/telegram/chats/test_chat_id.c $(TG)/tg_chats.c $(TG)/tl.c $(TG)/tl_gen.c $(COMMON)/src/util.c
 
 # ECHAT.LOG without content: the window rig's (standin_rig.py --keep-log) kept as the sample
 test-log:
@@ -153,9 +180,20 @@ test-log:
 
 test: test-net test-tl test-mtp test-log
 
+# the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
+# (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
+test-cf:
+	$(MAKE) -C tests/coldfire
+
+# what a 68060 may not run (needs the cross compiler, so not in `make test`): ECHAT.PRG's objects
+# without a 64-bit mulu.l/divu.l (but the 68030's pq copy, which mtp.c runs only on a 68030 or a
+# 68080), no libgcc member, no MOVEP, NatFeats off by default (tools/check060.py)
+check060: atari
+	python3 -I tools/check060.py
+
 clean:
-	rm -rf $(B)/test_* $(B)/bear $(B)/*.bin $(B)/*.txt $(B)/*.hex $(B)/mtplive binary dist
+	rm -rf $(B)/test_* $(B)/bear $(B)/*.bin $(B)/*.txt $(B)/*.hex $(B)/mtplive $(B)/cf binary dist
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari itest test test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari firebee itest test test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE

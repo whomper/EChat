@@ -28,6 +28,7 @@
 #include "tlsovl.h"
 #include "net.h"
 #include "mtp_crypto.h"
+#include "mtp.h"
 #include "echat_host.h"
 
 char echat_dir[160];
@@ -422,4 +423,18 @@ int echat_crypto_ready(void)
 {
 	unsigned char b[4];
 	return tlsc_have() && tlsc_random(b, sizeof b) == 0;
+}
+
+/* pq's factoring (mtp_pq.c) has a copy without the 68030's 64-bit mulu.l: a 68040 or
+   68060 traps that into its support package, an exception where none is installed
+   (a CT60 or CT63 without one, a Milan, a Hades, a FireBee's FireTOS, which says
+   _CPU 60). Those take the copy; a 68030 keeps the faster one, and so does a
+   Vampire's 68080, which does the instruction in hardware whatever _CPU says (its
+   TOS 80, EmuTOS 40, FreeMiNT 60 or 80; decided 15 Dec 2026) */
+int mc_pq_nowide(void)
+{
+	static signed char v = -1;
+	if (v < 0)
+		v = mtp_pq_nowide_for(get_cookie(0x5F435055L), cpu_is_080());	/* '_CPU' */
+	return v;
 }

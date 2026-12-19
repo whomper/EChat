@@ -40,7 +40,8 @@ Download the latest `echat-x.y.zip` from **[Releases](../../releases/latest)** a
    Settings > Telegram; then sign in with your phone number, a code or a QR code. The guide (Help) has
    every step.
 
-**Needs:** a 68020 or better (TT or Falcon), a screen 640 pixels wide or more, a network stack, and a
+**Needs:** a 68020 or better (TT or Falcon; a 68060 such as a CT63 runs the same program, tried in
+Hatari's stand-in, a Vampire V4SA is read as a 68030, not yet tried, and the FireBee has its own package, built and tested under QEMU, not yet on a FireBee), a screen 640 pixels wide or more, a network stack, and a
 Telegram account.
 
 ## The Gateway
@@ -56,6 +57,9 @@ Atari shows the chats. The Gateway's README will have the setup.
 sudo apt install gcc-m68k-linux-gnu python3 python3-cryptography zip   # Debian/Ubuntu
 make            # build/atari/ECHAT.PRG, and binary/TGBENCH.TOS (phase 0's measuring program)
 make test       # unit tests on this computer
+make test-cf    # the network core as ColdFire code (the FireBee) under qemu-m68k -cpu cfv4e
+make firebee    # build/cf/ECHAT.PRG, the FireBee's; make dist makes both zips
+make check060   # ECHAT.PRG has no 64-bit mulu.l/divu.l or MOVEP, which a 68060 traps (tools/check060.py)
 make dist HCP=/path/to/hcp   # dist/echat-x.y.zip, as on the Releases page (hcp: common/tools/build-hcp.sh)
 ```
 

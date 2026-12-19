@@ -107,35 +107,95 @@ This page is where to pick the work up.
 
 By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX); DESIGN decision 12. In this order:
 
-1. **68060** (CT60/CT63, Milan, Hades): no third package, no second program.
+1. **68060** (CT60/CT63, Milan, Hades): no third package, no second program. **Done on the build machine and in
+   Hatari's 19 Dec 2026; the real CT60/CT63 is a tester's.**
    - ECHAT.PRG must not use the 64-bit `mulu.l`/`divu.l` or MOVEP: a 68060 traps them, an exception where no
-     support package is installed. Check the disassembly (`mkfirebee.py --68060` stops on them); 64-bit maths
-     through common's `ll64.c` and the C helpers.
+     support package is installed. **Found** (read from the disassembly, then Hatari's CT63 stand-in with no support
+     package stopped on it, "Exception number 61" in `__muldi3` at the start): (a) the cross compiler's libgcc
+     is 68020 code, and ECHAT.PRG linked its `__muldi3`, `__divdi3`, `__udivdi3`, `__umoddi3` (also an illegal
+     instruction on an ST's 68000): common's `ll64.c` now goes ahead of `-lgcc`, no libgcc member is linked;
+     (b) `mtp_pq.c`, built `-m68030` for speed, has eight 64-bit `mulu.l`: it is built twice, the second copy
+     (`-m68060`, `mtp_pq_nw.o`) for `_CPU` 40 or more except a 68080, chosen when a key exchange begins
+     (`mc_pq_nowide`). EChat has no assembly of its own and no MOVEP; PIC.OVL has no 64-bit form. `make check060`
+     (`tools/check060.py`, in CI) is the check: common's `vdecovl/no060.py` on each object of the link, no libgcc
+     member, no MOVEP in the sources, `nf_on` 0 in the image. (`mkfirebee.py --68060` no longer exists in common.)
    - 60 files are a speed option in the standard zip (`tls060.ovl` already; a `pic060.ovl` only if a measurement
-     shows a gain), picked at the start on `_CPU` 60 without `_CF_`, when the file is beside the program.
-   - Rig: common's `xaaes --machine ct60` on Hatari's 68060, run when 68030-specific code, the overlays, file
-     names or file access change. True-colour cards (Radeon, SuperVidel) are the gate's row 5 (ARAnyM, fVDI at
-     32, 24 and 16 bits).
-2. **Vampire V4SA (68080):** no build of its own and no AMMX; not a 68060.
+     shows a gain), picked at the start on `_CPU` 60 without `_CF_`, when the file is beside the program. EChat
+     has no `_CPU` test of its own: `tls_ovl.c` picks `tls060.ovl` (checked: `_CPU` >= 60, not `_CF_`, not
+     `cpu_is_080()`; the CT63 rig's log says "loaded from tls060.ovl"). **No `pic060.ovl`**: PIC.OVL 1.7 has no
+     64-bit form, so there is nothing to avoid, and no measurement of a gain was made (open: the hub or a tester
+     with a CT63 could time a photo with and without a 060 build; DSP photos need a Falcon's DSP anyway).
+   - Rig: `standin_rig.py WORK CT63` (Hatari's 68060 stand-in, common's `machines.py`) passes: signing in, the
+     list, chats, photo, the viewer, QR and password, as on `Falcon-4` (which still passes, its shots the same as
+     the commit before but for the clock). It now copies `tls060.ovl` beside `tls.ovl`; without it the CT63
+     stops at the key exchange in tls.ovl (`NO_TLS060=1`). Common's `xaaes --machine ct60` (a 68040 saying
+     `_CPU` 60, MiNT 1.17.0 with XaAES, no network stack there): ECHAT.PRG starts, draws and quits cleanly
+     ("Offline: no TCP/IP stack", `QUITSTEP out of the AES`); the Direct connection under MiNT has no rig yet
+     (EChat's needs STinG or MiNTnet and FAKESTNG-like plumbing: a task of its own). True-colour cards (Radeon,
+     SuperVidel) are the gate's row 5 (ARAnyM, fVDI at 32, 24 and 16 bits): not tried.
+   - Open for the hub (common): `tls_ovl.c` picks `tls060.ovl` only on `_CPU` >= 60; a 68040 (Milan040, an
+     Afterburner040) traps the same 64-bit forms, so `>= 40` would suit it (EChat's pq choice already uses 40).
+2. **Vampire V4SA (68080):** no build of its own and no AMMX; not a 68060. **Read through; the unit table runs on
+   the build machine; every run is a tester's V4SA and log.**
    - `cpu_is_080()` tells it (its `_CPU` reads 80, 40 or 60); it takes the 68030 files, never the 60 ones
-     (decided 15 Dec 2026; `tls_ovl.c` does). Any 60-file choice of EChat's own asks `cpu_is_080()` first.
-   - NatFeats probed only where the INF says `NATFEATS=1`; `nf.S` takes the vector from VBR.
-   - SAGA screens: chunky 8-bit through the VDI as any 256-colour screen, 16/32-bit through `tcpix` as true colour.
-   - No rig: real hardware and a tester's log.
-3. **FireBee (ColdFire V4e):** native, in a package of its own (decided 22 Nov 2026).
+     (decided 15 Dec 2026; `tls_ovl.c` does). EChat's own code never looks at `_CPU`: the places are common's
+     (`tls_ovl.c`: checked, asks `cpu_is_080()` first; `pic_ovl.c`: `_CPU` < 20 or `_CF_` only, one PIC.OVL for
+     all; `ovl.c`'s cache flush: `_CPU` 40 `cpusha`, 60 and up also a `movec cacr` write, unverified on a 080;
+     thresholds of 20 in `text.c`, `clip.c`, `bgwork.c`). The pq copy's rule is `mtp_pq_nowide_for(cpu, is080)`,
+     tested over a table with the V4SA on each of its four `_CPU` readings (`make test`).
+   - NatFeats are probed only where the INF says `NATFEATS=1` (`nf_on`, 0 in the shipping image: `make check060`
+     checks it; `nf.S` gates `nf_probe` and `nf_find` on it and takes the vector from VBR). A first start with no INF
+     probes nothing. Nothing to fix.
+   - SAGA screens: chunky 8-bit modes are an ordinary 256-colour screen through the VDI; 16 and 32 bits are the
+     true-colour path EChat already has (photos through `scrfmt`/`tcpix`, `planes > 8` in `ui/echat.c`; the
+     theme's pens 16-31 aren't set past 8 planes). Run in Hatari's Falcon at 16 bits (`standin_rig.py WORK
+     Falcon-4:65536`): no crash, the whole sign-in, lists, chats, photos in colour, settings and the password work;
+     two differences from 256 colours: the viewer opened a photo at 429x321 where 256 colours gave 572x429 (3/4: the decode's memory on a 4 MB Falcon at 16 bits, `ph_viewer_decode`'s retry: designed), and the
+     QR sign-in's dialog was half drawn at the rig's screenshot (one second after its line; its code wasn't read
+     back; the sign-in completed). Not looked into: for a hub or tester's SAGA log, and not true-colour support to
+     build now.
+   - No rig: real hardware and a tester's log (the log names the TLS file: "loaded from tls.ovl").
+
+3. **FireBee (ColdFire V4e):** native, in a package of its own (decided 22 Nov 2026). **Built and tested under
+   QEMU on 19 Dec 2026; everything on the machine is a tester's FireBee and log.**
    - Two zips a release, nothing loose: `echat-x.y.zip` and `echat-x.y-firebee.zip`, the same file names, every
-     file ColdFire code; the release checks through the API that the standard zip comes last (EUpdate up to 2.14).
-   - Build: common's `tools/mkfirebee.py --elf build/ECHAT.elf OUT` (`-mcpu=5475`; `cpucheck_cf.S`, `ll64.c`);
-     it fails on EMAC or a hand-written Line-A word in EChat's own assembly.
-   - TLS: common's `tlsovl/tlsfb.ovl` copied as `tls.ovl` (C for GCM and IGE); no `tls060.ovl` in that zip.
-   - PIC.OVL: no ColdFire build in common yet: build it through `mkfirebee.py` as EWeb builds its overlays, or
-     link `pic.c` into the FireBee build (or ask the hub for a common `picfb.ovl`). No DSP: the CPU paths already.
+     file ColdFire code. `make dist` makes both (the FireBee's: `echat.prg`, `tls.ovl` = common's `tlsfb.ovl`,
+     `echat.hyp`, `echat.ref`, the icons); `release.yml` publishes the FireBee zip first, then the standard one,
+     and fails unless the API lists the standard zip last (EUpdate up to 2.14). The workflow change is untried
+     until a release.
+   - Build: `make firebee`, `tools/mkcf.py`: common's `mkfirebee.py` rules (`-mcpu=5475`; `cpucheck_cf.S`; no
+     libgcc, `ll64.c` is in the program's objects since the 68060 work; each source's own assembly checked for
+     EMAC and Line-A words: none) over `atari/Makefile`, since mkfirebee wants a flat root Makefile. 86 objects,
+     503 KB; no `(bad)` in the disassembly. (A common `mkfirebee.py --chdir` would make `mkcf.py` unnecessary.)
+   - TLS: `tlsfb.ovl` as `tls.ovl` (C for GCM and IGE); no `tls060.ovl` in that zip.
+   - PIC.OVL: none. `pic_ovl.c` never loads it where `_CF_` is set, and the program links `pic.c` with the DSP
+     part guarded at run time (no DSP on a FireBee), so photos use the CPU's own path. Nothing to ask the hub.
    - Screen: 16/32-bit through `tcpix`; past 8 planes theme.c's pens 16-31 aren't set, colours come from the
-     pen-nearest of 0-15 and the RGB roles; some FireBees run 8-bit.
-   - Alerts: each build names the other package on the wrong machine (`cpu_alert` / `cpu_cf_alert`).
-   - Tests: the core under `qemu-m68k -cpu cfv4e` against the host build (as `common/tests/coldfire`); each
-     build's alert on the FireBee stand-in (`FireBee:16`), a Falcon and an ST. GEM, the screen and the real speed
-     only from a tester's FireBee and its log.
+     pen-nearest of 0-15 and the RGB roles; some FireBees run 8-bit. In Hatari's 16-bit Falcon: no crash and
+     the whole sign-in and the chats work; two differences from 256 colours. (1) The viewer opens a photo at
+     429x321, not 572x429: `ph_viewer_decode` retries at 3/4 size when the decode's memory isn't there ("ECHAT photo
+     ... at 429x321: memory" in the log), on a 4 MB Falcon at 16 bits: designed, not a fault; a FireBee has
+     64 MB or more. (2) The QR sign-in dialog was half drawn at the rig's screenshot: its frame and first lines
+     down to y=125 of a 272-high dialog, no code, no buttons, one second after the `ECHAT qr dialog` line, which
+     is printed after `qr_paint`; the sign-in then completed. Looked for by reading `qr_dialog`, `qr_paint`
+     and `qr_draw` (the dialog is common's, the box and the code drawn by `fill` at pens 0 and 1): no cause found,
+     it needs a Hatari run with shots at 0.2, 1 and 3 s (Hatari was not free); other dialogs (country, settings,
+     password) draw whole at 16 bits. Not true-colour support; the owner decides whether it matters.
+   - Alerts: each build names the other package on the wrong machine (`cpu_alert` / `cpu_cf_alert`, in
+     `ui/echat.c` already). Run only through common's `test_cpucheck`; EChat's own on the FireBee stand-in
+     (`FireBee:16`), a Falcon and an ST wait for Hatari.
+   - Tests: `make test-cf` (QEMU `cfv4e`, in CI): pq's two copies and `tg_chat_id` as ColdFire code, answers and
+     output the host's. Not run: the window or the Direct connection on the FireBee stand-in (Hatari); GEM, the
+     screen, STinG and the real speed only from a tester's FireBee and its log.
+   - 68040 (Milan040, Afterburner040): **unverified, and not a supported row** (decided by the hub 19 Dec 2026): it
+     runs the 68030 build, `tls_ovl.c` keeps `_CPU` >= 60 for `tls060.ovl`, and a tester with a real 040 decides
+     (the patch for `>= 40` stays unapplied). Run in ARAnyM's 68040 (EmuTOS 1.4, FreeMiNT, XaAES,
+     fVDI; `tests/aranym/run.py`, `make -C atari tlsbench`): TLSBENCH.TOS loads each file as TLS.OVL and
+     computes a key exchange's 2048-bit modular exponentiation (answer checked against Python's), SHA-256,
+     AES-IGE and pq. Both files load and give the right answers. **Not faster, slower: six exponentiations took
+     386 to 460 ms with tls.ovl and 1543 to 1950 ms with tls060.ovl.** ARAnyM does the 64-bit `mulu.l` itself
+     and never traps it, so it can't show a real 040's support package; there the 030 file crashes without
+     one, and with one pays a trap a multiply. Only a real 040 settles which is faster there.
 
 No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
 

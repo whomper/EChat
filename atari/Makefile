@@ -34,9 +34,9 @@ LDFLAGS := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(COMMON)/
            -Wl,--build-id=none -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments -Wl,--gc-sections
 
 # the network core: the networks, Telegram's adapter and MTProto
-NET     := nets tg_net tg_chats tg_srp tg_thumb tg_link mtp mtp_keys mtp_pq tl tl_gen
+NET     := nets tg_net tg_chats tg_srp tg_thumb tg_link mtp mtp_keys mtp_pq mtp_pq_nw tl tl_gen
 # the Atari's: the host for the networks, files, TCP, TLS.OVL
-ATARI   := echat_host plat_tos libc tos net_tos sting tls_ovl ovl conn util secret ctime futil bigbuf inflate
+ATARI   := echat_host plat_tos libc tos net_tos sting tls_ovl ovl conn util secret ctime futil bigbuf inflate ll64
 OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI)))
 # the window: ClaudeST's common/ui and common/atari objects (its st/Makefile's
 # list; plat_tos.c is EChat's), and charset.c for the network's UTF-8
@@ -121,8 +121,22 @@ $(O)/tgnet.elf: $(OBJS) $(O)/tgnet.o $(COMMON)/atari/link.ld
 $(O)/tgnet.o: ../tests/hatari/tgnet/tgnet.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# TLSBENCH.TOS (tests/aranym: a key exchange's costs through TLS.OVL's crypto, no network); not in `all`
+tlsbench: $(O)/TLSBENCH.TOS
+$(O)/TLSBENCH.TOS: $(O)/tlsbench.elf $(COMMON)/tools/elf2tos.py
+	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
+$(O)/tlsbench.elf: $(OBJS) $(O)/tlsbench.o $(COMMON)/atari/link.ld
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(O)/tlsbench.o -lgcc
+$(O)/tlsbench.o: ../tests/aranym/tlsbench.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -DMTP_PQ_NW -c -o $@ $<
+
 $(O)/mtp_pq.o: $(TG)/mtp_pq.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -m68030 -c -o $@ $<
+$(O)/mtp.o $(O)/st/mtp.o: CFLAGS += -DMTP_PQ_NW
+# the same without the 68030's 64-bit mulu.l, for a 68040 and 68060 (mtp.c's
+# pq_begin takes it where echat_host.c's mc_pq_nowide says so)
+$(O)/mtp_pq_nw.o: $(TG)/mtp_pq.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -m68060 -DMTP_PQ_NW -c -o $@ $<
 $(O)/%.o: $(TG)/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/%.o: ../src/net/%.c $(HDRS) | $(O)
@@ -171,4 +185,4 @@ $(O):
 
 clean:
 	rm -rf $(O)
-.PHONY: all clean speed
+.PHONY: all clean speed tlsbench

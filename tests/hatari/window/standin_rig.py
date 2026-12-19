@@ -34,6 +34,11 @@ sent) and leaves a screenshot of each step in WORK.
 
     standin_rig.py WORK [MACHINE...] [--transport tcp|http]   (default Falcon-4, tcp)
 
+XDISPLAY (the environment) names the X display it starts (as speed.py's), else one of :70 to :89 by
+its process number: two rigs at once each set their own. MACHINE may be CT63, a 68060 with no support
+package (common's machines.py: a trapped instruction stops it); tls060.ovl goes beside tls.ovl as in the
+package (NO_TLS060=1 in the environment leaves it out: a CT63 then stops at the key exchange, the 68030's tls.ovl).
+
 Make first: make -C atari (build/atari/ECHATT.PRG).
 """
 import os
@@ -102,6 +107,11 @@ class Rig:
         os.makedirs(self.shots, exist_ok=True)
         shutil.copy(os.path.join(ROOT, "build", "atari", "ECHATT.PRG"), os.path.join(self.hd, "ECHAT.PRG"))
         shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "tls.ovl"))
+        # tls060.ovl beside it, as the package has it: tls_ovl.c takes it on a 68060 (_CPU 60, no _CF_, not a
+        # 68080), tls.ovl elsewhere. A CT63 stand-in has no 060 support package: tls.ovl's 64-bit mulu.l
+        # stops it there (exception 61), so this file is what the machine's rows run on.
+        if not os.environ.get("NO_TLS060"):
+            shutil.copy(os.path.join(COMMON, "tlsovl", "tls060.ovl"), os.path.join(self.hd, "tls060.ovl"))
         # PIC.OVL beside it: the photos' dither on the DSP, its table of pens kept
         shutil.copy(os.path.join(COMMON, "picovl", "pic.ovl"), os.path.join(self.hd, "pic.ovl"))
         # a photo to send, alone in its folder (File > Send photo... opens there: PHOTO_DIR):
@@ -119,7 +129,7 @@ class Rig:
         net = self.m.network()
         if os.path.exists(self.fifo):
             os.remove(self.fifo)
-        disp = ":%d" % (70 + os.getpid() % 20)
+        disp = os.environ.get("XDISPLAY") or ":%d" % (70 + os.getpid() % 20)
         self.x = machines.xvfb(disp, size="1600x1200x24")     # (a TT's mono screen: 1280 x 960)
         env = self.m.env(dict(os.environ, DISPLAY=disp, SDL_VIDEODRIVER="x11"))
         self.env = env

@@ -75,5 +75,10 @@ jobs:
           else
             printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
           fi
-          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "${GITHUB_REPOSITORY#*/} $(cat VERSION)" \
-            --notes-file "$RUNNER_TEMP/notes.md"
+          # two zips, the FireBee's first and the standard one last: EUpdate up to 2.14 takes the last
+          # asset it can unpack (decided 22 Nov 2026)
+          gh release create "$TAG" "dist/echat-$(cat VERSION)-firebee.zip" --target "$GITHUB_SHA" \
+            --title "${GITHUB_REPOSITORY#*/} $(cat VERSION)" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release upload "$TAG" "dist/echat-$(cat VERSION).zip"
+          last=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets | sort_by(.id) | .[-1].name')
+          test "$last" = "echat-$(cat VERSION).zip" || { echo "the standard zip isn't the last asset: $last"; exit 1; }

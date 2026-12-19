@@ -295,6 +295,27 @@ int mtp_key_begin(MTP *m, MTP_KEYJOB *j, int exp_bits)
 	return 0;
 }
 
+/* pq's factoring by the copy of mtp_pq.c this CPU runs (mtp.h's MTP_PQ_NW: the Atari's) */
+static int pq_begin(MTP_FACTOR *f, uint64_t pq)
+{
+#ifdef MTP_PQ_NW
+	f->nw = mc_pq_nowide();
+	if (f->nw)
+		return mtp_factor_begin_nw(f, pq);
+#endif
+	f->nw = 0;
+	return mtp_factor_begin(f, pq);
+}
+
+static int pq_step(MTP_FACTOR *f, unsigned long budget, uint32_t *p, uint32_t *q)
+{
+#ifdef MTP_PQ_NW
+	if (f->nw)
+		return mtp_factor_step_nw(f, budget, p, q);
+#endif
+	return mtp_factor_step(f, budget, p, q);
+}
+
 static int k_respq(MTP *m, MTP_KEYJOB *j, TLR *r)
 {
 	const MTP_RSAKEY *rsa = dc_key(m);
@@ -325,7 +346,7 @@ static int k_respq(MTP *m, MTP_KEYJOB *j, TLR *r)
 	for (i = 0; i < pqlen; i++)
 		pq = pq << 8 | pqs[i];
 	/* 2. factor pq, in slices */
-	if (mtp_factor_begin(&j->f, pq))
+	if (pq_begin(&j->f, pq))
 		return fail(m, "pq would not factor");
 	return 0;
 }
@@ -521,7 +542,7 @@ int mtp_key_step(MTP *m, MTP_KEYJOB *j, const unsigned char *pkt, size_t n, unsi
 		note(m, "key exchange 2/4: resPQ came, our RSA key among the DC's");
 		return MTP_K_MORE;
 	case K_FACTOR:
-		k = mtp_factor_step(&j->f, budget, &j->p, &j->q);
+		k = pq_step(&j->f, budget, &j->p, &j->q);
 		if (k < 0) {
 			fail(m, "pq would not factor");
 			goto bad;

@@ -17,6 +17,23 @@ listed under [Limits](#limits).
   [Direct connection](#direct-connection)). An ST or STE will reach
   Telegram through the AERA Gateway, which comes later
   ([The Gateway](#the-gateway)).
+- On an **accelerated Atari** the same `ECHAT.PRG` runs, the same package:
+  - a **68060** (a CT60 or CT63, a Milan, a Hades): the 68060 hands the
+    68030's 64-bit multiply and divide to a support package of its own, an
+    error where none is installed. `ECHAT.PRG` has none of them (checked
+    in the build), and EChat takes **`TLS060.OVL`** in place of `TLS.OVL`
+    when it is beside the program. Tried in Hatari's 68060 stand-in, a
+    CT63 with no support package at all; not yet on a real CT60 or CT63.
+  - a **Vampire V4SA** (a 68080): it does that multiply itself, so EChat
+    treats it as a 68030, `TLS.OVL` and `PIC.OVL`, never `TLS060.OVL`,
+    whatever number its system gives the processor. Not yet tried on a
+    Vampire; its screens' chunky 8-bit modes are an ordinary 256-colour
+    screen to EChat.
+- A **FireBee** has a package of its own, `echat-x.y-firebee.zip`, with the
+  same file names: its `ECHAT.PRG` is ColdFire code and its `TLS.OVL` the
+  ColdFire build. Each program tells you if it is the wrong package for the
+  machine. Tested so far only as code under an emulator of the ColdFire, not
+  yet on a FireBee.
 - A screen **640 pixels wide** or more: ST high, a TT or Falcon mode, or
   a graphics card. Monochrome, 4, 16 and 256 colours and true colour all
   work.
