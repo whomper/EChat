@@ -187,8 +187,9 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
    - Tests: `make test-cf` (QEMU `cfv4e`, in CI): pq's two copies and `tg_chat_id` as ColdFire code, answers and
      output the host's. Not run: the window or the Direct connection on the FireBee stand-in (Hatari); GEM, the
      screen, STinG and the real speed only from a tester's FireBee and its log.
-   - 68040 (Milan040, Afterburner040): `tls_ovl.c` picks `tls060.ovl` only on `_CPU` >= 60; a patch for common
-     (`>= 40`) is written, not applied (it is common's). Run in ARAnyM's 68040 (EmuTOS 1.4, FreeMiNT, XaAES,
+   - 68040 (Milan040, Afterburner040): **unverified, and not a supported row** (decided by the hub 19 Dec 2026): it
+     runs the 68030 build, `tls_ovl.c` keeps `_CPU` >= 60 for `tls060.ovl`, and a tester with a real 040 decides
+     (the patch for `>= 40` stays unapplied). Run in ARAnyM's 68040 (EmuTOS 1.4, FreeMiNT, XaAES,
      fVDI; `tests/aranym/run.py`, `make -C atari tlsbench`): TLSBENCH.TOS loads each file as TLS.OVL and
      computes a key exchange's 2048-bit modular exponentiation (answer checked against Python's), SHA-256,
      AES-IGE and pq. Both files load and give the right answers. **Not faster, slower: six exponentiations took
