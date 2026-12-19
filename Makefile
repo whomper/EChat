@@ -5,6 +5,7 @@
 #   make                   binary/TGBENCH.TOS, and the Atari build (atari/Makefile:
 #                          build/atari/TGNET.TOS, the adapter's rig); needs m68k-linux-gnu-gcc
 #   make test              the host tests (gcc only)
+#   make check060          ECHAT.PRG without the 64-bit mulu.l/divu.l a 68060 traps (needs the cross compiler)
 #   make itest             the adapter against tests/standin's stand-in DC
 #   make dist              dist/: each file and echat-<version>.zip
 #   make help              binary/ECHAT.HYP, the guide (HCP=/path/to/hcp)
@@ -166,9 +167,15 @@ test-log:
 
 test: test-net test-tl test-mtp test-log
 
+# what a 68060 may not run (needs the cross compiler, so not in `make test`): ECHAT.PRG's objects
+# without a 64-bit mulu.l/divu.l (but the 68030's pq copy, which mtp.c runs only on a 68030 or a
+# 68080), no libgcc member, no MOVEP, NatFeats off by default (tools/check060.py)
+check060: atari
+	python3 -I tools/check060.py
+
 clean:
 	rm -rf $(B)/test_* $(B)/bear $(B)/*.bin $(B)/*.txt $(B)/*.hex $(B)/mtplive binary dist
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari itest test test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari itest test check060 test-tl test-mtp test-net test-log clean dist help FORCE
