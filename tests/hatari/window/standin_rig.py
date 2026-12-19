@@ -860,11 +860,12 @@ def link_xy(r, prefix):
 
 
 def open_ann(r):
-    """Ann's chat, from wherever the keys are: the list's first row, then the one below (the pinned club first)"""
-    r.key(TAB)
-    for _ in range(12):
-        r.key(UP)
-    r.key(DOWN)
+    """Ann's chat, from wherever the keys are: through Find people and groups... (Shift+^F, "ann", Return: her row,
+    the own chats at once), whatever order the chats are in"""
+    find_keys(r)
+    r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the find dialog")
+    r.type("ann")
+    time.sleep(1)
     r.key(RETURN)
     r.expect(r.wait(lambda l: l.startswith("ECHAT open") and "u2001" in l, 20), "Ann's chat opened")
     time.sleep(2)
@@ -888,10 +889,7 @@ def run_links(work, spec, transport):
     before = len(standin.DCS.calls)
     try:
         sign_in_quick(r)
-        r.key(TAB)
-        r.key(DOWN)
-        r.key(RETURN)
-        r.expect(r.wait(lambda l: l.startswith("ECHAT open") and "u2001" in l, 20), "Ann's chat opened")
+        open_ann(r)
         r.type("links")
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " in " in l and "Links: t.me" in l, 30),
@@ -919,6 +917,8 @@ def run_links(work, spec, transport):
         pts = {k: link_xy(r, k) for k in ("t.me/falcon_news", "t.me/+AbCd", "@atari_forum", "http://example.com")}
         r.expect(all(pts.values()), "the four links drawn: %s" % pts)
         if not all(pts.values()):
+            for n in r.notes:
+                print("  " + n)
             return r.ok
         # 1. a link to a message of a channel
         r.click(*pts["t.me/falcon_news"], png)
