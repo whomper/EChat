@@ -150,26 +150,46 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
      true-colour path EChat already has (photos through `scrfmt`/`tcpix`, `planes > 8` in `ui/echat.c`; the
      theme's pens 16-31 aren't set past 8 planes). Run in Hatari's Falcon at 16 bits (`standin_rig.py WORK
      Falcon-4:65536`): no crash, the whole sign-in, lists, chats, photos in colour, settings and the password work;
-     two differences from 256 colours: the viewer opened a photo at 429x321 where 256 colours gave 572x429, and the
+     two differences from 256 colours: the viewer opened a photo at 429x321 where 256 colours gave 572x429 (3/4: the decode's memory on a 4 MB Falcon at 16 bits, `ph_viewer_decode`'s retry: designed), and the
      QR sign-in's dialog was half drawn at the rig's screenshot (one second after its line; its code wasn't read
      back; the sign-in completed). Not looked into: for a hub or tester's SAGA log, and not true-colour support to
      build now.
    - No rig: real hardware and a tester's log (the log names the TLS file: "loaded from tls.ovl").
 
-3. **FireBee (ColdFire V4e):** native, in a package of its own (decided 22 Nov 2026).
+3. **FireBee (ColdFire V4e):** native, in a package of its own (decided 22 Nov 2026). **Built and tested under
+   QEMU on 19 Dec 2026; everything on the machine is a tester's FireBee and log.**
    - Two zips a release, nothing loose: `echat-x.y.zip` and `echat-x.y-firebee.zip`, the same file names, every
-     file ColdFire code; the release checks through the API that the standard zip comes last (EUpdate up to 2.14).
-   - Build: common's `tools/mkfirebee.py --elf build/ECHAT.elf OUT` (`-mcpu=5475`; `cpucheck_cf.S`, `ll64.c`);
-     it fails on EMAC or a hand-written Line-A word in EChat's own assembly.
-   - TLS: common's `tlsovl/tlsfb.ovl` copied as `tls.ovl` (C for GCM and IGE); no `tls060.ovl` in that zip.
-   - PIC.OVL: no ColdFire build in common yet: build it through `mkfirebee.py` as EWeb builds its overlays, or
-     link `pic.c` into the FireBee build (or ask the hub for a common `picfb.ovl`). No DSP: the CPU paths already.
+     file ColdFire code. `make dist` makes both (the FireBee's: `echat.prg`, `tls.ovl` = common's `tlsfb.ovl`,
+     `echat.hyp`, `echat.ref`, the icons); `release.yml` publishes the FireBee zip first, then the standard one,
+     and fails unless the API lists the standard zip last (EUpdate up to 2.14). The workflow change is untried
+     until a release.
+   - Build: `make firebee`, `tools/mkcf.py`: common's `mkfirebee.py` rules (`-mcpu=5475`; `cpucheck_cf.S`; no
+     libgcc, `ll64.c` is in the program's objects since the 68060 work; each source's own assembly checked for
+     EMAC and Line-A words: none) over `atari/Makefile`, since mkfirebee wants a flat root Makefile. 86 objects,
+     503 KB; no `(bad)` in the disassembly. (A common `mkfirebee.py --chdir` would make `mkcf.py` unnecessary.)
+   - TLS: `tlsfb.ovl` as `tls.ovl` (C for GCM and IGE); no `tls060.ovl` in that zip.
+   - PIC.OVL: none. `pic_ovl.c` never loads it where `_CF_` is set, and the program links `pic.c` with the DSP
+     part guarded at run time (no DSP on a FireBee), so photos use the CPU's own path. Nothing to ask the hub.
    - Screen: 16/32-bit through `tcpix`; past 8 planes theme.c's pens 16-31 aren't set, colours come from the
-     pen-nearest of 0-15 and the RGB roles; some FireBees run 8-bit.
-   - Alerts: each build names the other package on the wrong machine (`cpu_alert` / `cpu_cf_alert`).
-   - Tests: the core under `qemu-m68k -cpu cfv4e` against the host build (as `common/tests/coldfire`); each
-     build's alert on the FireBee stand-in (`FireBee:16`), a Falcon and an ST. GEM, the screen and the real speed
-     only from a tester's FireBee and its log.
+     pen-nearest of 0-15 and the RGB roles; some FireBees run 8-bit. In Hatari's 16-bit Falcon: no crash and
+     the whole sign-in and the chats work; two differences from 256 colours. (1) The viewer opens a photo at
+     429x321, not 572x429: `ph_viewer_decode` retries at 3/4 size when the decode's memory isn't there ("ECHAT photo
+     ... at 429x321: memory" in the log), on a 4 MB Falcon at 16 bits: designed, not a fault; a FireBee has
+     64 MB or more. (2) The QR sign-in dialog was half drawn at the rig's screenshot: its frame and first lines
+     down to y=125 of a 272-high dialog, no code, no buttons, one second after the `ECHAT qr dialog` line, which
+     is printed after `qr_paint`; the sign-in then completed. Looked for by reading `qr_dialog`, `qr_paint`
+     and `qr_draw` (the dialog is common's, the box and the code drawn by `fill` at pens 0 and 1): no cause found,
+     it needs a Hatari run with shots at 0.2, 1 and 3 s (Hatari was not free); other dialogs (country, settings,
+     password) draw whole at 16 bits. Not true-colour support; the owner decides whether it matters.
+   - Alerts: each build names the other package on the wrong machine (`cpu_alert` / `cpu_cf_alert`, in
+     `ui/echat.c` already). Run only through common's `test_cpucheck`; EChat's own on the FireBee stand-in
+     (`FireBee:16`), a Falcon and an ST wait for Hatari.
+   - Tests: `make test-cf` (QEMU `cfv4e`, in CI): pq's two copies and `tg_chat_id` as ColdFire code, answers and
+     output the host's. Not run: the window or the Direct connection on the FireBee stand-in (Hatari); GEM, the
+     screen, STinG and the real speed only from a tester's FireBee and its log.
+   - 68040 (Milan040, Afterburner040): `tls_ovl.c` picks `tls060.ovl` only on `_CPU` >= 60; a patch for common
+     (`>= 40`) is written, not applied (it is common's). ARAnyM was not on the build machine and nothing was
+     installed, so the 040 run (key exchange with `tls060.ovl`, no slower than `tls.ovl`) is not made.
 
 No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
 

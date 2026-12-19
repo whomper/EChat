@@ -29,6 +29,11 @@ listed under [Limits](#limits).
     whatever number its system gives the processor. Not yet tried on a
     Vampire; its screens' chunky 8-bit modes are an ordinary 256-colour
     screen to EChat.
+- A **FireBee** has a package of its own, `echat-x.y-firebee.zip`, with the
+  same file names: its `ECHAT.PRG` is ColdFire code and its `TLS.OVL` the
+  ColdFire build. Each program tells you if it is the wrong package for the
+  machine. Tested so far only as code under an emulator of the ColdFire, not
+  yet on a FireBee.
 - A screen **640 pixels wide** or more: ST high, a TT or Falcon mode, or
   a graphics card. Monochrome, 4, 16 and 256 colours and true colour all
   work.
