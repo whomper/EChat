@@ -5,9 +5,11 @@
 #   make                   binary/TGBENCH.TOS, and the Atari build (atari/Makefile:
 #                          build/atari/TGNET.TOS, the adapter's rig); needs m68k-linux-gnu-gcc
 #   make test              the host tests (gcc only)
+#   make test-cf           the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee)
 #   make check060          ECHAT.PRG without the 64-bit mulu.l/divu.l a 68060 traps (needs the cross compiler)
 #   make itest             the adapter against tests/standin's stand-in DC
-#   make dist              dist/: each file and echat-<version>.zip
+#   make firebee           build/cf/ECHAT.PRG, the FireBee's (ColdFire)
+#   make dist              dist/: echat-<version>.zip and echat-<version>-firebee.zip
 #   make help              binary/ECHAT.HYP, the guide (HCP=/path/to/hcp)
 CC ?= gcc
 SAN = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra
@@ -67,13 +69,24 @@ DIST    := build/atari/ECHAT.PRG $(COMMON)/tlsovl/tls.ovl $(COMMON)/tlsovl/tls06
            $(COMMON)/picovl/pic.ovl binary/ECHAT.HYP binary/ECHAT.REF
 ICONS   := icons/ECHAT.RSC icons/ECHATNV.RSC icons/ECHAT.ICN icons/ECHATMK.ICN
 lc = $(shell basename $(1) | tr A-Z a-z)
-dist: all help
+# the FireBee's package (decided 22 Nov 2026: native, a zip of its own, the same file names): ECHAT.PRG as
+# ColdFire code (tools/mkcf.py: common's mkfirebee.py's rules over atari/Makefile's), TLS.OVL as common's
+# tlsfb.ovl under its standard name, no PIC.OVL (pic_ovl.c never loads it where _CF_ is set: the CPU's own
+# path draws photos, and the FireBee has no DSP) and no tls060.ovl
+firebee: atari
+	python3 -I tools/mkcf.py build/cf/ECHAT.PRG
+FBDIST  := build/cf/ECHAT.PRG $(COMMON)/tlsovl/tlsfb.ovl binary/ECHAT.HYP binary/ECHAT.REF
+dist: all help firebee
 	rm -rf dist
-	mkdir -p dist/zip/icons
+	mkdir -p dist/zip/icons dist/fb/icons
 	$(foreach f,$(DIST),cp $(f) dist/zip/$(call lc,$(f)) &&) true
 	$(foreach f,$(ICONS),cp $(f) dist/zip/icons/$(call lc,$(f)) &&) true
 	cd dist/zip && zip -q -9 -X -r ../echat-$(VERSION_STR).zip .
-	rm -rf dist/zip
+	$(foreach f,$(FBDIST),cp $(f) dist/fb/$(call lc,$(f)) &&) true
+	mv dist/fb/tlsfb.ovl dist/fb/tls.ovl
+	$(foreach f,$(ICONS),cp $(f) dist/fb/icons/$(call lc,$(f)) &&) true
+	cd dist/fb && zip -q -9 -X -r ../echat-$(VERSION_STR)-firebee.zip .
+	rm -rf dist/zip dist/fb
 
 # ---- Telegram: the TL tables from the pinned schema ----
 $(TG)/tl_gen.c $(TG)/tl_gen.h: $(TGT)/tlgen.py $(TGT)/tl-subset.txt $(TG)/schema/PIN $(TG)/schema/telegram_api.tl $(TG)/schema/mtproto_api.tl
@@ -167,6 +180,11 @@ test-log:
 
 test: test-net test-tl test-mtp test-log
 
+# the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
+# (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
+test-cf:
+	$(MAKE) -C tests/coldfire
+
 # what a 68060 may not run (needs the cross compiler, so not in `make test`): ECHAT.PRG's objects
 # without a 64-bit mulu.l/divu.l (but the 68030's pq copy, which mtp.c runs only on a 68030 or a
 # 68080), no libgcc member, no MOVEP, NatFeats off by default (tools/check060.py)
@@ -174,8 +192,8 @@ check060: atari
 	python3 -I tools/check060.py
 
 clean:
-	rm -rf $(B)/test_* $(B)/bear $(B)/*.bin $(B)/*.txt $(B)/*.hex $(B)/mtplive binary dist
+	rm -rf $(B)/test_* $(B)/bear $(B)/*.bin $(B)/*.txt $(B)/*.hex $(B)/mtplive $(B)/cf binary dist
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari itest test check060 test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari firebee itest test test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
