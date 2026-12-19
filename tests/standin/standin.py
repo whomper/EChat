@@ -242,6 +242,18 @@ AD_HE = ("\u05d7\u05dc\u05e7\u05d9\u05dd \u05dc-Falcon 030",
          "\u05dc\u05e2\u05e8\u05d5\u05e5",
          "\u05de\u05e4\u05e8\u05e1\u05dd: Atari Parts \u05d1\u05e2\"\u05de",
          "\u05de\u05de\u05d5\u05de\u05df")
+# links (t.me names, invites): public names of chats and people, some of whom the account has no dialog with,
+# an invite to a group it is not in (joining it puts it in its list), and what a public channel it only
+# looks at shows (PREVIEW)
+EXTRA_PEOPLE = [(2501, "Bo", "Stevens"), (2502, "Atari", "Hacker")]
+PUBLIC_CHANNEL = (4003, "Atari Forum")
+USERNAMES = {"falcon_news": ("c", 4001), "club_notices": ("c", 4002), "ann_levi": ("u", 2001),
+             "atari_forum": ("c", 4003), "bo_stevens": ("u", 2501), "atari_hacker": ("u", 2502)}
+INVITE = ("AbCdEf123456", 5001, "Atari Hackers", "A group for people who hack their Ataris.", 12)
+PREVIEW = {("c", 4003): [(30, 0, False, 120, "Welcome to the forum", 0), (31, 0, False, 60, "New files this week", 0)]}
+# what the stand-in answers to a message starting "links": links of every kind in one message (the window rig's)
+LINKS_REPLY = ("Links: t.me/falcon_news/14 and t.me/+AbCdEf123456, @atari_forum, see (http://example.com/page).")
+JOINED_CHATS = set()    # invites joined (importChatInvite)
 # many(n): the account's list made long (the paging's tests): n quiet chats of made-up people, each older
 # than the last, and a pen pal's chat of LONG_N messages (the history's paging); many(0) takes them out
 MANY_PEOPLE = {}
@@ -394,6 +406,9 @@ def chat_gone(kind, pid):
 
 
 def restore_chats():
+    for key in list(JOINED_CHATS):
+        HISTORY.pop(key, None)
+    JOINED_CHATS.clear()
     for (kind, pid), (msgs, pinned, muted) in GONE.items():
         HISTORY[(kind, pid)] = msgs
         if pinned:
@@ -431,10 +446,10 @@ def vec(items):
     return i32(C["vector"]) + i32(len(items)) + b"".join(items)
 
 
-def channel_obj(pid, title, admin, now):
-    """a broadcast channel (flags.5) with its access hash (13); one the account runs carries its
-    admin_rights (14: chatAdminRights, post_messages and edit_messages)"""
-    return (i32(C["channel"]) + i32(1 << 5 | 1 << 13 | (1 << 14 if admin else 0)) + i32(0) + i64(pid) +
+def channel_obj(pid, title, admin, now, mega=False):
+    """a broadcast channel (flags.5; a megagroup, flags.8, when mega) with its access hash (13); one the
+    account runs carries its admin_rights (14: chatAdminRights, post_messages and edit_messages)"""
+    return (i32(C["channel"]) + i32((1 << 8 if mega else 1 << 5) | 1 << 13 | (1 << 14 if admin else 0)) + i32(0) + i64(pid) +
             i64(pid * 31) + tlbytes(title.encode()) + i32(C["chatPhotoEmpty"]) + i32(now - 86400) +
             (i32(0x5fb224d5) + i32(1 << 1 | 1 << 2) if admin else b""))
 
@@ -457,6 +472,8 @@ def chats_and_users(me, keys=()):
              i32(4) + i32(now - 86400) + i32(1),
              channel_obj(CHANNEL[0], CHANNEL[1], False, now),
              channel_obj(ADMIN_CHANNEL[0], ADMIN_CHANNEL[1], True, now)]
+    if ("c", INVITE[1]) in HISTORY:     # the invite's group, once joined
+        chats.append(channel_obj(INVITE[1], INVITE[2], False, now, True))
     users = [user_obj(*p) for p in PEOPLE] + [user_obj(me["id"], me["first"], me["last"], "", True)]
     users += [user_obj(pid, *MANY_PEOPLE[pid]) for kind, pid in keys if kind == "u" and pid in MANY_PEOPLE]
     return chats, users
@@ -902,7 +919,7 @@ class Session:
                 self.dc.calls.append(("dropped",))
                 self.drop = True
                 return
-            whole = HISTORY.get((kind, pid), [])
+            whole = HISTORY.get((kind, pid)) or PREVIEW.get((kind, pid), [])
             # Telegram's: newest first, from the first message before offset_id (0: the newest), moved by
             # add_offset (negative: that many newer ones first), limit of them
             desc = whole[::-1]
@@ -1035,6 +1052,45 @@ class Session:
             if ("c", pid) in HISTORY:
                 chat_gone("c", pid)
             self.result(mid, i32(0x74ae4240) + vec([]) + vec([]) + vec([]) + i32(int(time.time())) + i32(0))
+        elif cid == 0x725afbbc:         # contacts.resolveUsername
+            fl = r.int()
+            name = r.bytes().decode()
+            if fl & 1:
+                r.bytes()
+            self.dc.calls.append(("resolve", name))
+            hit = USERNAMES.get(name)
+            if not hit:
+                self.error(mid, 400, "USERNAME_NOT_OCCUPIED")
+                return
+            kind, pid = hit
+            now = int(time.time())
+            if kind == "u":
+                nm = next(p for p in PEOPLE + EXTRA_PEOPLE if p[0] == pid)
+                chats, users = [], [user_obj(*nm)]
+            else:
+                title = {4001: CHANNEL[1], 4002: ADMIN_CHANNEL[1], 4003: PUBLIC_CHANNEL[1]}[pid]
+                chats, users = [channel_obj(pid, title, pid == 4002, now)], []
+            self.result(mid, i32(0x7f077ad9) + peer_obj(kind, pid) + vec(chats) + vec(users))
+        elif cid in (0x3eadb1bb, 0xde91436e):   # messages.checkChatInvite, messages.importChatInvite
+            token = r.bytes().decode()
+            self.dc.calls.append(("invite" if cid == 0x3eadb1bb else "join", token))
+            if token != INVITE[0]:
+                self.error(mid, 400, "INVITE_HASH_EXPIRED")
+                return
+            now = int(time.time())
+            if cid == 0xde91436e:
+                if ("c", INVITE[1]) in JOINED_CHATS:
+                    self.error(mid, 400, "USER_ALREADY_PARTICIPANT")
+                    return
+                with self.dc.lock:
+                    JOINED_CHATS.add(("c", INVITE[1]))
+                    HISTORY[("c", INVITE[1])] = [(1, 2001, False, 5, "Welcome to Atari Hackers", 0)]
+                self.result(mid, i32(0x445663a7) + i32(0x74ae4240) + vec([]) + vec([]) + vec([]) + i32(now) + i32(0))
+            elif ("c", INVITE[1]) in JOINED_CHATS:
+                self.result(mid, i32(0x5a686d7c) + channel_obj(INVITE[1], INVITE[2], False, now, True))
+            else:
+                self.result(mid, i32(0x5c9d3702) + i32(1 << 3 | 1 << 5) + tlbytes(INVITE[2].encode()) +
+                            tlbytes(INVITE[3].encode()) + i32(0x2331b22d) + i64(0) + i32(INVITE[4]) + i32(0))
         elif cid == 0xe5bfffcd:         # auth.exportAuthorization: for another DC of this account
             phone = self.dc.signed.get(self.kid)
             to = r.int()
@@ -1325,7 +1381,7 @@ class Session:
         with self.dc.lock:
             NEXT_ID[0] += 1
             nid = NEXT_ID[0]
-            reply = "Got it: " + text[:40]
+            reply = LINKS_REPLY if text.startswith("links") else "Got it: " + text[:40]
             HISTORY.setdefault(("u", pid), []).append((nid, pid, False, 0, reply, 0))
             phone = self.dc.signed.get(self.kid)
             if phone:

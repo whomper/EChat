@@ -833,6 +833,122 @@ def run_chats(work, spec, transport):
     return r.ok
 
 
+def link_xy(r, prefix):
+    """where the link that starts with prefix is (the window's latest "ECHAT link at" line for it): a point in it"""
+    for l in reversed(r.lines()):
+        if l.startswith("ECHAT link at "):
+            f = l.split(None, 6)
+            if len(f) > 6 and f[6].startswith(prefix):
+                return int(f[3]) + 4, int(f[4]) + 8
+    return None
+
+
+def open_ann(r):
+    """Ann's chat, from wherever the keys are: the list's first row, then the one below (the pinned club first)"""
+    r.key(TAB)
+    for _ in range(12):
+        r.key(UP)
+    r.key(DOWN)
+    r.key(RETURN)
+    r.expect(r.wait(lambda l: l.startswith("ECHAT open") and "u2001" in l, 20), "Ann's chat opened")
+    time.sleep(2)
+
+
+def run_links(work, spec, transport):
+    """Links in messages (DESIGN 5.1): Ann's answer holds a t.me link to a message of Falcon News, an invite, @name
+    and a web address, drawn underlined; a click on the first opens the channel at that message, on the invite
+    offers Join (joined, the group opens, in the list), on @name opens a public channel that isn't in the
+    list, on the web address the alert that says where it leads; and the pane is the same as drawn whole"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-links")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    print("ECHATT on %s, %s to the stand-in: links" % (r.m.describe(), transport))
+    # Ann's chat as the stand-in made it, not as the runs before this one left it (a photo sent to her, her
+    # answers: a picture still being decoded would change the pane's pixels between the two shots)
+    ann_all = standin.HISTORY[("u", 2001)]
+    standin.HISTORY[("u", 2001)] = [m for m in ann_all if m[0] <= 11]
+    r.start()
+    before = len(standin.DCS.calls)
+    try:
+        sign_in_quick(r)
+        r.key(TAB)
+        r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open") and "u2001" in l, 20), "Ann's chat opened")
+        r.type("links")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " in " in l and "Links: t.me" in l, 30),
+                 "her answer with the links")
+        time.sleep(3)
+        r.shot("l1-links")
+        pane = [l for l in r.lines() if l.startswith("ECHAT pane ")]
+        for want in ("hidden", "shown"):
+            r.cmd("hatari-event keydown 29")
+            r.key(SCAN["s"], shift=True)
+            r.cmd("hatari-event keyup 29")
+            r.wait(lambda l: l == "ECHAT list " + want, 20)
+        time.sleep(3)
+        r.shot("l1b-redrawn")
+        if pane:
+            from PIL import Image, ImageChops
+            px_, ty_, pw_, th_ = (int(v) for v in pane[-1].split()[2:6])
+            a = Image.open(os.path.join(r.shots, "l1-links.png")).convert("RGB")
+            b = Image.open(os.path.join(r.shots, "l1b-redrawn.png")).convert("RGB")
+            box = (px_, ty_, px_ + pw_, ty_ + th_)
+            h = ImageChops.difference(a.crop(box), b.crop(box)).convert("L").histogram()
+            r.expect(sum(h) - h[0] == 0, "the pane with the links as drawn, the same as drawn whole (%d pixels differ)" %
+                     (sum(h) - h[0]))
+        png = os.path.join(r.shots, "l1-links.png")
+        pts = {k: link_xy(r, k) for k in ("t.me/falcon_news", "t.me/+AbCd", "@atari_forum", "http://example.com")}
+        r.expect(all(pts.values()), "the four links drawn: %s" % pts)
+        if not all(pts.values()):
+            return r.ok
+        # 1. a link to a message of a channel
+        r.click(*pts["t.me/falcon_news"], png)
+        r.expect(r.wait(lambda l: l == "ECHAT link chat s4001 14", 30), "t.me/falcon_news/14 opened Falcon News at 14")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg 14 "), 30), "its message 14 came")
+        time.sleep(3)
+        r.shot("l2-message-link")
+        # 2. an invite: its preview, Join (the default)
+        open_ann(r)
+        r.click(*pts["t.me/+AbCd"], png)
+        r.expect(r.wait(lambda l: l == "ECHAT link invite Atari Hackers", 30), "the invite's preview")
+        time.sleep(1)
+        r.shot("l3-invite")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT link join", 20), "Join")
+        r.expect(r.wait(lambda l: l == "ECHAT link chat s5001 -", 30), "the group joined, its chat opened")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg 1 "), 30), "its welcome came")
+        time.sleep(3)
+        r.shot("l4-joined")
+        # 3. @name: a public channel that isn't in the list
+        open_ann(r)
+        r.click(*pts["@atari_forum"], png)
+        r.expect(r.wait(lambda l: l == "ECHAT link chat s4003 -", 30), "@atari_forum opened a channel not in the list")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg 31 "), 30), "its posts came")
+        time.sleep(3)
+        r.shot("l5-public")
+        # 4. a web address: where it leads, in the alert (Esc: its last button)
+        open_ann(r)
+        r.click(*pts["http://example.com"], png)
+        r.expect(r.wait(lambda l: l == "ECHAT link followed 0", 20), "a web address is no chat's")
+        time.sleep(1)
+        r.shot("l6-web")
+        r.key(ESC)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ad alert "), 20), "the alert that says where it leads")
+        calls = [c[:2] for c in standin.DCS.calls[before:] if c[0] in ("resolve", "invite", "join")]
+        r.expect(calls == [("resolve", "falcon_news"), ("invite", "AbCdEf123456"), ("join", "AbCdEf123456"),
+                           ("invite", "AbCdEf123456"), ("resolve", "atari_forum")], "the stand-in's calls: %s" % calls)
+    finally:
+        r.stop()
+        standin.restore_chats()
+        standin.HISTORY[("u", 2001)] = ann_all + [m for m in standin.HISTORY[("u", 2001)] if m[0] > 11]
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def run_pw(work, spec, transport):
     """a two-step verification's account (the stand-in's 99966 X 9yyy numbers): its password typed, the check's
     dialog with the family's progress bar and [ Stop ] (DESIGN 3.4, 5.4); Stop ends the check and the
@@ -892,7 +1008,7 @@ def log_ok(work, spec):
     import check_log
     out = os.path.join(work, spec.replace(":", "-") + "-ECHAT.LOG")
     with open(out, "wb") as f:
-        for kind in ("standin", "standin-qr", "standin-pw", "standin-chats"):
+        for kind in ("standin", "standin-qr", "standin-pw", "standin-chats", "standin-links"):
             p = machines.ci_path(os.path.join(work, spec.replace(":", "-") + "-" + kind, "hd"), "echat.log")
             if os.path.exists(p):
                 f.write(open(p, "rb").read())
@@ -914,6 +1030,7 @@ def main():
     specs = sys.argv[2:] or ["Falcon-4"]
     bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport) &
                                     run_pw(sys.argv[1], s, transport) & run_chats(sys.argv[1], s, transport) &
+                                    run_links(sys.argv[1], s, transport) &
                                     log_ok(sys.argv[1], s))]
     print("window with the stand-in: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
     sys.exit(1 if bad else 0)

@@ -47,6 +47,8 @@ typedef struct {
 	int n, max;
 	int64_t now;			/* Unix time, for a mute's end (the adapter sets it) */
 	TG_PAGE page;			/* the last chat-list answer read */
+	char last_kind;			/* the peer the last single Chat or Peer read named (tg_read_chat, tg_read_peer) */
+	uint64_t last_id;
 } TG_PEERS;
 
 int tg_peers_init(TG_PEERS *ps, int max);
@@ -171,5 +173,14 @@ int tg_job_begin(TG_JOB *j, int what, const uint8_t *data, size_t len, uint8_t *
 int tg_job_step(TG_JOB *j, TG_PEERS *ps, void (*chat)(void *u, const ECN_CHAT *c),
 		void (*msg)(void *u, const TG_MSG *m), void *u);
 void tg_job_free(TG_JOB *j);
+
+/* one Chat read into the table (a ChatInvite's, a ResolvedPeer's): its kind and id in ps->last_kind
+   and last_id; 0, or -1 when it doesn't fit */
+int tg_read_chat(TG_PEERS *ps, TLR *r);
+/* one Peer: 'u', 'g' or 's' (a channel) and its id; 0, or -1 */
+int tg_read_peer(TLR *r, char *kind, uint64_t *id);
+/* a peer of the table as a chat-list row (no time, no preview), as the list gives it; 0, or -1 when
+   the table doesn't know it */
+int tg_peer_row(TG_PEERS *ps, char kind, uint64_t id, ECN_CHAT *row);
 
 #endif

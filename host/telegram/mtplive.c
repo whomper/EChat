@@ -195,7 +195,7 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
-static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked, out_asked, out_seen, phone_after_out, photo_sent, sent_shown, ops_asked, gone_seen;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
+static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked, out_asked, out_seen, phone_after_out, photo_sent, sent_shown, ops_asked, gone_seen, link_step, link_seen, links_ok;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 /* MTPLIVE_PAGING=1 (the stand-in's long list, standin.many()): the chat list paged to its end, the
    channels (one read-only, one the account runs) and the pen pal's long chat paged to its start */
@@ -408,6 +408,10 @@ static int run(const char *what, unsigned long limit_ms)
 				printf("  gone   %s\n", ev.msg.chat);
 				gone_seen++;
 				listed = ms_now();
+			} else if (ev.type == ECN_EV_LINK) {	/* MTPLIVE_LINKS=1: links followed, one after another */
+				printf("  link   %d %s %s %s (%d) %s\n", ev.code, ev.chat.id, ev.msg.id, ev.chat.title, ev.seconds, ev.text);
+				link_seen++;
+				listed = ms_now();
 			} else if (ev.type == ECN_EV_WAIT) {	/* Telegram's pause: this run ends, nothing sent again */
 				printf("  wait   (%5lu ms): %s\n", ms_now() - t0, ev.text);
 				waited++;
@@ -536,6 +540,32 @@ static int run(const char *what, unsigned long limit_ms)
 					done = 1;
 			} else if (getenv("MTPLIVE_SETCHAT")) {
 				done = 1;
+			} else if (getenv("MTPLIVE_LINKS")) {
+				/* MTPLIVE_LINKS=1: a link to a message of a channel we are in, @name, a public channel we
+				   are not in, a name nobody has, an invite (its preview, then joined), a link that is
+				   no chat's, a private channel's message link; a call while one is on its way waits */
+				static const char *const to[] = { "https://t.me/falcon_news/14", "@ann_levi", "t.me/atari_forum",
+								  "t.me/nobody_here", "t.me/+AbCdEf123456", 0, "https://example.com/x",
+								  "t.me/c/4002/15", "t.me/c/9999/1", "t.me/addstickers/Falcons" };
+				if (link_step == 0 && t->resolve(n, to[0]) == ECN_OK)
+					link_step = 1;
+				else if (link_step > 0 && link_step < 10 && link_seen == link_step) {
+					int k;
+					link_step++;
+					if (link_step == 6)
+						k = t->join(n, "AbCdEf123456");
+					else if (link_step == 7)
+						k = t->resolve(n, to[6]) == ECN_E_NOTSUP ? ECN_OK : -1, link_seen++;
+					else if (link_step == 10)
+						k = t->resolve(n, to[9]) == ECN_E_NOTSUP ? ECN_OK : -1, link_seen++;
+					else
+						k = t->resolve(n, to[link_step - 1]);
+					if (k != ECN_OK)
+						done = 1;
+					links_ok += k == ECN_OK;
+				}
+				if (link_step >= 10 && link_seen >= 10)
+					done = 1;
 			} else if (getenv("MTPLIVE_CHATOPS") && !ops_asked) {
 				/* MTPLIVE_CHATOPS=1: Dana's history deleted for both, the club left and deleted, the
 				   read-only channel left, the other channel deleted, one-to-one chats can't be left */
@@ -662,6 +692,10 @@ int main(int argc, char **argv)
 	if (getenv("MTPLIVE_SETCHAT")) {	/* this run only sets and checks the chats' settings */
 		printf("chat settings: muted %s, pinned %s\n", muted_seen ? "seen" : "NOT seen", pinned_seen ? "seen" : "NOT seen");
 		bad = signed_in != 2 || !muted_seen || !pinned_seen;
+	}
+	if (getenv("MTPLIVE_LINKS")) {		/* this run only follows links */
+		printf("links followed: %d, %d answers\n", link_step, link_seen);
+		bad = signed_in != 2 || link_step < 10 || link_seen < 10;
 	}
 	if (getenv("MTPLIVE_CHATOPS")) {	/* this run only deletes and leaves chats */
 		printf("chats deleted and left: %d gone, the calls %s\n", gone_seen, ops_asked ? "made" : "NOT made");

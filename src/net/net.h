@@ -106,9 +106,15 @@ enum {
 					   whole, after its ECN_EV_MESSAGEs: msg.chat; ask which way
 					   (ECN_PAGE_...); code the messages it held, seconds the
 					   count asked for (fewer: the chat's start, or its newest) */
-	ECN_EV_GONE			/* a chat left or its history deleted (leave, delete_chat): msg.chat; the
+	ECN_EV_GONE,			/* a chat left or its history deleted (leave, delete_chat): msg.chat; the
 					   core takes its row out and closes it if it is open */
+	ECN_EV_LINK			/* a link followed (resolve, join): code says what it led to
+					   (ECN_LINK_...); for a chat, chat is its row (id, title, flags: not in
+					   the list, no time) and msg.id the message the link names ("" none); for an
+					   invite chat has the title and flags (id ""), hint the token join() takes,
+					   seconds its members, text its description; for none text says why */
 };
+enum { ECN_LINK_CHAT = 1, ECN_LINK_INVITE, ECN_LINK_NONE };
 enum { ECN_PAGE_NEWEST, ECN_PAGE_OLDER, ECN_PAGE_NEWER };
 
 typedef struct {
@@ -231,6 +237,12 @@ typedef struct {
 	   network has none */
 	int (*leave)(ECN *n, const char *chat);
 	int (*delete_chat)(ECN *n, const char *chat, int revoke);
+	/* a link in a message (a t.me link, an invite, @name) followed: ECN_OK and ECN_EV_LINK
+	   follows, or ECN_E_NOTSUP when it is not a link to a chat of this network's (the core then
+	   shows where it leads); join(token) joins the chat an ECN_LINK_INVITE named, and ECN_EV_LINK
+	   (ECN_LINK_CHAT) follows. NULL: the network has none */
+	int (*resolve)(ECN *n, const char *link);
+	int (*join)(ECN *n, const char *token);
 } ECN_NET;
 enum { ECN_AD_VIEW = 1, ECN_AD_CLICK = 2 };
 enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };

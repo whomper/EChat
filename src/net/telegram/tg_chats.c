@@ -40,6 +40,8 @@ TG_PEER *tg_peer(TG_PEERS *ps, char kind, uint64_t id)
 static TG_PEER *put(TG_PEERS *ps, char kind, uint64_t id)
 {
 	TG_PEER *p = tg_peer(ps, kind, id);
+	ps->last_kind = kind == 'b' ? 's' : kind;
+	ps->last_id = id;
 	if (p)
 		return p;
 	if (ps->n == ps->max)		/* full: the oldest goes (the table is a cache) */
@@ -980,4 +982,50 @@ int tg_read_dialogs(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const ECN_CHAT *
 int tg_read_history(TG_PEERS *ps, TLR *r, void (*emit)(void *u, const TG_MSG *m), void *u)
 {
 	return job_whole(TG_JOB_HISTORY, ps, r, 0, emit, u);
+}
+
+int tg_read_chat(TG_PEERS *ps, TLR *r)
+{
+	if (read_chat(ps, r))
+		return -1;
+	return 0;
+}
+
+int tg_read_peer(TLR *r, char *kind, uint64_t *id)
+{
+	TLOBJ o;
+	int f;
+	if (tl_open(&o, r, TLT_Peer))
+		return -1;
+	if (o.ctor == TLC_peerUser) {
+		*kind = 'u';
+		f = TLF_peerUser_user_id;
+	} else if (o.ctor == TLC_peerChat) {
+		*kind = 'g';
+		f = TLF_peerChat_chat_id;
+	} else {
+		*kind = 's';
+		f = TLF_peerChannel_channel_id;
+	}
+	tl_field(&o, f);
+	*id = tlr_long(r);
+	tl_took(&o);
+	return tl_close(&o);
+}
+
+int tg_peer_row(TG_PEERS *ps, char kind, uint64_t id, ECN_CHAT *row)
+{
+	TG_PEER *p = tg_peer(ps, kind, id);
+	if (!p)
+		return -1;
+	memset(row, 0, sizeof *row);
+	tg_chat_id(kind == 'b' ? 's' : kind, id, row->id);
+	strcpy(row->title, p->name);
+	if (p->kind == 'b')
+		row->flags = ECN_CHAT_CHANNEL | (p->post ? 0 : ECN_CHAT_READONLY);
+	else if (p->kind == 's')
+		row->flags = ECN_CHAT_GROUP | ECN_CHAT_SUPER;
+	else if (p->kind == 'g')
+		row->flags = ECN_CHAT_GROUP;
+	return 0;
 }

@@ -414,6 +414,26 @@ A right-click on a message opens its menu: **Reply** and **Copy text**
 (which says "Copied to the clipboard."). On a photo it starts with
 **Open photo** and ends with **Save photo as...**.
 
+### Links
+
+A web address (http:// or https://), a **t.me** link and a **@name** in
+a message are drawn underlined, in blue where the screen has colour. A
+click on one that leads to a chat opens the chat:
+
+- **t.me/name** or **@name** opens that person, group or channel, even if
+  it is not in your chat list (it is then listed at its end);
+- **t.me/name/12** (or **t.me/c/1234/12**, a link to a post of a channel
+  you are in) opens the chat at that message: it is at the top, and the
+  messages after it come as you scroll down;
+- **t.me/+code** (or **t.me/joinchat/code**) is an invite: an alert shows
+  the group or channel with its members, and **Join** joins it and opens
+  it. **Cancel** (or Esc) leaves it.
+
+EChat can't open a web address (it has no browser): a click on one says
+where it leads, with **Copy link** to put it on the clipboard. A name or
+an invite that Telegram doesn't know, or one that has run out, says so in
+an alert.
+
 ## Writing
 
 The reply line is under the chat: "> " and "Write a message..." while it

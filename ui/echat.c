@@ -311,6 +311,7 @@ typedef struct {
 	/* its bubble (DESIGN 5.1), as render_pane laid it out: its edges'
 	   x, its text's, its edge's pen and width */
 	short bx1, bx2, btx, bpen, bew;
+	char haslink;			/* its text holds a link (link_any): drawn and clicked as one */
 } MSG;
 #define MAXMSG 160
 static MSG msgs[MAXMSG];
@@ -327,6 +328,7 @@ static char older_asked[ECN_ID];	/* its older messages asked for, before this on
    on its way: newer_wait, 2 once it has come); a message that comes past
    the end that went is left out (newer_missed: asked again) */
 static short chat_start, newer_cut, newer_wait, newer_missed;
+static char jump_id[ECN_ID];		/* a link to a message: the message to show at the top (open_item_msg) */
 /* a channel's sponsored message (Telegram's terms 3.3; ECN_EV_AD): one, in
    a box after the newest post, marked "Sponsored"; told to the service once
    it has been drawn on the screen (drawn, then viewed) and when clicked */
@@ -492,6 +494,8 @@ static void quit_step(const char *what)
 }
 static void say_notice(const char *s);
 static void chat_gone(short sv, const char *id);
+static void newer_msgs(void);
+static void link_event(short sv, const ECN_EVENT *ev);
 static void chat_delete_open(void);
 static void chat_delete(short i);
 static void chat_leave(short i);
@@ -1996,6 +2000,145 @@ static void bubble_whole(short m, short top, short bot)
 	}
 }
 
+/* ---- links in messages (DESIGN 5.1): a web address (http, https), a t.me link, @name, drawn
+   underlined in blue and followed by a click. Found in the text a message's paragraph holds, on
+   the tokens the spaces make, so a link wrapped over lines is one link ---- */
+
+/* the first link in s[from..n): its span [*a, *b), 1; or 0 */
+static short link_ok(const char *t, long n)
+{
+	long k;
+	if (n > 8 && (t[0] | 0x20) == 'h' && (t[1] | 0x20) == 't' && (t[2] | 0x20) == 't' && (t[3] | 0x20) == 'p' &&
+	    (t[4] == ':' || ((t[4] | 0x20) == 's' && t[5] == ':')) && memchr(t, '/', 8))
+		return 1;
+	if (n > 5 && (t[0] | 0x20) == 't' && t[1] == '.' && (t[2] | 0x20) == 'm' && (t[3] | 0x20) == 'e' && t[4] == '/')
+		return 1;
+	if (t[0] == '@' && n >= 6 && n <= 33) {	/* @name: letters, digits, "_" */
+		for (k = 1; k < n; k++)
+			if (!((t[k] >= 'a' && t[k] <= 'z') || (t[k] >= 'A' && t[k] <= 'Z') || (t[k] >= '0' && t[k] <= '9') ||
+			      t[k] == '_'))
+				return 0;
+		return 1;
+	}
+	return 0;
+}
+
+static short link_next(const char *s, long n, long from, long *a, long *b)
+{
+	long i = from;
+	while (i < n) {
+		long st, e;
+		while (i < n && (s[i] == ' ' || (unsigned char)s[i] < 0x20))
+			i++;
+		st = i;
+		while (i < n && s[i] != ' ' && (unsigned char)s[i] >= 0x20)
+			i++;
+		e = i;
+		while (st < e && strchr("([<\"'", s[st]))	/* opening marks stay out of it */
+			st++;
+		while (e > st && strchr(".,;:!?)]>\"'", s[e - 1]))	/* and the sentence's closing ones */
+			e--;
+		if (e > st && link_ok(s + st, e - st)) {
+			*a = st;
+			*b = e;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static short link_any(const char *s, long n)
+{
+	long a, b;
+	return link_next(s, n, 0, &a, &b);
+}
+
+/* the paragraph a line is in, as tb's offsets (after its two marks: MK_ROLE and the role) */
+static void link_para(short li, long *ps, long *pe)
+{
+	long p = lines[li].off;
+	while (p > 0 && tb[p - 1] != '\n')
+		p--;
+	if (p + 1 < tlen && tb[p] == MK_ROLE)
+		p += 2;
+	*ps = p;
+	*pe = para_end(lines[li].off);
+}
+
+/* the link of line li (a message's text, left to right) that holds column col (-1: any): its
+   columns on the line [*ca, *cb) and its whole text's tb offsets [*a, *b); 1, or 0 */
+static short line_links(short li, short *ca, short *cb, short *nth, long *a, long *b)
+{
+	LINE *l = &lines[li];
+	long ps, pe, from, x, y;
+	short k = 0;
+	link_para(li, &ps, &pe);
+	for (from = ps; link_next(tb + 0, pe, from, &x, &y); from = y) {
+		long lo = x > l->off ? x : l->off, hi = y < l->off + l->len ? y : l->off + l->len;
+		if (x < ps)
+			continue;
+		if (lo < hi) {
+			if (k == *nth) {
+				*ca = (short)(lo - l->off);
+				*cb = (short)(hi - l->off);
+				*a = x;
+				*b = y;
+				(*nth)++;
+				return 1;
+			}
+			k++;
+		}
+	}
+	return 0;
+}
+
+/* a line's links drawn over its words: underlined, blue where there is colour */
+static void draw_links(short li, short x, short y, short fx)
+{
+	short ca, cb, nth = 0;
+	long a, b;
+	while (line_links(li, &ca, &cb, &nth, &a, &b)) {
+		text(x + ca * cw, y, tb + lines[li].off + ca, cb - ca, fx | 8, code_colour());
+		if (nf_on) {	/* the rigs: where it is, said again only when it moved */
+			static long last[8];
+			long sig = ((long)y << 16) | (unsigned short)(x + ca * cw);
+			if (nth <= 8 && last[nth - 1] != sig) {
+				last[nth - 1] = sig;
+				NF_LINE("ECHAT link at %d %d %d %.40s\n", x + ca * cw, y, (cb - ca) * cw, tb + lines[li].off + ca);
+			}
+		}
+	}
+}
+
+static void link_follow(const char *url);
+
+/* the link under the pointer in the chat's text: followed; 0 when there is none */
+static short link_click(short mx, short my)
+{
+	short r = row_at(my), li, m, col, ca, cb, nth = 0;
+	long a, b;
+	char url[200];
+	if (r < 0)
+		return 0;
+	li = top_line + r;
+	if (li >= nlines || (lines[li].kind & (L_TYPE | L_RTL)) != L_TEXT || (m = msg_at(lines[li].off)) < 0 ||
+	    !msgs[m].haslink)
+		return 0;
+	col = (mx - msgs[m].btx) / cw;
+	if (mx < msgs[m].btx || col >= lines[li].len)
+		return 0;
+	while (line_links(li, &ca, &cb, &nth, &a, &b))
+		if (col >= ca && col < cb) {
+			if (b - a >= (long)sizeof(url))
+				b = a + (long)sizeof(url) - 1;
+			memcpy(url, tb + a, (size_t)(b - a));
+			url[b - a] = 0;
+			link_follow(url);
+			return 1;
+		}
+	return 0;
+}
+
 /* a row of the sponsored message's box (5.1): framed, on the light grey
    of a photo's place (white with fewer colours), its words a column in;
    the box's first and last rows hold its top and bottom edges */
@@ -2224,6 +2367,8 @@ static void draw_row_in(short r, short li, short y, short col)
 			text_white(x, y, vis, n, fx, colour);
 		} else {
 			text_white(x, y, t, n, fx, colour);
+			if (m >= 0 && msgs[m].haslink && (l->kind & L_TYPE) == L_TEXT)
+				draw_links(li, x, y, fx);
 		}
 	}
 	if (l->role == 'K')	/* after the text, which may write its cells whole */
@@ -5396,6 +5541,7 @@ static void store_msg(const ECN_MSG *m)
 		g->thumb_len = (short)m->thumb_len;
 	}
 	g->text = copy;
+	g->haslink = copy && link_any(copy, (long)strlen(copy));
 	g->beg = g->end = -1;
 	pane_due = new_in = 1;
 	NF_LINE("ECHAT msg %s %s %s %s%s%s%.40s\n", g->id, m->flags & ECN_MSG_OUT ? "out" : "in",
@@ -5741,8 +5887,14 @@ static void render_pane(void)
 			;
 		top_line += into - gap;
 	}
-	if (newer_wait == 2)
+	if (jump_id[0] && (k = find_msg(jump_id)) >= 0 && msgs[k].beg >= 0) {	/* a link's message at the top */
+		for (top_line = 0; top_line < nlines - 1 && lines[top_line].off < msgs[k].beg; top_line++)
+			;
+	}
+	if (newer_wait == 2) {
 		newer_wait = 0;		/* (the newer page drawn where the user was) */
+		jump_id[0] = 0;
+	}
 	clamp_top();
 	/* a message coming at the end moves the pane up: the rows on the
 	   screen moved with it (blit_scroll), then each compared, so that only
@@ -5872,6 +6024,9 @@ static void net_event(short i, const ECN_EVENT *ev)
 		if (open)
 			delete_msg(ev->msg.id);
 		break;
+	case ECN_EV_LINK:		/* a link followed: its chat opened, an invite offered, or why not */
+		link_event(i, ev);
+		break;
 	case ECN_EV_GONE:		/* a chat left or deleted: its row out, the chat closed if it was open */
 		chat_gone(i, ev->msg.chat);
 		break;
@@ -5898,7 +6053,11 @@ static void net_event(short i, const ECN_EVENT *ev)
 			chat_start = 1;		/* fewer than asked: nothing older */
 			NF_LINE("ECHAT chat start %s %s\n", cur_id, nmsg ? msgs[0].id : "-");
 		}
+		if (jump_id[0] && ev->ask == ECN_PAGE_OLDER)
+			newer_msgs();		/* a link's message: the ones after it too */
 		if (ev->ask == ECN_PAGE_NEWER) {
+			if (!pane_due)
+				jump_id[0] = 0;
 			if (ev->code < ev->seconds) {	/* fewer than asked: the newest are in */
 				if (newer_missed)
 					newer_asked[0] = 0;	/* (one came meanwhile: asked again) */
@@ -7272,11 +7431,21 @@ static void submit(void)
 
 /* a chat chosen in the list: its messages asked for (open), the pane
    emptied until they come; marked read once they are in (net_turn) */
+static void open_item_msg(short i, const char *msg);
+
 static void open_item(short i)
+{
+	open_item_msg(i, "");
+}
+
+/* chat i opened; msg: a message to show (a link to it: the page ends at it, the newer ones come
+   as the user scrolls down), "" the newest */
+static void open_item_msg(short i, const char *msg)
 {
 	ITEM *it = &items[i];
 	short sv = it->svc;
 	int r;
+	char before[ECN_ID];
 	if (it->heading)
 		return;
 	if (reply_id[0])
@@ -7291,11 +7460,17 @@ static void open_item(short i)
 	chat_start = newer_cut = newer_wait = newer_missed = 0;
 	ad.on = ad.drawn = ad.viewed = 0;
 	newer_asked[0] = 0;
+	jump_id[0] = before[0] = 0;
+	if (msg[0] && atol(msg) > 0) {
+		snprintf(before, sizeof(before), "%ld", atol(msg) + 1);	/* the page ends at it */
+		strlcpy_(jump_id, msg, sizeof(jump_id));
+		newer_cut = 1;
+	}
 	strlcpy_(chat_title, it->label, sizeof(chat_title));
 	clear_text();
 	NF_LINE("ECHAT open %s %s%s%s\n", svc[sv].net->name, cur_id, cur_channel ? " channel" : "",
 		cur_readonly ? " readonly" : "");
-	r = svc[sv].acct ? svc[sv].net->open(svc[sv].acct, it->id, "", 40) : ECN_E_STATE;
+	r = svc[sv].acct ? svc[sv].net->open(svc[sv].acct, it->id, before, 40) : ECN_E_STATE;
 	begin_message('X', 0);
 	if (r == ECN_OK)
 		append("Loading...", 10);
@@ -7324,25 +7499,19 @@ static void older_msgs(void)
 		NF_LINE("ECHAT older %s %s\n", cur_id, msgs[0].id);
 }
 
-/* a click on the sponsored message: told to the service (terms 3.3),
-   then where it leads, which EChat can't open (no browser): in an alert,
-   with Copy link (the family's clipboard) */
-static void ad_click(void)
+/* where a link leads, which EChat can't open (no browser): in an alert, the link in lines of 30
+   (an alert's, the alert's own marks left out), with Copy link (the family's clipboard) */
+static void show_link(const char *title, const char *url)
 {
 	char t[ECN_NAME + 200], u[200];
 	short i, k = 0, b;
-	if (!ad.on || cur_svc < 0 || !svc[cur_svc].acct)
-		return;
-	if (svc[cur_svc].net->ad && svc[cur_svc].net->ad(svc[cur_svc].acct, cur_id, ad.id, ECN_AD_CLICK) == ECN_OK)
-		NF_LINE("ECHAT ad clicked %s\n", ad.id);
-	/* the link in lines of 30 (an alert's), the alert's own marks left out */
-	for (i = 0; ad.url[i] && k < (short)sizeof(u) - 2; i++) {
+	for (i = 0; url[i] && k < (short)sizeof(u) - 2; i++) {
 		if (i && i % 30 == 0)
 			u[k++] = '|';
-		u[k++] = strchr("|[]", ad.url[i]) ? ' ' : ad.url[i];
+		u[k++] = strchr("|[]", url[i]) ? ' ' : url[i];
 	}
 	u[k] = 0;
-	snprintf(t, sizeof(t), "%s", ad.title[0] ? ad.title : "Sponsored");
+	snprintf(t, sizeof(t), "%s", title[0] ? title : "Link");
 	for (i = 0; t[i]; i++)
 		if (strchr("|[]", t[i]))
 			t[i] = ' ';
@@ -7350,8 +7519,34 @@ static void ad_click(void)
 	b = alert(2, "[1][%.30s|EChat can't open links. It goes to:|%s][Copy link| OK ]", t, u[0] ? u : "-");
 	NF_LINE("ECHAT ad alert %d\n", b);
 	if (b == 1)
-		say_notice(clip_put(ad.url, strlen(ad.url)) ? "Copied to the clipboard." : "Not copied");
+		say_notice(clip_put(url, strlen(url)) ? "Copied to the clipboard." : "Not copied");
 	dirty |= D_ALL;
+}
+
+/* a click on the sponsored message: told to the service (terms 3.3),
+   then where it leads */
+static void ad_click(void)
+{
+	if (!ad.on || cur_svc < 0 || !svc[cur_svc].acct)
+		return;
+	if (svc[cur_svc].net->ad && svc[cur_svc].net->ad(svc[cur_svc].acct, cur_id, ad.id, ECN_AD_CLICK) == ECN_OK)
+		NF_LINE("ECHAT ad clicked %s\n", ad.id);
+	show_link(ad.title[0] ? ad.title : "Sponsored", ad.url);
+}
+
+/* a link clicked in a message (DESIGN 5.1): the open chat's service follows a link to a chat (a t.me
+   name, an invite, @name): ECN_EV_LINK comes back; any other goes to show_link's alert */
+static void link_follow(const char *url)
+{
+	const ECN_NET *net = cur_svc >= 0 ? svc[cur_svc].net : 0;
+	int r = ECN_E_NOTSUP;
+	if (net && svc[cur_svc].acct && net->resolve)
+		r = net->resolve(svc[cur_svc].acct, url);
+	NF_LINE("ECHAT link followed %d\n", r == ECN_OK);
+	if (r == ECN_E_NOTSUP)
+		show_link("Link", url);
+	else if (r != ECN_OK)
+		say_notice("Not now");
 }
 
 /* scrolled down to the end of what is kept, its newest end gone: the
@@ -8070,6 +8265,52 @@ static void chat_set_open(short what)
 		chat_set(i, what);
 }
 
+/* ---- a link's answer (ECN_EV_LINK): a chat is opened (put in the list when it isn't there), an invite
+   shown with its members and Join, a refusal said in an alert ---- */
+static void link_event(short sv, const ECN_EVENT *ev)
+{
+	char t[sizeof(ev->text) + 8], title[ECN_NAME + 8], about[96];
+	if (ev->code == ECN_LINK_CHAT) {
+		short k = find_item(sv, ev->chat.id);
+		if (k < 0) {
+			take_chat(sv, &ev->chat);
+			k = find_item(sv, ev->chat.id);
+		}
+		NF_LINE("ECHAT link chat %s %s\n", ev->chat.id, ev->msg.id[0] ? ev->msg.id : "-");
+		if (k >= 0)
+			open_item_msg(k, ev->msg.id);
+		return;
+	}
+	to_atari(ev->text, t, sizeof(t), 0);
+	if (ev->code == ECN_LINK_INVITE) {
+		short b;
+		to_atari(ev->chat.title, title, sizeof(title), 0);
+		to_atari(ev->text, about, sizeof(about) - 1, 0);
+		about[sizeof(about) - 1] = 0;
+		about[60] = 0;
+		for (b = 0; title[b]; b++)
+			if (strchr("|[]", title[b]))
+				title[b] = ' ';
+		for (b = 0; about[b]; b++)
+			if (strchr("|[]\n", about[b]))
+				about[b] = ' ';
+		NF_LINE("ECHAT link invite %s\n", ev->chat.title);
+		flush_dirty();
+		b = alert(1, "[2][%.30s|%s, %d members.|%s][Join|Cancel]", title,
+			  ev->chat.flags & ECN_CHAT_CHANNEL ? "Channel" : "Group", ev->seconds, about);
+		if (b == 1 && svc[sv].acct && svc[sv].net->join && svc[sv].net->join(svc[sv].acct, ev->hint) == ECN_OK)
+			NF_LINE("ECHAT link join\n");
+		else if (b == 1)
+			say_notice("Not joined");
+		dirty |= D_ALL;
+		return;
+	}
+	NF_LINE("ECHAT link none\n");
+	flush_dirty();
+	alert(1, "[1][%s][ OK ]", t[0] ? t : "That link leads nowhere.");
+	dirty |= D_ALL;
+}
+
 /* ---- Delete chat and Leave (DESIGN 5.2): both ask first, and the service does the rest; its
    answer (ECN_EV_GONE) takes the row out ---- */
 
@@ -8671,6 +8912,8 @@ static void handle_click(short mx, short my)
 		ad_click();	/* the sponsored message's box or its button */
 		return;
 	}
+	if (link_click(mx, my))
+		return;		/* a link in a message (5.1) */
 	if (row_at(my) >= 0 && top_line + row_at(my) < nlines &&
 	    (lines[top_line + row_at(my)].kind & L_TYPE) == L_PHOTO) {
 		short m = msg_hit(mx, my);

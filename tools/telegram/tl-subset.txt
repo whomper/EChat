@@ -81,3 +81,8 @@ messages.toggleDialogPin
 messages.deleteHistory
 messages.deleteChatUser
 channels.leaveChannel
+
+# a link followed: a name resolved, an invite checked and joined
+contacts.resolveUsername
+messages.checkChatInvite
+messages.importChatInvite
