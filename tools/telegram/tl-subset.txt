@@ -76,3 +76,17 @@ messages.clickSponsoredMessage
 # a chat's settings: mute, pin
 account.updateNotifySettings
 messages.toggleDialogPin
+
+# a chat's history deleted, a group or channel left
+messages.deleteHistory
+messages.deleteChatUser
+channels.leaveChannel
+
+# a link followed: a name resolved, an invite checked and joined
+contacts.resolveUsername
+messages.checkChatInvite
+messages.importChatInvite
+channels.joinChannel
+
+# the find dialog: people, groups and channels by name
+contacts.search

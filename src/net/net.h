@@ -102,11 +102,22 @@ enum {
 	ECN_EV_AD,			/* a sponsored message for a channel (Telegram's terms 3.3), to
 					   show after its newest post marked "Sponsored": msg.chat,
 					   msg.id (the adapter's, for ad()), ad */
-	ECN_EV_PAGE			/* a page of a chat's messages (open, open_newer) has come
+	ECN_EV_PAGE,			/* a page of a chat's messages (open, open_newer) has come
 					   whole, after its ECN_EV_MESSAGEs: msg.chat; ask which way
 					   (ECN_PAGE_...); code the messages it held, seconds the
 					   count asked for (fewer: the chat's start, or its newest) */
+	ECN_EV_GONE,			/* a chat left or its history deleted (leave, delete_chat): msg.chat; the
+					   core takes its row out and closes it if it is open */
+	ECN_EV_LINK,			/* a link followed (resolve, join): code says what it led to
+					   (ECN_LINK_...); for a chat, chat is its row (id, title, flags: not in
+					   the list, no time) and msg.id the message the link names ("" none); for an
+					   invite chat has the title and flags (id ""), hint the token join() takes,
+					   seconds its members, text its description; for none text says why */
+	ECN_EV_FOUND,			/* a result of search(): chat is its row (id, title, flags; a person's flags
+					   have no GROUP or CHANNEL); code 1: one of the account's own chats */
+	ECN_EV_FOUND_END		/* the search is answered: all its results came before this */
 };
+enum { ECN_LINK_CHAT = 1, ECN_LINK_INVITE, ECN_LINK_NONE };
 enum { ECN_PAGE_NEWEST, ECN_PAGE_OLDER, ECN_PAGE_NEWER };
 
 typedef struct {
@@ -120,7 +131,9 @@ typedef struct {
 /* CHANNEL: a broadcast channel (its posts have no sender of their own);
    READONLY: the account can't write in it (a channel it doesn't run) */
 enum { ECN_CHAT_GROUP = 1, ECN_CHAT_PINNED = 2, ECN_CHAT_MUTED = 4, ECN_CHAT_ONLINE = 8, ECN_CHAT_CHANNEL = 16,
-       ECN_CHAT_READONLY = 32 };
+       ECN_CHAT_READONLY = 32, ECN_CHAT_SUPER = 64 };
+/* SUPER: a group that is a channel in the network's own terms (Telegram's supergroup): the account
+   leaves it as it leaves a channel, and deleting it is leaving it */
 
 typedef struct {
 	char chat[ECN_ID], id[ECN_ID], reply_to[ECN_ID];
@@ -221,6 +234,23 @@ typedef struct {
 	   once) or clicked (ECN_AD_CLICK): told to the network, as its terms
 	   ask; NULL: the network has none */
 	int (*ad)(ECN *n, const char *chat, const char *id, int what);
+	/* a group, supergroup or channel left; a chat's history deleted from the account's list
+	   (revoke: for the other side too, where the network lets it: a one-to-one chat), a group
+	   left first. The answer is ECN_EV_GONE, or ECN_EV_ERROR with the network's words; NULL: the
+	   network has none */
+	int (*leave)(ECN *n, const char *chat);
+	int (*delete_chat)(ECN *n, const char *chat, int revoke);
+	/* a link in a message (a t.me link, an invite, @name) followed: ECN_OK and ECN_EV_LINK
+	   follows, or ECN_E_NOTSUP when it is not a link to a chat of this network's (the core then
+	   shows where it leads); join(token) joins the chat an ECN_LINK_INVITE named, and ECN_EV_LINK
+	   (ECN_LINK_CHAT) follows; a chat id (a public channel or group not joined: the chat of a link or a
+	   search result) is joined the same way. NULL: the network has none */
+	int (*resolve)(ECN *n, const char *link);
+	int (*join)(ECN *n, const char *token);
+	/* people, groups and channels whose names start with q (3 characters or more, UTF-8): ECN_EV_FOUND
+	   for each, then ECN_EV_FOUND_END; a search asked while another is on its way takes its place (the
+	   first's answer is dropped). NULL: the network has none */
+	int (*search)(ECN *n, const char *q);
 } ECN_NET;
 enum { ECN_AD_VIEW = 1, ECN_AD_CLICK = 2 };
 enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };

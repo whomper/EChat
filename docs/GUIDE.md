@@ -308,6 +308,20 @@ same way. They are greyed while the service
 can't mute or pin; when it refuses, a notice says "Not muted" or "Not
 pinned".
 
+**Delete chat...** (in the same menus) takes a chat out of your list and
+its messages out of your account, after asking: Cancel is the default.
+For a one-to-one chat the box has a tick, **Also delete for** the other
+person, which takes their copy of the messages too. For a group you
+leave it first, and its messages go; for a supergroup or channel the item
+reads **Leave and delete...**. The row goes from the list, and the chat
+closes if it was open. A chat the service refuses to delete stays, with
+a notice.
+
+**Leave...** is for a group or a channel: it asks first (Cancel is the
+default), and the group or channel goes from your list, its messages no
+more coming; you may join it again where it lets you. It is greyed in a
+one-to-one chat.
+
 ### New messages
 
 A new message in a chat that isn't on show (another chat is open, or
@@ -386,7 +400,8 @@ The chat's name is at the top, with "group" at the right for a group and
 In a channel, Telegram shows sponsored messages, and EChat shows them as
 Telegram requires: one in a framed box after the newest post, marked
 **Sponsored**, with its sponsor, its words, its button and, in grey, who
-it is from. A click on it says where it leads; EChat can't open links,
+it is from. Hebrew in it reads right to left, as in the messages: its
+lines right-aligned in the box. A click on it says where it leads; EChat can't open links,
 so the alert shows the link, with **Copy link** to put it on the
 clipboard. Groups and one-to-one chats have none.
 
@@ -415,6 +430,42 @@ lower half of the chat (a page up or down).
 A right-click on a message opens its menu: **Reply** and **Copy text**
 (which says "Copied to the clipboard."). On a photo it starts with
 **Open photo** and ends with **Save photo as...**.
+
+### Finding people, groups and channels
+
+**Chat > Find people and groups...** (Shift+^F) opens a box with a field
+and a list. Your own chats whose names hold what you type are listed at
+once, as you type. When you stop typing for half a second, and have
+typed three letters or more, EChat asks Telegram, and what it finds is
+added below your chats, each marked **person**, **group** or **channel**.
+**Return**, a double click or **Open** opens the chat in the list's row
+(one that is not in your list yet is put at its end); **Esc** empties the
+field, and **Esc** again, **Undo** or **Cancel** closes the box.
+
+### Links
+
+A web address (http:// or https://), a **t.me** link and a **@name** in
+a message are drawn underlined, in blue where the screen has colour. A
+click on one that leads to a chat opens the chat:
+
+- **t.me/name** or **@name** opens that person, group or channel, even if
+  it is not in your chat list (it is then listed at its end);
+- **t.me/name/12** (or **t.me/c/1234/12**, a link to a post of a channel
+  you are in) opens the chat at that message: it is at the top, and the
+  messages after it come as you scroll down;
+- **t.me/+code** (or **t.me/joinchat/code**) is an invite: an alert shows
+  the group or channel with its members, and **Join** joins it and opens
+  it. **Cancel** (or Esc) leaves it.
+
+A group or channel that is not in your list (found by **@name**, a
+link or **Find people and groups...**) first asks **Join** it or **Look**:
+Look opens it to read, Join (the default) joins it, and it is then in
+your list.
+
+EChat can't open a web address (it has no browser): a click on one says
+where it leads, with **Copy link** to put it on the clipboard. A name or
+an invite that Telegram doesn't know, or one that has run out, says so in
+an alert.
 
 ## Writing
 
@@ -455,16 +506,17 @@ steps so the window stays usable. On a Falcon the DSP decodes ordinary
 (baseline) JPEGs and, with PIC.OVL, shares the dithering.
 
 - **Esc** (or **Undo**) stops the photos: the one being fetched or made
-  ready, and those waiting for their turn. Their boxes stay grey until
-  the chat is opened again.
+  ready, and those waiting for their turn. Their boxes say "Photo not
+  loaded" until the chat is opened again.
 - A **progressive JPEG** is shown **blurred** for now: EChat draws it
   from each 8 by 8 block's average colour.
-- A photo that can't be fetched or read stays a grey box with a cross
-  over it, and a grey notice at the top right says why, in the service's
-  words, or "The photo didn't come" or "Not enough memory for the
-  photo".
-- While the photo comes, its box shows the tiny preview the service
-  sends with the message, enlarged and blurred, in place of the grey.
+- A photo that can't be fetched or read stays a grey box saying "Photo
+  not loaded" (a box too small for the words has a cross over it), and
+  a grey notice at the top right says why, in the service's words, or
+  "The photo didn't come" or "Not enough memory for the photo".
+- While the photo comes, its box says "Loading the photo..." (in a
+  narrow box "Loading..."), until the tiny preview the service sends
+  with the message comes, shown enlarged and blurred, then the photo.
 
 EChat keeps the eight photos shown last in memory, and lets them go when
 you open another chat.
@@ -617,7 +669,7 @@ EChat shows and types Hebrew as every AERA program does.
 | Return | send what you typed; with the list's frame on a chat, open that chat |
 | Shift+Return | a new line in the message |
 | Tab, Shift+Tab | the keys to the chat list and back to the reply line |
-| Insert | the menu of the framed chat (else the open one): Open, Mark as read, Mute, Pin to top |
+| Insert | the menu of the framed chat (else the open one): Open, Mark as read, Mute, Pin to top, Delete chat, Leave |
 | Shift+^S | hide or show the chat list (View > Hide chat list) |
 | ^T | send a photo (File > Send photo...) |
 | ^S | save the viewer's photo (File > Save photo as...); with no photo open, nothing |
@@ -629,6 +681,7 @@ EChat shows and types Hebrew as every AERA program does.
 | Shift+Delete | empty the reply line |
 | ^R | reply to their newest message (Chat > Reply) |
 | ^M | mark the open chat as read (Chat > Mark as read) |
+| Shift+^F | Chat > Find people and groups... |
 | Esc | stop what the service is doing and the photos; drop the reply while the line is empty; give the keys back from the list; close the photo viewer. It never empties the reply line (Shift+Delete does) |
 | Undo | stop what the service is doing and the photos |
 | ^C ^X ^V | copy, cut, paste in the reply line |

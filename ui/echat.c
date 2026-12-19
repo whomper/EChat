@@ -70,6 +70,7 @@ static char nf_buf[256];
 #include "net.h"
 #include "echat_host.h"
 #include "country.h"
+#include "find.h"
 #include "qr.h"
 #include "qrdraw.h"
 #include "pic.h"
@@ -259,6 +260,7 @@ typedef struct {
 	short unread;
 	char pinned, muted, group;
 	char channel, readonly;		/* a broadcast channel; one the account can't write in */
+	char sup;			/* a supergroup (net.h's ECN_CHAT_SUPER): left as a channel is */
 	char noticed;			/* told (bell, BGEM.NG) since it was last read (5.6) */
 	char heading;			/* 0: EChat's list has no date headings (ClaudeST's code keeps the test) */
 	char changed;			/* taken since the list was last put in order (resort) */
@@ -310,6 +312,7 @@ typedef struct {
 	/* its bubble (DESIGN 5.1), as render_pane laid it out: its edges'
 	   x, its text's, its edge's pen and width */
 	short bx1, bx2, btx, bpen, bew;
+	char haslink;			/* its text holds a link (link_any): drawn and clicked as one */
 } MSG;
 #define MAXMSG 160
 static MSG msgs[MAXMSG];
@@ -326,6 +329,7 @@ static char older_asked[ECN_ID];	/* its older messages asked for, before this on
    on its way: newer_wait, 2 once it has come); a message that comes past
    the end that went is left out (newer_missed: asked again) */
 static short chat_start, newer_cut, newer_wait, newer_missed;
+static char jump_id[ECN_ID];		/* a link to a message: the message to show at the top (open_item_msg) */
 /* a channel's sponsored message (Telegram's terms 3.3; ECN_EV_AD): one, in
    a box after the newest post, marked "Sponsored"; told to the service once
    it has been drawn on the screen (drawn, then viewed) and when clicked */
@@ -490,6 +494,14 @@ static void quit_step(const char *what)
 	conn_log("EChat", " -- quit: ", what, (long)strlen(what));
 }
 static void say_notice(const char *s);
+static void chat_gone(short sv, const char *id);
+static void newer_msgs(void);
+static void link_event(short sv, const ECN_EVENT *ev);
+static void chat_delete_open(void);
+static void chat_delete(short i);
+static void chat_leave(short i);
+static void chat_leave_open(void);
+static void find_dialog(void);
 static char *put_num(char *p, u16 v);
 
 /* ------------------------------------------------------------------ */
@@ -500,7 +512,8 @@ static char *put_num(char *p, u16 v);
    an item with nothing behind it yet is left out, not shown dead) */
 enum {
 	C_NONE, C_ABOUT, C_QUIT, C_COPY, C_PASTE, C_FONT, C_HELP, C_KEYS, C_SET, C_SIDEBAR, C_LOG,
-	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH, C_CLOSE, C_NEXTWIN, C_CUT
+	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH, C_CLOSE, C_NEXTWIN, C_CUT,
+	C_DELETE, C_LEAVE, C_FIND
 };
 
 /* the menu bar, built by the AERA programs' shared builder
@@ -544,6 +557,11 @@ static const MBAR_ITEM m_chat[] = {
 	{ "Mark as read", "^M", C_READ },
 	{ "Mute", 0, C_MUTE },
 	{ "Pin to top", 0, C_PIN },
+	{ "-", 0, 0 },
+	{ "Delete chat...", 0, C_DELETE },
+	{ "Leave...", 0, C_LEAVE },
+	{ "-", 0, 0 },
+	{ "Find people and groups...", "\x01^F", C_FIND },
 	{ 0, 0, 0 }
 };
 static const MBAR_ITEM m_opts[] = {
@@ -1986,6 +2004,145 @@ static void bubble_whole(short m, short top, short bot)
 	}
 }
 
+/* ---- links in messages (DESIGN 5.1): a web address (http, https), a t.me link, @name, drawn
+   underlined in blue and followed by a click. Found in the text a message's paragraph holds, on
+   the tokens the spaces make, so a link wrapped over lines is one link ---- */
+
+/* the first link in s[from..n): its span [*a, *b), 1; or 0 */
+static short link_ok(const char *t, long n)
+{
+	long k;
+	if (n > 8 && (t[0] | 0x20) == 'h' && (t[1] | 0x20) == 't' && (t[2] | 0x20) == 't' && (t[3] | 0x20) == 'p' &&
+	    (t[4] == ':' || ((t[4] | 0x20) == 's' && t[5] == ':')) && memchr(t, '/', 8))
+		return 1;
+	if (n > 5 && (t[0] | 0x20) == 't' && t[1] == '.' && (t[2] | 0x20) == 'm' && (t[3] | 0x20) == 'e' && t[4] == '/')
+		return 1;
+	if (t[0] == '@' && n >= 6 && n <= 33) {	/* @name: letters, digits, "_" */
+		for (k = 1; k < n; k++)
+			if (!((t[k] >= 'a' && t[k] <= 'z') || (t[k] >= 'A' && t[k] <= 'Z') || (t[k] >= '0' && t[k] <= '9') ||
+			      t[k] == '_'))
+				return 0;
+		return 1;
+	}
+	return 0;
+}
+
+static short link_next(const char *s, long n, long from, long *a, long *b)
+{
+	long i = from;
+	while (i < n) {
+		long st, e;
+		while (i < n && (s[i] == ' ' || (unsigned char)s[i] < 0x20))
+			i++;
+		st = i;
+		while (i < n && s[i] != ' ' && (unsigned char)s[i] >= 0x20)
+			i++;
+		e = i;
+		while (st < e && strchr("([<\"'", s[st]))	/* opening marks stay out of it */
+			st++;
+		while (e > st && strchr(".,;:!?)]>\"'", s[e - 1]))	/* and the sentence's closing ones */
+			e--;
+		if (e > st && link_ok(s + st, e - st)) {
+			*a = st;
+			*b = e;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static short link_any(const char *s, long n)
+{
+	long a, b;
+	return link_next(s, n, 0, &a, &b);
+}
+
+/* the paragraph a line is in, as tb's offsets (after its two marks: MK_ROLE and the role) */
+static void link_para(short li, long *ps, long *pe)
+{
+	long p = lines[li].off;
+	while (p > 0 && tb[p - 1] != '\n')
+		p--;
+	if (p + 1 < tlen && tb[p] == MK_ROLE)
+		p += 2;
+	*ps = p;
+	*pe = para_end(lines[li].off);
+}
+
+/* the link of line li (a message's text, left to right) that holds column col (-1: any): its
+   columns on the line [*ca, *cb) and its whole text's tb offsets [*a, *b); 1, or 0 */
+static short line_links(short li, short *ca, short *cb, short *nth, long *a, long *b)
+{
+	LINE *l = &lines[li];
+	long ps, pe, from, x, y;
+	short k = 0;
+	link_para(li, &ps, &pe);
+	for (from = ps; link_next(tb + 0, pe, from, &x, &y); from = y) {
+		long lo = x > l->off ? x : l->off, hi = y < l->off + l->len ? y : l->off + l->len;
+		if (x < ps)
+			continue;
+		if (lo < hi) {
+			if (k == *nth) {
+				*ca = (short)(lo - l->off);
+				*cb = (short)(hi - l->off);
+				*a = x;
+				*b = y;
+				(*nth)++;
+				return 1;
+			}
+			k++;
+		}
+	}
+	return 0;
+}
+
+/* a line's links drawn over its words: underlined, blue where there is colour */
+static void draw_links(short li, short x, short y, short fx)
+{
+	short ca, cb, nth = 0;
+	long a, b;
+	while (line_links(li, &ca, &cb, &nth, &a, &b)) {
+		text(x + ca * cw, y, tb + lines[li].off + ca, cb - ca, fx | 8, code_colour());
+		if (nf_on) {	/* the rigs: where it is, said again only when it moved */
+			static long last[8];
+			long sig = ((long)y << 16) | (unsigned short)(x + ca * cw);
+			if (nth <= 8 && last[nth - 1] != sig) {
+				last[nth - 1] = sig;
+				NF_LINE("ECHAT link at %d %d %d %.40s\n", x + ca * cw, y, (cb - ca) * cw, tb + lines[li].off + ca);
+			}
+		}
+	}
+}
+
+static void link_follow(const char *url);
+
+/* the link under the pointer in the chat's text: followed; 0 when there is none */
+static short link_click(short mx, short my)
+{
+	short r = row_at(my), li, m, col, ca, cb, nth = 0;
+	long a, b;
+	char url[200];
+	if (r < 0)
+		return 0;
+	li = top_line + r;
+	if (li >= nlines || (lines[li].kind & (L_TYPE | L_RTL)) != L_TEXT || (m = msg_at(lines[li].off)) < 0 ||
+	    !msgs[m].haslink)
+		return 0;
+	col = (mx - msgs[m].btx) / cw;
+	if (mx < msgs[m].btx || col >= lines[li].len)
+		return 0;
+	while (line_links(li, &ca, &cb, &nth, &a, &b))
+		if (col >= ca && col < cb) {
+			if (b - a >= (long)sizeof(url))
+				b = a + (long)sizeof(url) - 1;
+			memcpy(url, tb + a, (size_t)(b - a));
+			url[b - a] = 0;
+			link_follow(url);
+			return 1;
+		}
+	return 0;
+}
+
 /* a row of the sponsored message's box (5.1): framed, on the light grey
    of a photo's place (white with fewer colours), its words a column in;
    the box's first and last rows hold its top and bottom edges */
@@ -2005,8 +2162,34 @@ static void draw_ad_row(short li, short y)
 		line(x1, y2, x2, y2, 1);
 	if (n > cols - TIMEW - 3)
 		n = cols - TIMEW - 3;
-	if (n > 0)
-		text(tx + cw, y, tb + l->off, n, type == L_BOLD ? 1 : type == L_GREY ? 2 : 0, 1);
+	if (n > BIDI_MAX)
+		n = BIDI_MAX;
+	if (n > 0) {
+		/* Hebrew as a message's words (bidi.c): a right-to-left line in
+		   display order, right-aligned in the box; the button's brackets
+		   stay as the window's words go, its name inside them in its own
+		   order (decided 16 Dec 2026) */
+		static char vis[BIDI_MAX];
+		const char *t = tb + l->off;
+		short x = tx + cw, fx = type == L_BOLD ? 1 : type == L_GREY ? 2 : 0, rtl = (l->kind & L_RTL) != 0;
+		if (type == L_BOLD && n == l->len && n > 4 && t[0] == '[' && t[1] == ' ' && t[n - 2] == ' ' && t[n - 1] == ']' &&
+		    bidi_has_rtl(t + 2, n - 4)) {
+			vis[0] = '[';
+			vis[1] = ' ';
+			bidi_visual(t + 2, n - 4, bidi_is_rtl(t + 2, n - 4), vis + 2);
+			vis[n - 2] = ' ';
+			vis[n - 1] = ']';
+			t = vis;
+		} else if (rtl || bidi_has_rtl(t, n)) {
+			bidi_visual(t, n, rtl, vis);
+			t = vis;
+			if (rtl) {
+				x = tx + cw + (cols - TIMEW - 3 - n) * cw;
+				NF_LINE("ECHAT ad rtl %d %d\n", x + n * cw, y);	/* (the rig's check: its right end) */
+			}
+		}
+		text(x, y, t, n, fx, 1);
+	}
 	if (!ad.drawn && ad.on) {
 		ad.drawn = 1;	/* (told to the service after the drawing: net_turn) */
 		NF_LINE("ECHAT ad shown %s\n", ad.id);
@@ -2188,6 +2371,8 @@ static void draw_row_in(short r, short li, short y, short col)
 			text_white(x, y, vis, n, fx, colour);
 		} else {
 			text_white(x, y, t, n, fx, colour);
+			if (m >= 0 && msgs[m].haslink && (l->kind & L_TYPE) == L_TEXT)
+				draw_links(li, x, y, fx);
 		}
 	}
 	if (l->role == 'K')	/* after the text, which may write its cells whole */
@@ -2830,6 +3015,11 @@ static void draw_input(void)
 		n = strlen(r);
 		if (n > maxn)
 			n = maxn;
+		if (n <= BIDI_MAX && bidi_has_rtl(r, n)) {	/* a Hebrew name in display order */
+			static char vis[BIDI_MAX];
+			bidi_visual(r, n, 0, vis);
+			memcpy(r, vis, (size_t)n);
+		}
 		grey_text(on_byte(x1 + cw / 2, x1), ry + 2, r, n);
 		reply_x0 = on_byte(x1 + cw / 2, x1) + (n + 1) * cw;
 		text(reply_x0, ry + 2, "x", 1, 1, 1);
@@ -3353,6 +3543,7 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	it->group = (c->flags & ECN_CHAT_GROUP) != 0;
 	it->channel = (c->flags & ECN_CHAT_CHANNEL) != 0;
 	it->readonly = (c->flags & ECN_CHAT_READONLY) != 0;
+	it->sup = (c->flags & ECN_CHAT_SUPER) != 0;
 	it->heading = 0;
 	it->changed = 1;
 	NF_LINE("ECHAT row %s %s %d %s\n", svc[sv].net->name, it->id, it->unread, it->label);
@@ -4200,7 +4391,7 @@ static void ph_job(void *arg)
 	free(pens);
 	if (e && ph_in.id[0] == 'v')
 		viewer_ready(ok);
-	else if (ok && e)
+	else if (e)	/* (a failed one too: its box's words) */
 		ph_rows_dirty(ph_in.id[0] == 't' && ph_in.id[1] == ':' ? ph_in.id + 2 : ph_in.id);
 }
 
@@ -4460,6 +4651,14 @@ static void viewer_open(short m)
 	   lower case, the guidelines' 6.6) */
 	when_text(g->time, t, sizeof(t), 1);
 	snprintf(v_title, sizeof(v_title), " EChat - Photo: %s, %s ", g->from[0] ? g->from : "You", t);
+	{	/* a Hebrew name in display order (the AES draws the title as it is) */
+		short n = (short)strlen(v_title);
+		if (n <= BIDI_MAX && bidi_has_rtl(v_title, n)) {
+			static char vis[BIDI_MAX];
+			bidi_visual(v_title, n, 0, vis);
+			memcpy(v_title, vis, (size_t)n);
+		}
+	}
 	{
 		const char *f = g->from[0] ? g->from : "mine";
 		short k, n = 0;
@@ -4986,7 +5185,37 @@ static struct {
 	short iy1, iy2;			/* the inside's rows, -1: none yet */
 	PHOTO *p;			/* its picture (top: the picture's first row), else 0: grey */
 	short top, h, cx1, cx2;
+	short lab;			/* grey: its label (photo_label: 1 loading, 2 not loaded) */
 } ph_pend;
+static short ph_lab;			/* draw_photo_row: the label of the grey it adds (ph_add) */
+
+/* the words in a photo's box with no picture in it yet (5.1, decided 16
+   Dec 2026): "Loading the photo...", or "Loading..." in a narrower box,
+   nothing in one narrower still; "Photo not loaded" once it failed or
+   was stopped (lab 2), else nothing. Centred, dark grey on the light
+   grey, black in mono on a white piece of the dots (no text over a
+   pattern). Drawn with the box's grey, where its rows are drawn: only
+   when the box is drawn */
+static short photo_label(short x, short w, short top, short h, short iy1, short iy2, short lab)
+{
+	const char *t = lab == 2 ? "Photo not loaded" : "Loading the photo...";
+	short n = (short)strlen(t), lx, ly = top + 1 + (h - ch) / 2;
+	if (lab != 1 && lab != 2)
+		return 0;
+	if (n * cw > w - 8 && lab == 1) {
+		t = "Loading...";
+		n = 10;
+	}
+	if (n * cw > w - 8 || h < ch + 2)
+		return 0;
+	if (ly > iy2 || ly + ch - 1 < iy1)
+		return 1;
+	lx = on_byte(x + 1 + (w - n * cw) / 2, x + 1);
+	if (ncolors < 16)
+		fill(lx - 4, ly, lx + n * cw + 3, ly + ch - 1, 0);
+	text(lx, ly, t, n, 0, ncolors >= 16 ? tos_pen[9] : 1);
+	return 1;
+}
 
 static void ph_flush(void)
 {
@@ -5033,6 +5262,8 @@ static void ph_flush(void)
 		vc_fint = 1;
 		vc_fcol = 1;
 	}
+	if (!ph_pend.p)
+		photo_label(ph_pend.x, ph_pend.w, ph_pend.top, ph_pend.h, ph_pend.iy1, ph_pend.iy2, ph_pend.lab);
 }
 
 /* this row's part of the box (sides y1..y2, inside iy1..iy2, -1 none;
@@ -5056,12 +5287,15 @@ static void ph_add(short x, short w, short y1, short y2, short iy1, short iy2, P
 		ph_pend.h = h;
 		ph_pend.cx1 = cx1;
 		ph_pend.cx2 = cx2;
+		ph_pend.lab = p ? 0 : ph_lab;
 	}
 	ph_pend.y2 = y2;
 	if (iy1 >= 0) {
 		if (ph_pend.iy1 < 0)
 			ph_pend.iy1 = iy1;
 		ph_pend.iy2 = iy2;
+		if (!p)
+			ph_pend.lab = ph_lab;
 	}
 }
 
@@ -5132,6 +5366,7 @@ static void draw_photo_row(short li, short y)
 			p = t;
 		}
 	}
+	ph_lab = p->st == PH_READY && p->form ? 0 : p->st == PH_FAILED || p->st == PH_STOPPED ? 2 : 1;
 	if (ph_defer && p->st != PH_FAILED) {
 		/* pending, drawn with the box's next rows (ph_flush) */
 		if (p->st == PH_READY && p->form) {
@@ -5209,8 +5444,11 @@ static void draw_photo_row(short li, short y)
 		vc_fint = 1;
 		vc_fcol = 1;
 	}
-	if (p->st == PH_FAILED && p->id[0] != 't') {
-		/* a failed one crossed: each diagonal's part in this row */
+	if (!(p->st == PH_READY && p->form) && photo_label(x, w, top, h, iy1, iy2, ph_lab))
+		;		/* its words in place of the cross */
+	else if (p->st == PH_FAILED && p->id[0] != 't') {
+		/* a failed one crossed (a box too small for its words): each
+		   diagonal's part in this row */
 		short yy;
 		for (yy = iy1; yy <= iy2; yy++) {
 			short dx = (short)((long)(yy - top - 1) * (w - 1) / (h > 1 ? h - 1 : 1));
@@ -5307,6 +5545,7 @@ static void store_msg(const ECN_MSG *m)
 		g->thumb_len = (short)m->thumb_len;
 	}
 	g->text = copy;
+	g->haslink = copy && link_any(copy, (long)strlen(copy));
 	g->beg = g->end = -1;
 	pane_due = new_in = 1;
 	NF_LINE("ECHAT msg %s %s %s %s%s%s%.40s\n", g->id, m->flags & ECN_MSG_OUT ? "out" : "in",
@@ -5652,8 +5891,14 @@ static void render_pane(void)
 			;
 		top_line += into - gap;
 	}
-	if (newer_wait == 2)
+	if (jump_id[0] && (k = find_msg(jump_id)) >= 0 && msgs[k].beg >= 0) {	/* a link's message at the top */
+		for (top_line = 0; top_line < nlines - 1 && lines[top_line].off < msgs[k].beg; top_line++)
+			;
+	}
+	if (newer_wait == 2) {
 		newer_wait = 0;		/* (the newer page drawn where the user was) */
+		jump_id[0] = 0;
+	}
 	clamp_top();
 	/* a message coming at the end moves the pane up: the rows on the
 	   screen moved with it (blit_scroll), then each compared, so that only
@@ -5783,6 +6028,28 @@ static void net_event(short i, const ECN_EVENT *ev)
 		if (open)
 			delete_msg(ev->msg.id);
 		break;
+	case ECN_EV_LINK:		/* a link followed: its chat opened, an invite offered, or why not */
+		link_event(i, ev);
+		break;
+	case ECN_EV_FOUND: {		/* a result of the find dialog's search, if it is open */
+		FIND_ROW fr;
+		memset(&fr, 0, sizeof(fr));
+		strlcpy_(fr.id, ev->chat.id, sizeof(fr.id));
+		strlcpy_(fr.title8, ev->chat.title, sizeof(fr.title8));
+		to_atari(ev->chat.title, fr.label, sizeof(fr.label), 0);
+		fr.svc = i;
+		fr.flags = ev->chat.flags;
+		fr.kind = ev->chat.flags & ECN_CHAT_CHANNEL ? FIND_CHANNEL : ev->chat.flags & ECN_CHAT_GROUP ? FIND_GROUP : FIND_PERSON;
+		fr.mine = ev->code;
+		find_add(&fr);
+		break;
+	}
+	case ECN_EV_FOUND_END:
+		find_done();
+		break;
+	case ECN_EV_GONE:		/* a chat left or deleted: its row out, the chat closed if it was open */
+		chat_gone(i, ev->msg.chat);
+		break;
 	case ECN_EV_AD:			/* the open channel's sponsored message: one, after its newest post */
 		if (!open || !cur_channel || ad.on)
 			break;
@@ -5806,7 +6073,11 @@ static void net_event(short i, const ECN_EVENT *ev)
 			chat_start = 1;		/* fewer than asked: nothing older */
 			NF_LINE("ECHAT chat start %s %s\n", cur_id, nmsg ? msgs[0].id : "-");
 		}
+		if (jump_id[0] && ev->ask == ECN_PAGE_OLDER)
+			newer_msgs();		/* a link's message: the ones after it too */
 		if (ev->ask == ECN_PAGE_NEWER) {
+			if (!pane_due)
+				jump_id[0] = 0;
 			if (ev->code < ev->seconds) {	/* fewer than asked: the newest are in */
 				if (newer_missed)
 					newer_asked[0] = 0;	/* (one came meanwhile: asked again) */
@@ -7180,11 +7451,21 @@ static void submit(void)
 
 /* a chat chosen in the list: its messages asked for (open), the pane
    emptied until they come; marked read once they are in (net_turn) */
+static void open_item_msg(short i, const char *msg);
+
 static void open_item(short i)
+{
+	open_item_msg(i, "");
+}
+
+/* chat i opened; msg: a message to show (a link to it: the page ends at it, the newer ones come
+   as the user scrolls down), "" the newest */
+static void open_item_msg(short i, const char *msg)
 {
 	ITEM *it = &items[i];
 	short sv = it->svc;
 	int r;
+	char before[ECN_ID];
 	if (it->heading)
 		return;
 	if (reply_id[0])
@@ -7199,11 +7480,17 @@ static void open_item(short i)
 	chat_start = newer_cut = newer_wait = newer_missed = 0;
 	ad.on = ad.drawn = ad.viewed = 0;
 	newer_asked[0] = 0;
+	jump_id[0] = before[0] = 0;
+	if (msg[0] && atol(msg) > 0) {
+		snprintf(before, sizeof(before), "%ld", atol(msg) + 1);	/* the page ends at it */
+		strlcpy_(jump_id, msg, sizeof(jump_id));
+		newer_cut = 1;
+	}
 	strlcpy_(chat_title, it->label, sizeof(chat_title));
 	clear_text();
 	NF_LINE("ECHAT open %s %s%s%s\n", svc[sv].net->name, cur_id, cur_channel ? " channel" : "",
 		cur_readonly ? " readonly" : "");
-	r = svc[sv].acct ? svc[sv].net->open(svc[sv].acct, it->id, "", 40) : ECN_E_STATE;
+	r = svc[sv].acct ? svc[sv].net->open(svc[sv].acct, it->id, before, 40) : ECN_E_STATE;
 	begin_message('X', 0);
 	if (r == ECN_OK)
 		append("Loading...", 10);
@@ -7232,25 +7519,19 @@ static void older_msgs(void)
 		NF_LINE("ECHAT older %s %s\n", cur_id, msgs[0].id);
 }
 
-/* a click on the sponsored message: told to the service (terms 3.3),
-   then where it leads, which EChat can't open (no browser): in an alert,
-   with Copy link (the family's clipboard) */
-static void ad_click(void)
+/* where a link leads, which EChat can't open (no browser): in an alert, the link in lines of 30
+   (an alert's, the alert's own marks left out), with Copy link (the family's clipboard) */
+static void show_link(const char *title, const char *url)
 {
 	char t[ECN_NAME + 200], u[200];
 	short i, k = 0, b;
-	if (!ad.on || cur_svc < 0 || !svc[cur_svc].acct)
-		return;
-	if (svc[cur_svc].net->ad && svc[cur_svc].net->ad(svc[cur_svc].acct, cur_id, ad.id, ECN_AD_CLICK) == ECN_OK)
-		NF_LINE("ECHAT ad clicked %s\n", ad.id);
-	/* the link in lines of 30 (an alert's), the alert's own marks left out */
-	for (i = 0; ad.url[i] && k < (short)sizeof(u) - 2; i++) {
+	for (i = 0; url[i] && k < (short)sizeof(u) - 2; i++) {
 		if (i && i % 30 == 0)
 			u[k++] = '|';
-		u[k++] = strchr("|[]", ad.url[i]) ? ' ' : ad.url[i];
+		u[k++] = strchr("|[]", url[i]) ? ' ' : url[i];
 	}
 	u[k] = 0;
-	snprintf(t, sizeof(t), "%s", ad.title[0] ? ad.title : "Sponsored");
+	snprintf(t, sizeof(t), "%s", title[0] ? title : "Link");
 	for (i = 0; t[i]; i++)
 		if (strchr("|[]", t[i]))
 			t[i] = ' ';
@@ -7258,8 +7539,34 @@ static void ad_click(void)
 	b = alert(2, "[1][%.30s|EChat can't open links. It goes to:|%s][Copy link| OK ]", t, u[0] ? u : "-");
 	NF_LINE("ECHAT ad alert %d\n", b);
 	if (b == 1)
-		say_notice(clip_put(ad.url, strlen(ad.url)) ? "Copied to the clipboard." : "Not copied");
+		say_notice(clip_put(url, strlen(url)) ? "Copied to the clipboard." : "Not copied");
 	dirty |= D_ALL;
+}
+
+/* a click on the sponsored message: told to the service (terms 3.3),
+   then where it leads */
+static void ad_click(void)
+{
+	if (!ad.on || cur_svc < 0 || !svc[cur_svc].acct)
+		return;
+	if (svc[cur_svc].net->ad && svc[cur_svc].net->ad(svc[cur_svc].acct, cur_id, ad.id, ECN_AD_CLICK) == ECN_OK)
+		NF_LINE("ECHAT ad clicked %s\n", ad.id);
+	show_link(ad.title[0] ? ad.title : "Sponsored", ad.url);
+}
+
+/* a link clicked in a message (DESIGN 5.1): the open chat's service follows a link to a chat (a t.me
+   name, an invite, @name): ECN_EV_LINK comes back; any other goes to show_link's alert */
+static void link_follow(const char *url)
+{
+	const ECN_NET *net = cur_svc >= 0 ? svc[cur_svc].net : 0;
+	int r = ECN_E_NOTSUP;
+	if (net && svc[cur_svc].acct && net->resolve)
+		r = net->resolve(svc[cur_svc].acct, url);
+	NF_LINE("ECHAT link followed %d\n", r == ECN_OK);
+	if (r == ECN_E_NOTSUP)
+		show_link("Link", url);
+	else if (r != ECN_OK)
+		say_notice("Not now");
 }
 
 /* scrolled down to the end of what is kept, its newest end gone: the
@@ -7900,8 +8207,10 @@ static void chat_set(short i, short what)
    greyed while the service has no set_chat */
 static void context_menu(short i, short x, short y)
 {
-	static const char *chat_menu[4];
+	static const char *chat_menu[6];
 	short r, y0, y1, can = svc[items[i].svc].acct && svc[items[i].svc].net->set_chat;
+	short can_del = svc[items[i].svc].acct && svc[items[i].svc].net->delete_chat;
+	short can_lv = svc[items[i].svc].acct && svc[items[i].svc].net->leave && (items[i].group || items[i].channel);
 
 	(void)y;
 	if (items[i].heading)
@@ -7920,10 +8229,14 @@ static void context_menu(short i, short x, short y)
 	chat_menu[2] = items[i].muted ? (can ? "\x08" "Mute" : "~\x08" "Mute") : can ? "Mute" : "~Mute";
 	chat_menu[3] = items[i].pinned ? (can ? "\x08" "Pin to top" : "~\x08" "Pin to top") :
 		       can ? "Pin to top" : "~Pin to top";
+	/* Delete chat..., and Leave... where it is a group or a channel (DESIGN 5.2): greyed while
+	   the service can't; a supergroup or channel is left to be deleted */
+	chat_menu[4] = !can_del ? "~Delete chat..." : items[i].channel || items[i].sup ? "Leave and delete..." : "Delete chat...";
+	chat_menu[5] = !can_lv ? "~Leave..." : items[i].channel ? "Leave channel..." : "Leave group...";
 	NF_LINE("ECHAT chat menu %s %s\n", items[i].id, can ? "can mute" : "can't mute");
 	list_hold++;			/* its rows stay where they are */
 	set_menu_target(i);		/* highlight the item before the menu opens */
-	r = menu_popup(x, y1, y0, chat_menu, 4);
+	r = menu_popup(x, y1, y0, chat_menu, 6);
 	set_menu_target(-1);
 	list_hold--;
 	if (r == 0)
@@ -7934,6 +8247,10 @@ static void context_menu(short i, short x, short y)
 		chat_set(i, ECN_SET_MUTE);
 	else if (r == 3)
 		chat_set(i, ECN_SET_PIN);
+	else if (r == 4)
+		chat_delete(i);
+	else if (r == 5)
+		chat_leave(i);
 }
 
 /* the Chat menu's Mute and Pin to top: ticked as the open chat is,
@@ -7942,7 +8259,7 @@ static void chat_menu_update(void)
 {
 	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
 	short can = i >= 0 && svc[cur_svc].acct && svc[cur_svc].net->set_chat;
-	short om = mbar_object(&mb, C_MUTE), op = mbar_object(&mb, C_PIN);
+	short om = mbar_object(&mb, C_MUTE), op = mbar_object(&mb, C_PIN), od, ol;
 	if (om >= 0) {
 		menu_ienable(mb.tree, om, can);
 		menu_icheck(mb.tree, om, i >= 0 && items[i].muted);
@@ -7951,6 +8268,13 @@ static void chat_menu_update(void)
 		menu_ienable(mb.tree, op, can);
 		menu_icheck(mb.tree, op, i >= 0 && items[i].pinned);
 	}
+	od = mbar_object(&mb, C_DELETE);
+	ol = mbar_object(&mb, C_LEAVE);
+	if (od >= 0)
+		menu_ienable(mb.tree, od, i >= 0 && svc[cur_svc].acct && svc[cur_svc].net->delete_chat);
+	if (ol >= 0)
+		menu_ienable(mb.tree, ol, i >= 0 && svc[cur_svc].acct && svc[cur_svc].net->leave &&
+			     (items[i].group || items[i].channel));
 }
 
 /* Chat > Mute, Chat > Pin to top: the open chat */
@@ -7959,6 +8283,361 @@ static void chat_set_open(short what)
 	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
 	if (i >= 0)
 		chat_set(i, what);
+}
+
+/* a group or channel that isn't in the list (a link's, a search result): Join it or just look. 1: Join
+   was asked of the service (its answer, a chat to open, comes as ECN_EV_LINK); else 0, and it is opened to
+   look at */
+static char joining[ECN_ID];
+static short joined_invite;		/* an invite's Join asked: the chat that answers is ours, not to be asked about */		/* the chat Join was asked for: its answer opens it without asking again */
+
+static short ask_join(short sv, const ECN_CHAT *c)
+{
+	char nm[ECN_NAME], t[ECN_NAME];
+	short b, i;
+	if (!(c->flags & (ECN_CHAT_GROUP | ECN_CHAT_CHANNEL)) || !svc[sv].acct || !svc[sv].net->join ||
+	    !strcmp(joining, c->id))
+		return 0;
+	if (joined_invite) {
+		joined_invite = 0;
+		return 0;
+	}
+	to_atari(c->title, t, sizeof(t), 0);
+	for (i = 0; t[i]; i++)
+		if (strchr("|[]", t[i]))
+			t[i] = ' ';
+	snprintf(nm, sizeof(nm), "%s", t);
+	NF_LINE("ECHAT ask join %s\n", c->id);
+	flush_dirty();
+	b = alert(1, "[2][%.30s|%s you are not in.|Join it, or just look?][Join|Look]", nm,
+		  c->flags & ECN_CHAT_CHANNEL ? "A channel" : "A group");
+	dirty |= D_ALL;
+	if (b != 1 || svc[sv].net->join(svc[sv].acct, c->id) != ECN_OK)
+		return 0;
+	strlcpy_(joining, c->id, sizeof(joining));
+	NF_LINE("ECHAT join %s\n", c->id);
+	return 1;
+}
+
+/* ---- a link's answer (ECN_EV_LINK): a chat is opened (put in the list when it isn't there), an invite
+   shown with its members and Join, a refusal said in an alert ---- */
+static void link_event(short sv, const ECN_EVENT *ev)
+{
+	char t[sizeof(ev->text) + 8], title[ECN_NAME + 8], about[96];
+	if (ev->code == ECN_LINK_CHAT) {
+		short k = find_item(sv, ev->chat.id);
+		if (k < 0 && ask_join(sv, &ev->chat))
+			return;		/* joining: its answer opens it */
+		if (k < 0) {
+			take_chat(sv, &ev->chat);
+			k = find_item(sv, ev->chat.id);
+		}
+		if (!strcmp(joining, ev->chat.id))
+			joining[0] = 0;
+		NF_LINE("ECHAT link chat %s %s\n", ev->chat.id, ev->msg.id[0] ? ev->msg.id : "-");
+		if (k >= 0)
+			open_item_msg(k, ev->msg.id);
+		return;
+	}
+	to_atari(ev->text, t, sizeof(t), 0);
+	if (ev->code == ECN_LINK_INVITE) {
+		short b;
+		to_atari(ev->chat.title, title, sizeof(title), 0);
+		to_atari(ev->text, about, sizeof(about) - 1, 0);
+		about[sizeof(about) - 1] = 0;
+		about[60] = 0;
+		for (b = 0; title[b]; b++)
+			if (strchr("|[]", title[b]))
+				title[b] = ' ';
+		for (b = 0; about[b]; b++)
+			if (strchr("|[]\n", about[b]))
+				about[b] = ' ';
+		NF_LINE("ECHAT link invite %s\n", ev->chat.title);
+		flush_dirty();
+		b = alert(1, "[2][%.30s|%s, %d members.|%s][Join|Cancel]", title,
+			  ev->chat.flags & ECN_CHAT_CHANNEL ? "Channel" : "Group", ev->seconds, about);
+		if (b == 1 && svc[sv].acct && svc[sv].net->join && svc[sv].net->join(svc[sv].acct, ev->hint) == ECN_OK) {
+			joined_invite = 1;
+			NF_LINE("ECHAT link join\n");
+		}
+		else if (b == 1)
+			say_notice("Not joined");
+		dirty |= D_ALL;
+		return;
+	}
+	joined_invite = 0;
+	joining[0] = 0;
+	NF_LINE("ECHAT link none\n");
+	flush_dirty();
+	alert(1, "[1][%s][ OK ]", t[0] ? t : "That link leads nowhere.");
+	dirty |= D_ALL;
+}
+
+/* ---- Find people and groups... (DESIGN 5.2): common's dialog machinery in ui/find.c; the own chats
+   are filtered at once, the services' searches come after a pause and are added ---- */
+
+/* q's letters in a name, upper or lower case, anywhere in it (a part of a word counts) */
+static short name_has(const char *name, const char *q)
+{
+	short n = (short)strlen(q), i, k;
+	for (i = 0; name[i]; i++) {
+		for (k = 0; k < n && name[i + k]; k++) {
+			char a = name[i + k], b = q[k];
+			if (a >= 'A' && a <= 'Z')
+				a = (char)(a + 32);
+			if (b >= 'A' && b <= 'Z')
+				b = (char)(b + 32);
+			if (a != b)
+				break;
+		}
+		if (k == n)
+			return 1;
+	}
+	return 0;
+}
+
+static short find_local(const char *q, FIND_ROW *rows, short max)
+{
+	short i, n = 0;
+	for (i = 0; i < nitems && n < max; i++) {
+		ITEM *it = &items[i];
+		FIND_ROW *f = &rows[n];
+		if (it->heading || (q[0] && !name_has(it->label, q)))
+			continue;
+		memset(f, 0, sizeof(*f));
+		strlcpy_(f->id, it->id, sizeof(f->id));
+		strlcpy_(f->label, it->label, sizeof(f->label));
+		f->svc = it->svc;
+		f->kind = it->channel ? FIND_CHANNEL : it->group ? FIND_GROUP : FIND_PERSON;
+		f->mine = 1;
+		n++;
+	}
+	return n;
+}
+
+/* the services that search, asked for what is typed (UTF-8): 1 if one was */
+static short find_ask(const char *q)
+{
+	short i, asked = 0;
+	long n;
+	char *u = atari_to_utf8(q, (long)strlen(q), &n);
+	if (!u)
+		return 0;
+	for (i = 0; i < nsvc; i++)
+		if (svc[i].acct && svc[i].net->search && svc[i].net->search(svc[i].acct, u) == ECN_OK)
+			asked = 1;
+	free(u);
+	NF_LINE("ECHAT find asks %d\n", asked);
+	return asked;
+}
+
+static void find_idle(void)
+{
+	net_turn();
+}
+
+/* a pick: the chat opened; one that isn't in the list is put in it first, as a link's is */
+static void find_open_row(const FIND_ROW *f)
+{
+	short k = find_item(f->svc, f->id);
+	if (k < 0) {
+		ECN_CHAT c;
+		memset(&c, 0, sizeof(c));
+		strlcpy_(c.id, f->id, sizeof(c.id));
+		strlcpy_(c.title, f->title8, sizeof(c.title));
+		c.flags = f->flags;
+		if (ask_join(f->svc, &c))
+			return;
+		take_chat(f->svc, &c);
+		k = find_item(f->svc, f->id);
+	}
+	if (k >= 0)
+		open_item(k);
+}
+
+static void find_dialog(void)
+{
+	static const FIND_HOOKS hooks = { find_local, find_ask, find_idle };
+	static FIND_ROW pick;
+	short got;
+	flush_dirty();
+	NF_LINE("ECHAT find opens\n");
+	got = find_run(&hooks, &pick);
+	dirty |= D_ALL;
+	if (!got) {
+		NF_LINE("ECHAT find cancelled\n");
+		return;
+	}
+	NF_LINE("ECHAT find pick %s %s\n", pick.id, pick.mine ? "mine" : "found");
+	find_open_row(&pick);
+}
+
+/* ---- Delete chat and Leave (DESIGN 5.2): both ask first, and the service does the rest; its
+   answer (ECN_EV_GONE) takes the row out ---- */
+
+static char gone_word[24];		/* the notice when the row goes: what was asked */
+
+/* a chat's name in the words of a dialog or an alert: the AES draws a dialog's text as it is, so
+   a Hebrew name is put in display order there (an alert does it itself); its own marks left out */
+static void ask_name(const char *label, char *out, short max, short visual)
+{
+	short n = (short)strlen(label), k;
+	if (n > max)
+		n = max;
+	memcpy(out, label, (size_t)n);
+	out[n] = 0;
+	for (k = 0; k < n; k++)
+		if (strchr("|[]", out[k]))
+			out[k] = ' ';
+	if (visual && n <= BIDI_MAX && bidi_has_rtl(out, n)) {
+		static char vis[BIDI_MAX];
+		bidi_visual(out, n, bidi_is_rtl(out, n), vis);
+		memcpy(out, vis, (size_t)n);
+	}
+}
+
+/* Delete chat for a one-to-one chat: the family's box (as Keys' is built), with the tick "Also
+   delete for <name>"; Cancel is the default. 1: Delete, *both the tick */
+static short delete_box(const char *label, short *both)
+{
+	DLGB b;
+	short x, y, w, h, r, k, ok, cancel;
+	char q[48], t[48], nm[24];
+	ask_name(label, nm, 16, 1);
+	snprintf(q, sizeof(q), "Delete the chat with %s?", nm);
+	snprintf(t, sizeof(t), "Also delete for %s", nm);
+	*both = 0;
+	if (!db_alloc(&b, 16, 8, 2, 0, 0))
+		return 0;
+	db_begin(&b, 44, 11);
+	signin_band(&b, 44, "Delete chat");
+	db_text(&b, 3, 3, q);
+	db_text(&b, 3, 4, "Its messages go from your account.");
+	k = db_tick(&b, 3, 6, t, both);
+	cancel = db_button(&b, 20, 9, 10, "Cancel", EXIT | DEFAULT);
+	ok = db_button(&b, 32, 9, 10, "Delete", EXIT);
+	db_end(&b);
+	dlg_name("Delete chat");
+	dlg_band(b.band);
+	flush_dirty();
+	dlg_open(b.tree, &x, &y, &w, &h);
+	objc_offset(b.tree, b.tick[k].box, &x, &y);
+	NF_LINE("ECHAT delete box tick %d %d\n", x + 2, y + 2);
+	objc_offset(b.tree, ok, &x, &y);
+	NF_LINE("ECHAT delete box ok %d %d\n", x + b.tree[ok].ob_width / 2, y + b.tree[ok].ob_height / 2);
+	for (;;) {
+		short j;
+		r = (short)(dlg_do(b.tree, 0, cancel) & 0x7fff);
+		if ((j = db_tick_hit(&b, r)) >= 0) {
+			db_tick_flip(&b, j);
+			continue;
+		}
+		break;
+	}
+	dlg_close();
+	db_free(&b);
+	return r == ok;
+}
+
+/* the chat's row i asked to be deleted: a one-to-one chat in the box, with its tick (for the
+   other side too); a group in an alert (the account leaves it, and its messages go); a supergroup
+   or channel left to be deleted */
+static void chat_delete(short i)
+{
+	ITEM *it = &items[i];
+	const ECN_NET *net = svc[it->svc].net;
+	char nm[24];
+	short both = 0, go;
+	if (!svc[it->svc].acct || !net->delete_chat)
+		return;
+	ask_name(it->label, nm, 20, 0);
+	if (!it->group && !it->channel) {
+		NF_LINE("ECHAT ask delete %s box\n", it->id);
+		go = delete_box(it->label, &both);
+	} else if (it->channel || it->sup) {
+		NF_LINE("ECHAT ask delete %s leave\n", it->id);
+		go = alert(2, "[2][Leave %s and delete it?|Its messages go from your|account. You join it again|to read it.][Leave and delete|Cancel]", nm) == 1;
+	} else {
+		NF_LINE("ECHAT ask delete %s group\n", it->id);
+		go = alert(2, "[2][Delete the chat %s?|You leave the group, and its|messages go from your account.][Delete|Cancel]", nm) == 1;
+	}
+	if (!go) {
+		NF_LINE("ECHAT delete cancelled\n");
+		return;
+	}
+	if (net->delete_chat(svc[it->svc].acct, it->id, both) == ECN_OK) {
+		strcpy(gone_word, "Chat deleted");
+		NF_LINE("ECHAT delete %s %s\n", it->id, both ? "both" : "me");
+	} else
+		say_notice("Not deleted");
+}
+
+/* Leave...: a group or a channel, asked first */
+static void chat_leave(short i)
+{
+	ITEM *it = &items[i];
+	const ECN_NET *net = svc[it->svc].net;
+	char nm[24];
+	short go;
+	if (!svc[it->svc].acct || !net->leave || !(it->group || it->channel))
+		return;
+	ask_name(it->label, nm, 20, 0);
+	NF_LINE("ECHAT ask leave %s\n", it->id);
+	if (it->channel)
+		go = alert(2, "[2][Leave the channel %s?|You stop getting its posts.|You can join it again.][Leave|Cancel]", nm) == 1;
+	else
+		go = alert(2, "[2][Leave the group %s?|You stop getting its messages.|You can join it again|if it lets you.][Leave|Cancel]", nm) == 1;
+	if (!go) {
+		NF_LINE("ECHAT leave cancelled\n");
+		return;
+	}
+	if (net->leave(svc[it->svc].acct, it->id) == ECN_OK) {
+		strcpy(gone_word, "Left the chat");
+		NF_LINE("ECHAT leave %s\n", it->id);
+	} else
+		say_notice("Not left");
+}
+
+static void chat_delete_open(void)
+{
+	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
+	if (i >= 0)
+		chat_delete(i);
+}
+
+static void chat_leave_open(void)
+{
+	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
+	if (i >= 0)
+		chat_leave(i);
+}
+
+/* ECN_EV_GONE: the chat's row out of the list, the chat closed if it was the open one */
+static void chat_gone(short sv, const char *id)
+{
+	short k = find_item(sv, id);
+	if (k < 0)
+		return;
+	memmove(&items[k], &items[k + 1], (size_t)(nitems - k - 1) * sizeof(ITEM));
+	nitems--;
+	lcur = -1;
+	if (list_top >= nitems)
+		list_top = nitems > 0 ? nitems - 1 : 0;
+	if (sv == cur_svc && !strcmp(id, cur_id)) {
+		cur_svc = -1;
+		cur_id[0] = chat_title[0] = 0;
+		reply_id[0] = 0;
+		free_msgs();
+		clear_text();
+		dirty |= D_TITLE | D_INPUT;
+		chat_menu_update();
+		file_menu_update();
+	}
+	dirty |= D_LIST;
+	title_count();
+	NF_LINE("ECHAT gone %s\n", id);
+	say_notice(gone_word[0] ? gone_word : "Chat gone");
+	gone_word[0] = 0;
 }
 
 static short list_hit(short mx, short my)
@@ -8394,6 +9073,8 @@ static void handle_click(short mx, short my)
 		ad_click();	/* the sponsored message's box or its button */
 		return;
 	}
+	if (link_click(mx, my))
+		return;		/* a link in a message (5.1) */
 	if (row_at(my) >= 0 && top_line + row_at(my) < nlines &&
 	    (lines[top_line + row_at(my)].kind & L_TYPE) == L_PHOTO) {
 		short m = msg_hit(mx, my);
@@ -8801,6 +9482,8 @@ static void stop_work(void)
 			free(photos[i].jpg);
 			photos[i].jpg = 0;
 			photos[i].st = PH_STOPPED;
+			if (photos[i].id[0] != 't')	/* its box says so */
+				ph_rows_dirty(photos[i].id);
 		}
 	ph_due = 0;
 }
@@ -8907,6 +9590,10 @@ static void handle_key(short kstate, short kr)
 			set_sidebar(!sb_hidden);
 		else if (v_win >= 0)
 			viewer_save();
+		return;
+	case 0x06:				/* Shift+^F: Find people and groups... */
+		if (shift)
+			find_dialog();
 		return;
 	case 0x14:				/* ^T: Send photo... */
 		send_photo_open();
@@ -9153,6 +9840,9 @@ static void handle_msg(short *msg)
 		case C_SAVEPH: viewer_save(); break;
 		case C_MUTE: chat_set_open(ECN_SET_MUTE); break;
 		case C_PIN: chat_set_open(ECN_SET_PIN); break;
+		case C_DELETE: chat_delete_open(); break;
+		case C_LEAVE: chat_leave_open(); break;
+		case C_FIND: find_dialog(); break;
 		case C_ACCOUNT: account_open(); break;
 		}
 		menu_tnormal(mb.tree, msg[3], 1);

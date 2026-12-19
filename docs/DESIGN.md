@@ -600,8 +600,20 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   line stays in the bubble above the text after ↳, in the time's colour, with a 2 px bar at its left; the ↳ and the
   bar are dark grey (black in mono). Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
   the stripped thumbnail until the real one comes, in the bubble with the same padding, the caption and time under
-  them; a click opens the viewer. Day headings are centred, and service lines ("Avi joined") grey and centred, with
-  no bubble; a channel's sponsored message has its own framed grey box.
+  them; a click opens the viewer. Until a picture is in it the box says "Loading the photo..." centred (a narrower
+  one "Loading...", one narrower still nothing), dark grey on its light grey, black in mono on a white piece of the
+  dots; one that failed or was stopped says "Photo not loaded" (decided 16 Dec 2026). Day headings are centred, and
+  service lines ("Avi joined") grey and centred, with no bubble; a channel's sponsored message has its own framed
+  grey box, its Hebrew lines right to left as a message's (bidi), right-aligned in the box; "Sponsored" and the
+  button's brackets as the window's words go (decided 16 Dec 2026).
+  A message's web addresses (http, https), t.me links and @names are links (decided 19 Dec 2026): underlined, blue where
+  there is colour, found in the text a message's paragraph holds so that one wrapped over lines is one link. A click
+  follows it: the service takes a link to a chat (contacts.resolveUsername for a name, messages.checkChatInvite for an
+  invite) and the chat opens; a link to a message ends the chat's first page at that message, which is put at the top
+  (its newer messages asked for at once); an invite shows an alert with the group's name, members and description,
+  [Join] (messages.importChatInvite) or [Cancel]; a group or channel not in the list, reached by a name, a link or the find dialog, asks [Join]
+  (channels.joinChannel; the default) or [Look] (opened to read) before it is opened; a chat that isn't in the list is added to its end. A link the service
+  doesn't take (a web address) shows where it leads, with Copy link, as the sponsored message's does.
 - **The reply line** sits at the bottom, with the family's long text field (G 5.4). It grows to 4 lines and Return
   sends. Shift+Return makes a new line, which is a setting. "Reply to Dana ✕" shows over it while replying; a click
   on ✕ or Esc on an empty field drops the reply.
@@ -631,7 +643,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
  Mark as read              ^M       Keys…               Font…
  Mute                                                   ─────────────
  Next unread chat          ^J                           Work offline
- Search chats…            ⇧^F                           Direct connection ✓
+ Find people and groups… ⇧^F                           Direct connection ✓
  ─────────────                                          Write a log
  Chat info…                ^I
 ```
@@ -648,7 +660,22 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 - **The right-click menu on a message:** Reply, Copy text, Save photo as…, and Open photo for a photo (the
   double-click action is first, G 3.3).
 - **The right-click menu on a chat:** Open, Mark as read, Mute, Pin to top (phase 2: pinning is a write; listed but
-  greyed in phase 1).
+  greyed in phase 1), then Delete chat... (decided 19 Dec 2026). Delete chat... always asks first, Cancel the
+  default: a one-to-one chat in the family's box with a tick "Also delete for <name>" (the other side's copy too:
+  messages.deleteHistory with revoke); a basic group in an alert, since deleting it leaves it first
+  (messages.deleteChatUser for oneself, then deleteHistory); a supergroup or channel is "Leave and delete..." in
+  an alert (channels.leaveChannel). The row goes from the list and an open chat closes. The Chat menu has the same
+  item for the open chat, greyed while the service can't.
+- **Find people and groups...** (Chat menu, Shift+^F; decided 19 Dec 2026) is a dialog with a field and a list, built as
+  the country list is (common's dialog and pane bar). The own chats whose names hold what is typed are listed at once as
+  it is typed; after about 0.5 s with no typing, and from 3 characters, the service is asked (contacts.search) and what
+  it finds is added below, each row marked person, group or channel, those already in the list left out. Return, a
+  double click or [Open] opens the chat (one that isn't in the list is put at its end, as a link's is); Esc empties
+  the field, then cancels. Only the last search asked is taken.
+- **Leave...** (right after it, in the same menus; decided 19 Dec 2026) is for a group or a channel: "Leave group..." or
+  "Leave channel..." in the right-click menu, always asked first in an alert with Cancel the default (messages.deleteChatUser
+  for oneself in a basic group, channels.leaveChannel in a supergroup or channel). The chat's row goes from the list
+  and an open chat closes, as for a delete. Greyed for a one-to-one chat and while the service can't.
 
 ### 5.3 The photo viewer
 

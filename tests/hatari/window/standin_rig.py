@@ -129,7 +129,7 @@ class Rig:
         net = self.m.network()
         if os.path.exists(self.fifo):
             os.remove(self.fifo)
-        disp = os.environ.get("XDISPLAY") or ":%d" % (70 + os.getpid() % 20)
+        disp = os.environ.get("XDISPLAY") or os.environ.get("RIG_DISPLAY") or ":%d" % (70 + os.getpid() % 20)   # (XDISPLAY=:95: a display of one's own)
         self.x = machines.xvfb(disp, size="1600x1200x24")     # (a TT's mono screen: 1280 x 960)
         env = self.m.env(dict(os.environ, DISPLAY=disp, SDL_VIDEODRIVER="x11"))
         self.env = env
@@ -228,6 +228,38 @@ class Rig:
         self.ok = self.ok and bool(cond)
 
 
+def enter_code(r):
+    """the right code (22222) typed and the new account's name asked for; when the window says the code isn't right
+    (a key lost or repeated on the way, the Atari being busy with the line) the alert is closed and the code typed
+    again, three times at most"""
+    for _ in range(3):
+        r.type("22222")
+        r.key(RETURN)
+        l = r.wait(lambda l: l.startswith("ECHAT ask name") or l.startswith("ECHAT alert "), 60)
+        if not l or l.startswith("ECHAT ask name"):
+            return l
+        r.key(RETURN)
+        r.cmd("hatari-event keyup 0x%02x" % RETURN)
+        if not r.wait(lambda l: l.startswith("ECHAT ask code"), 60):
+            return None
+    return None
+
+
+def wait_phone(r):
+    """the phone number asked for; a line that doesn't answer in time (the key made on a machine busy with other work)
+    is an alert the window shows first: Return closes it and the wait goes on"""
+    end = time.time() + 400
+    while time.time() < end:
+        l = r.wait(lambda l: l.startswith("ECHAT ask phone") or l.startswith("ECHAT alert "), 60)
+        if l and l.startswith("ECHAT ask phone"):
+            return l
+        if l:
+            r.key(RETURN)
+            time.sleep(1)
+            r.cmd("hatari-event keyup 0x%02x" % RETURN)   # (a lost break left Return repeating into the phone dialog)
+    return None
+
+
 def run(work, spec, transport):
     w = os.path.join(work, spec.replace(":", "-") + "-standin")
     shutil.rmtree(w, ignore_errors=True)
@@ -235,12 +267,13 @@ def run(work, spec, transport):
     os.makedirs(work, exist_ok=True)
     standin.LOG = open(os.path.join(work, "standin.log"), "a")
     standin.many(120)               # a long list (126 chats) and a long chat: their pages
+    standin.HEB_AD[0] = True        # Club Notices' sponsored message, in Hebrew
     r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
     print("ECHATT on %s, %s to the stand-in" % (r.m.describe(), transport))
     r.start()
     try:
         # 1. signing in
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")  # a TT makes the key without a DSP
+        r.expect(wait_phone(r), "asked for the phone number")  # a TT makes the key without a DSP
         btn = r.wait(lambda l: l.startswith("ECHAT country button "), 20)
         r.expect(btn and btn.endswith(" United Kingdom"), "the country from the time zone: United Kingdom")
         r.shot("1-phone")
@@ -273,9 +306,7 @@ def run(work, spec, transport):
         r.expect(r.wait(lambda l: l.startswith("ECHAT alert") and "code" in l, 60), "a wrong code refused")
         r.key(RETURN)                               # the alert's OK
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code again")
-        r.type("22222")
-        r.key(RETURN)
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask name"), 60), "a new account's name asked")
+        r.expect(enter_code(r), "a new account's name asked")
         r.shot("2-name")
         r.type("Ada")
         r.key(TAB)
@@ -316,6 +347,12 @@ def run(work, spec, transport):
                 r.wait(lambda l: l.startswith("ECHAT msg 7 "), 20)
                 time.sleep(3)               # (drawn in the turn after they came)
                 r.shot("4a-club")
+                # Tom's photo still coming (from DC 1): its box says so; Esc stops it, and the box says it
+                # wasn't loaded (5.1, decided 16 Dec 2026)
+                r.key(ESC)
+                r.expect(r.wait(lambda l: l.startswith("ECHAT esc line kept"), 20), "Esc in the club's chat")
+                time.sleep(3)
+                r.shot("4a2-club-stopped")
         r.expect(opened and "u2001" in opened, "Ann's chat opened from the list")
         msgs = []
         while True:
@@ -539,6 +576,13 @@ def run(work, spec, transport):
                  "scrolled back down to the newest letter: %s" % newest)
         got = open_next("s4002")
         r.expect(got and got.endswith(" s4002 channel"), "Club Notices opened: a channel the account runs")
+        # its sponsored message in Hebrew (decided 16 Dec 2026): its lines right to left, in display order,
+        # right-aligned in the box, the button's brackets as the window's words go
+        rtl = r.wait(lambda l: l.startswith("ECHAT ad rtl "), 40)
+        time.sleep(2)
+        r.shot("5d2-sponsored-hebrew")
+        ends = {int(l.split()[3]) for l in r.lines() if l.startswith("ECHAT ad rtl ")}
+        r.expect(rtl and len(ends) == 1, "the Hebrew sponsored message right-aligned: %s" % sorted(ends))
         r.type("Notes from the Atari")
         r.key(RETURN)
         r.expect(r.wait(lambda l: l == "ECHAT sent", 30), "a post sent to it")
@@ -649,7 +693,7 @@ def run_qr(work, spec, transport):
     print("ECHATT on %s, %s to the stand-in: QR sign-in" % (r.m.describe(), transport))
     r.start()
     try:
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")  # a TT makes the key without a DSP
+        r.expect(wait_phone(r), "asked for the phone number")  # a TT makes the key without a DSP
         btn = r.wait(lambda l: l.startswith("ECHAT qr button "), 20)
         r.expect(btn, "the phone dialog's QR button")
         r.shot("q1-phone")
@@ -678,6 +722,357 @@ def run_qr(work, spec, transport):
     return r.ok
 
 
+# the alerts' lines (echat.c's chat_delete and chat_leave, with the names)
+ALERT_GROUP = ["Delete the chat Atari Club?", "You leave the group, and its", "messages go from your account."]
+ALERT_CHANNEL = ["Leave the channel Falcon News?", "You stop getting its posts.", "You can join it again."]
+
+
+def sign_in_quick(r):
+    """a fresh account signed in as fast as the dialogs go (run's sign-in without its checks): the phone
+    number, the code, a new account's name; the list's rows"""
+    r.expect(wait_phone(r), "asked for the phone number")
+    r.wait(lambda l: l.startswith("ECHAT country button "), 20)
+    for _ in range(5):                              # the field emptied: its "+44 " taken back
+        r.key(0x0e)
+    r.type("999662" + time.strftime("%M%S"))
+    r.key(RETURN)
+    r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
+    r.expect(enter_code(r), "a new account's name asked")
+    r.type("Ada")
+    r.key(TAB)
+    r.type("Lovelace")
+    r.key(RETURN)
+    r.expect(r.wait(lambda l: l == "ECHAT status Signed in", 60), "signed in")
+    rows = []
+    while True:
+        l = r.wait(lambda l: l.startswith("ECHAT row "), 15)
+        if not l:
+            break
+        rows.append(l)
+    return rows
+
+
+def list_menu(r, want, downs):
+    """the chat menu (Insert) of the list's row `downs` rows down from the frame's first place (Tab puts it on
+    the first row): the menu's line for `want`"""
+    r.key(TAB)
+    for _ in range(downs):
+        r.key(DOWN)
+    r.key(0x52)
+    got = r.wait(lambda l: l.startswith("ECHAT chat menu "), 20)
+    r.expect(got and got.split()[3] == want, "the chat menu of %s: %s" % (want, got))
+    return got
+
+
+def alert_button(r, text, labels, first):
+    """an alert's first button, clicked where alert.c puts it (its lines as they are, an icon, the buttons
+    centred in the box, the widest label and one cell wide, two cells apart, the box centred in the
+    desktop below the 20-pixel menu bar, 8 x 16 cells), or its default (Return) when first is false"""
+    if not first:
+        r.key(RETURN)
+        return
+    cw, ch = 8, 16
+    mlen, nl, n = max(len(t) for t in text), len(text), len(labels)
+    blen = max(len(t) for t in labels) + 1
+    aw = 1 + (32 // cw) + 1
+    all_ = n * blen + 2 * (n - 1)
+    if mlen + aw > all_ + 1:
+        aw += mlen + 1
+        bx = (aw - all_) // 2
+    else:
+        aw, bx = all_ + 2, 1
+    by = max(1 + 32 // ch, nl + 1) + 1 if 1 + 32 // ch > nl + 1 else nl + 1
+    by += 1
+    ah = max(by + 1, 1 + 32 // ch) + 1
+    time.sleep(1)
+    r.shot("alert-now")
+    png = os.path.join(r.shots, "alert-now.png")
+    from PIL import Image
+    sw, sh = Image.open(png).size                   # (the screen as Hatari's shot has it)
+    x0, y0 = (sw - aw * cw) // 2, 20 + (sh - 20 - ah * ch) // 2
+    r.click(x0 + bx * cw + blen * cw // 2, y0 + by * ch + ch // 2, png)
+
+
+def run_chats(work, spec, transport):
+    """Delete chat and Leave (DESIGN 5.2), from the chat list's menu: a group deleted (an alert: Cancel first,
+    then the first button: it is left, then deleted), a one-to-one chat deleted for both (the family's box and
+    its tick), a channel left; each row goes from the list and the calls reach the stand-in"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-chats")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    print("ECHATT on %s, %s to the stand-in: chats deleted and left" % (r.m.describe(), transport))
+    r.start()
+    before = len(standin.DCS.calls)
+    try:
+        rows = sign_in_quick(r)
+        r.expect(len(rows) >= 5, "its chat list: %d rows" % len(rows))
+        # Atari Club (pinned, a basic group): Delete chat... asks first; Return is Cancel
+        list_menu(r, "g3001", 0)
+        for _ in range(5):
+            r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT ask delete g3001 group", 20), "Delete chat...: the group's alert")
+        time.sleep(1)
+        r.shot("c1-delete-group")
+        alert_button(r, None, None, False)
+        r.expect(r.wait(lambda l: l == "ECHAT delete cancelled", 20), "Return: Cancel, the chat stays")
+        r.key(ESC)
+        list_menu(r, "g3001", 0)
+        for _ in range(5):
+            r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT ask delete g3001 group", 20), "Delete chat... again")
+        alert_button(r, ALERT_GROUP, ['Delete', 'Cancel'], True)
+        r.expect(r.wait(lambda l: l == "ECHAT delete g3001 me", 20), "Delete: asked of the service")
+        r.expect(r.wait(lambda l: l == "ECHAT gone g3001", 30), "the group's row went from the list")
+        time.sleep(1)
+        r.shot("c2-group-gone")
+        # Ann (one-to-one): the family's box with its tick, "Also delete for Ann Levi"
+        r.key(ESC)
+        list_menu(r, "u2001", 0)
+        for _ in range(5):
+            r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT ask delete u2001 box", 20), "Delete chat...: the box")
+        tick = r.wait(lambda l: l.startswith("ECHAT delete box tick "), 20)
+        okb = r.wait(lambda l: l.startswith("ECHAT delete box ok "), 20)
+        time.sleep(1)
+        r.shot("c3-delete-box")
+        if tick:
+            tx, ty = (int(v) for v in tick.split()[4:6])
+            r.click(tx, ty, os.path.join(r.shots, "c3-delete-box.png"))
+            r.shot("c4-delete-box-ticked")
+        if okb:                                     # Delete (Cancel is the default)
+            r.click(int(okb.split()[4]), int(okb.split()[5]), os.path.join(r.shots, "c3-delete-box.png"))
+        r.expect(r.wait(lambda l: l in ("ECHAT delete u2001 both", "ECHAT delete cancelled"), 20) ==
+                 "ECHAT delete u2001 both", "the tick ticked: deleted for both")
+        r.expect(r.wait(lambda l: l == "ECHAT gone u2001", 30), "Ann's row went from the list")
+        # Falcon News (a channel): Leave channel...
+        r.key(ESC)
+        got = list_menu(r, "s4001", 1)
+        for _ in range(6):
+            r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT ask leave s4001", 20), "Leave channel...: asked first")
+        time.sleep(1)
+        r.shot("c5-leave-channel")
+        alert_button(r, ALERT_CHANNEL, ['Leave', 'Cancel'], True)
+        r.expect(r.wait(lambda l: l == "ECHAT leave s4001", 20), "Leave: asked of the service")
+        r.expect(r.wait(lambda l: l == "ECHAT gone s4001", 30), "the channel's row went from the list")
+        time.sleep(1)
+        r.shot("c6-after")
+        ops = [c for c in standin.DCS.calls[before:] if c[0] in ("delete", "leave")]
+        want = [("leave", "g", 3001), ("delete", "g", 3001, False, False), ("delete", "u", 2001, True, False),
+                ("leave", "c", 4001)]
+        r.expect(ops == want, "the stand-in's calls: %s" % ops)
+    finally:
+        r.stop()
+        standin.restore_chats()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
+def link_xy(r, prefix):
+    """where the link that starts with prefix is (the window's latest "ECHAT link at" line for it): a point in it"""
+    for l in reversed(r.lines()):
+        if l.startswith("ECHAT link at "):
+            f = l.split(None, 6)
+            if len(f) > 6 and f[6].startswith(prefix):
+                return int(f[3]) + 4, int(f[4]) + 8
+    return None
+
+
+def open_ann(r):
+    """Ann's chat, from wherever the keys are: through Find people and groups... (Shift+^F, "ann", Return: her row,
+    the own chats at once), whatever order the chats are in"""
+    find_keys(r)
+    r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the find dialog")
+    r.type("ann")
+    time.sleep(1)
+    r.key(RETURN)
+    r.expect(r.wait(lambda l: l.startswith("ECHAT open") and "u2001" in l, 20), "Ann's chat opened")
+    time.sleep(2)
+
+
+def run_links(work, spec, transport):
+    """Links in messages (DESIGN 5.1): Ann's answer holds a t.me link to a message of Falcon News, an invite, @name
+    and a web address, drawn underlined; a click on the first opens the channel at that message, on the invite
+    offers Join (joined, the group opens, in the list), on @name opens a public channel that isn't in the
+    list, on the web address the alert that says where it leads; and the pane is the same as drawn whole"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-links")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    print("ECHATT on %s, %s to the stand-in: links" % (r.m.describe(), transport))
+    # Ann's chat as the stand-in made it, not as the runs before this one left it (a photo sent to her, her
+    # answers: a picture still being decoded would change the pane's pixels between the two shots)
+    ann_all = standin.HISTORY[("u", 2001)]
+    standin.HISTORY[("u", 2001)] = [m for m in ann_all if m[0] <= 11]
+    r.start()
+    before = len(standin.DCS.calls)
+    try:
+        sign_in_quick(r)
+        open_ann(r)
+        r.type("links")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " in " in l and "Links: t.me" in l, 30),
+                 "her answer with the links")
+        time.sleep(3)
+        r.shot("l1-links")
+        pane = [l for l in r.lines() if l.startswith("ECHAT pane ")]
+        for want in ("hidden", "shown"):
+            r.cmd("hatari-event keydown 29")
+            r.key(SCAN["s"], shift=True)
+            r.cmd("hatari-event keyup 29")
+            r.wait(lambda l: l == "ECHAT list " + want, 20)
+        time.sleep(3)
+        r.shot("l1b-redrawn")
+        if pane:
+            from PIL import Image, ImageChops
+            px_, ty_, pw_, th_ = (int(v) for v in pane[-1].split()[2:6])
+            a = Image.open(os.path.join(r.shots, "l1-links.png")).convert("RGB")
+            b = Image.open(os.path.join(r.shots, "l1b-redrawn.png")).convert("RGB")
+            box = (px_, ty_, px_ + pw_, ty_ + th_)
+            h = ImageChops.difference(a.crop(box), b.crop(box)).convert("L").histogram()
+            r.expect(sum(h) - h[0] == 0, "the pane with the links as drawn, the same as drawn whole (%d pixels differ)" %
+                     (sum(h) - h[0]))
+        png = os.path.join(r.shots, "l1-links.png")
+        pts = {k: link_xy(r, k) for k in ("t.me/falcon_news", "t.me/+AbCd", "@atari_forum", "http://example.com")}
+        r.expect(all(pts.values()), "the four links drawn: %s" % pts)
+        if not all(pts.values()):
+            for n in r.notes:
+                print("  " + n)
+            return r.ok
+        # 1. a link to a message of a channel
+        r.click(*pts["t.me/falcon_news"], png)
+        r.expect(r.wait(lambda l: l == "ECHAT link chat s4001 14", 30), "t.me/falcon_news/14 opened Falcon News at 14")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg 14 "), 30), "its message 14 came")
+        time.sleep(3)
+        r.shot("l2-message-link")
+        # 2. an invite: its preview, Join (the default)
+        open_ann(r)
+        r.click(*pts["t.me/+AbCd"], png)
+        r.expect(r.wait(lambda l: l == "ECHAT link invite Atari Hackers", 30), "the invite's preview")
+        time.sleep(1)
+        r.shot("l3-invite")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT link join", 20), "Join")
+        r.expect(r.wait(lambda l: l == "ECHAT link chat s5001 -", 30), "the group joined, its chat opened")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg 1 "), 30), "its welcome came")
+        time.sleep(3)
+        r.shot("l4-joined")
+        # 3. @name: a public channel that isn't in the list
+        open_ann(r)
+        r.click(*pts["@atari_forum"], png)
+        r.expect(r.wait(lambda l: l == "ECHAT ask join s4003", 30), "@atari_forum: a channel not in the list: Join or look")
+        time.sleep(1)
+        r.shot("l5a-join")
+        r.key(RETURN)                               # Join, the default
+        r.expect(r.wait(lambda l: l == "ECHAT join s4003", 20), "Join asked of the service")
+        r.expect(r.wait(lambda l: l == "ECHAT link chat s4003 -", 30), "the channel joined and opened")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg 31 "), 30), "its posts came")
+        time.sleep(3)
+        r.shot("l5-public")
+        # 4. a web address: where it leads, in the alert (Esc: its last button)
+        open_ann(r)
+        r.click(*pts["http://example.com"], png)
+        r.expect(r.wait(lambda l: l == "ECHAT link followed 0", 20), "a web address is no chat's")
+        time.sleep(1)
+        r.shot("l6-web")
+        r.key(ESC)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ad alert "), 20), "the alert that says where it leads")
+        calls = [c[:2] for c in standin.DCS.calls[before:] if c[0] in ("resolve", "invite", "join", "joinchannel")]
+        r.expect(calls == [("resolve", "falcon_news"), ("invite", "AbCdEf123456"), ("join", "AbCdEf123456"),
+                           ("invite", "AbCdEf123456"), ("resolve", "atari_forum"), ("joinchannel", 4003)], "the stand-in's calls: %s" % calls)
+    finally:
+        r.stop()
+        standin.restore_chats()
+        standin.HISTORY[("u", 2001)] = ann_all + [m for m in standin.HISTORY[("u", 2001)] if m[0] > 11]
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
+def find_keys(r):
+    """Shift+^F: Find people and groups..."""
+    r.cmd("hatari-event keydown 29")
+    r.key(SCAN["f"], shift=True)
+    r.cmd("hatari-event keyup 29")
+
+
+def run_find(work, spec, transport):
+    """Find people and groups... (DESIGN 5.2), Shift+^F: the dialog lists the own chats and filters them at once as
+    "atari" is typed (no search for two letters); about half a second after the typing stops the stand-in is asked,
+    and a person and a channel it has but the account hasn't are added below Atari Club; a pick opens the chat
+    (a channel that isn't in the chat list is put in it); a name only the search knows is found and opened;
+    Esc cancels"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-find")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    print("ECHATT on %s, %s to the stand-in: find" % (r.m.describe(), transport))
+    r.start()
+    before = len(standin.DCS.calls)
+    try:
+        sign_in_quick(r)
+        find_keys(r)
+        r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "Shift+^F: the dialog")
+        time.sleep(2)
+        r.shot("f1-open")
+        r.type("at")
+        time.sleep(2)
+        r.shot("f2-local")
+        asked = [l for l in r.lines() if l.startswith("ECHAT find asks")]
+        r.expect(not asked, "two letters: no search")
+        r.type("ari")
+        r.expect(r.wait(lambda l: l == "ECHAT find asks 1", 30), "the service asked after the pause")
+        time.sleep(4)
+        r.shot("f3-found")
+        # Atari Club (ours), then Atari Hacker (a person), then Atari Forum (a channel): Down, Down, Return
+        r.key(DOWN)
+        r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT find pick s4003 found", 20), "Atari Forum picked, not one of ours")
+        r.expect(r.wait(lambda l: l == "ECHAT ask join s4003", 20), "not in the list: Join or look")
+        r.key(ESC)                                  # Look: the last button
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open telegram s4003"), 20), "its chat opened")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg 31 "), 30), "its posts came")
+        time.sleep(3)
+        r.shot("f4-opened")
+        # a name only the search knows
+        find_keys(r)
+        r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the dialog again")
+        r.type("stev")
+        r.expect(r.wait(lambda l: l == "ECHAT find asks 1", 30), "asked for stev")
+        time.sleep(4)
+        r.shot("f5-person")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT find pick u2501 found", 20), "Bo Stevens picked")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open telegram u2501"), 20), "his chat opened")
+        # one of ours, at once, and Esc cancels
+        find_keys(r)
+        r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the dialog a third time")
+        r.type("dana")
+        time.sleep(1)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT find pick u2003 mine", 20), "Dana picked from our own, at once")
+        find_keys(r)
+        r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the dialog a fourth time")
+        r.key(ESC)
+        r.expect(r.wait(lambda l: l == "ECHAT find cancelled", 20), "Esc cancels")
+        calls = [c[1] for c in standin.DCS.calls[before:] if c[0] == "search"]
+        r.expect(calls[:2] == ["atari", "stev"] and "at" not in calls and "da" not in calls,
+                 "the stand-in's searches (none for two letters, one after each typing): %s" % calls)
+    finally:
+        r.stop()
+        standin.restore_chats()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def run_pw(work, spec, transport):
     """a two-step verification's account (the stand-in's 99966 X 9yyy numbers): its password typed, the check's
     dialog with the family's progress bar and [ Stop ] (DESIGN 3.4, 5.4); Stop ends the check and the
@@ -689,7 +1084,7 @@ def run_pw(work, spec, transport):
     print("ECHATT on %s, %s to the stand-in: the password's check" % (r.m.describe(), transport))
     r.start()
     try:
-        r.expect(r.wait(lambda l: l.startswith("ECHAT ask phone"), 400), "asked for the phone number")  # a TT makes the key without a DSP
+        r.expect(wait_phone(r), "asked for the phone number")  # a TT makes the key without a DSP
         r.wait(lambda l: l.startswith("ECHAT qr button "), 20)
         for _ in range(5):                          # the field emptied: its "+44 " taken back
             r.key(0x0e)
@@ -737,7 +1132,7 @@ def log_ok(work, spec):
     import check_log
     out = os.path.join(work, spec.replace(":", "-") + "-ECHAT.LOG")
     with open(out, "wb") as f:
-        for kind in ("standin", "standin-qr", "standin-pw"):
+        for kind in ("standin", "standin-qr", "standin-pw", "standin-chats", "standin-links", "standin-find"):
             p = machines.ci_path(os.path.join(work, spec.replace(":", "-") + "-" + kind, "hd"), "echat.log")
             if os.path.exists(p):
                 f.write(open(p, "rb").read())
@@ -758,7 +1153,10 @@ def main():
         sys.exit(__doc__)
     specs = sys.argv[2:] or ["Falcon-4"]
     bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport) &
-                                    run_pw(sys.argv[1], s, transport) & log_ok(sys.argv[1], s))]
+                                    run_pw(sys.argv[1], s, transport) & run_chats(sys.argv[1], s, transport) &
+                                    run_links(sys.argv[1], s, transport) &
+                                    run_find(sys.argv[1], s, transport) &
+                                    log_ok(sys.argv[1], s))]
     print("window with the stand-in: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
     sys.exit(1 if bad else 0)
 

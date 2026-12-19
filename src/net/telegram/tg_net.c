@@ -95,7 +95,8 @@ typedef struct {
 #define PHOTO_MAX (4 * 1024 * 1024L)	/* nothing bigger is taken */
 #define HPAGES 8
 #define ADS 4
-enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_ADS, R_ADSEEN, R_OTHER };
+enum { R_NONE, R_SALTS, R_PING, R_SENDCODE, R_SIGNIN, R_SIGNUP, R_QR, R_PASSWORD, R_CHECKPW, R_STATE, R_DIFF, R_DIALOGS, R_HISTORY, R_SEND, R_READ, R_FILE, R_EXPORT, R_IMPORT, R_SETCHAT, R_REFETCH, R_LOGOUT, R_UPLOAD, R_ADS, R_ADSEEN, R_CHATOP, R_RESOLVE, R_SEARCH, R_OTHER };
+enum { RS_NONE, RS_NAME, RS_INVITE, RS_JOIN, RS_JOIN_CH };	/* RS_JOIN: importChatInvite asked, the invite checked again after */
 enum { DL_HOME, DL_WAIT, DL_FILE };	/* where a photo's parts are asked for: home, the file connection (once up) */
 
 /* a connection to one DC: the account's home, or the one photos kept at
@@ -190,6 +191,17 @@ struct ECN {
 	   given out kept by its random_id (ad[], a ring), told once when seen */
 	int ad_on, ad_next, ad_count;
 	char ad_chat[ECN_ID];
+	/* a chat left or its history deleted (tg_leave, tg_delete_chat): one at a time; op_what
+	   OP_..., the chat, whether the history goes for the other side too */
+	int op_what, op_revoke;
+	char op_chat[ECN_ID];
+	/* a link followed (tg_resolve, tg_join): one call at a time; rs_what RS_..., the message the
+	   link names, the invite's token */
+	int rs_what;
+	uint32_t rs_msg;
+	char rs_hash[64];
+	/* the search asked last (tg_search): its serial, the request's tag; an older answer is dropped */
+	uint64_t sr_serial;
 	struct { int id, viewed; uint32_t rlen; unsigned char rid[64]; } ad[ADS];
 	unsigned long list_at;
 	long list_got;
@@ -2112,6 +2124,12 @@ static void jobs_free(ECN *n)
 
 static int tg_list(ECN *n, int off, int cnt);
 static void list_first(ECN *n);
+static void chatop_answer(ECN *n, TLR *r);
+static void chatop_error(ECN *n, const char *msg);
+static void resolve_answer(ECN *n, TLR *r);
+static void resolve_error(ECN *n, const char *msg);
+static void resolve_joined(ECN *n);
+static void search_answer(ECN *n, TLR *r, uint64_t serial);
 static void signed_out(ECN *n);
 static void up_end(ECN *n, const char *why);
 static void up_next(ECN *n);
@@ -2190,6 +2208,13 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 					photo_refetched(n, &u);
 				} else if (kind == R_ADS) {
 					ads_answer(n, &u);
+				} else if (kind == R_SEARCH) {
+					search_answer(n, &u, q->random_id);
+				} else if (kind == R_RESOLVE) {
+					if (n->rs_what == RS_JOIN || n->rs_what == RS_JOIN_CH)
+						resolve_joined(n);
+					else
+						resolve_answer(n, &u);
 				} else if (kind >= R_SENDCODE && kind <= R_CHECKPW) {
 					sign_in_answer(n, kind, id2, &u);
 				}
@@ -2230,6 +2255,16 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				else if (kind == R_SETCHAT) {
 					snprintf(t, sizeof t, "Telegram: that chat's setting couldn't be changed (%s).", msg);
 					event_text(n, ECN_EV_ERROR, t);
+				} else if (kind == R_CHATOP)
+					chatop_error(n, msg);
+				else if (kind == R_RESOLVE)
+					resolve_error(n, msg);
+				else if (kind == R_SEARCH) {
+					ECN_EVENT ev;
+					memset(&ev, 0, sizeof ev);
+					ev.type = ECN_EV_FOUND_END;	/* (nothing found: the search is over) */
+					if ((uint64_t)q->random_id == n->sr_serial)
+						push(n, &ev);
 				}
 				else if (kind == R_EXPORT || kind == R_IMPORT) {
 					n->exporting = 0;
@@ -2269,6 +2304,18 @@ static void handle(ECN *n, CONN *c, TLR *r, uint64_t msg_id, uint32_t seq, int d
 				file_imported(n);
 			} else if (kind == R_SETCHAT) {
 				list_first(n);		/* the rows again, changed */
+			} else if (kind == R_CHATOP) {
+				r->p -= 4;
+				chatop_answer(n, r);
+			} else if (kind == R_SEARCH) {
+				r->p -= 4;
+				search_answer(n, r, q->random_id);
+			} else if (kind == R_RESOLVE) {
+				r->p -= 4;
+				if (n->rs_what == RS_JOIN || n->rs_what == RS_JOIN_CH)
+					resolve_joined(n);
+				else
+					resolve_answer(n, r);
 			} else if (kind == R_REFETCH) {
 				r->p -= 4;
 				photo_refetched(n, r);
@@ -3724,6 +3771,521 @@ static int tg_set_chat(ECN *n, const char *chat, int what, int on)
 	return api_call(n, R_SETCHAT, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
 }
 
+/* ---------------- a chat left, its history deleted ---------------- */
+
+/* what the one call at a time is doing */
+enum { OP_NONE, OP_LEAVE, OP_DELETE, OP_LEAVE_FIRST };	/* OP_LEAVE_FIRST: a group left, its history next */
+
+/* the chat's call asked: leaving (a basic group: messages.deleteChatUser with oneself; a
+   supergroup or channel: channels.leaveChannel) or deleting its history */
+static int chatop_send(ECN *n, int what)
+{
+	unsigned char b[96];
+	char kind;
+	uint64_t id;
+	TG_PEER *p;
+	TLW w;
+	if (tg_chat_parse(n->op_chat, &kind, &id))
+		return ECN_E_STATE;
+	p = tg_peer(&n->peers, kind, id);
+	tlw_init(&w, b, sizeof b);
+	if (what == OP_LEAVE && kind == 'g') {
+		tlw_int(&w, (uint32_t)TL_messages_deleteChatUser);
+		tlw_int(&w, 0);				/* flags */
+		tlw_long(&w, id);
+		tlw_int(&w, (uint32_t)TL_inputUserSelf);
+	} else if (what == OP_LEAVE && (kind == 's' || kind == 'b') && p) {
+		tlw_int(&w, (uint32_t)TL_channels_leaveChannel);
+		tlw_int(&w, (uint32_t)TL_inputChannel);
+		tlw_long(&w, id);
+		tlw_long(&w, p->hash);
+	} else if (what == OP_DELETE && kind != 'u' && kind != 'g') {
+		return chatop_send(n, OP_LEAVE);	/* (a channel's history goes with leaving it) */
+	} else if (what == OP_DELETE) {
+		tlw_int(&w, (uint32_t)TL_messages_deleteHistory);
+		tlw_int(&w, n->op_revoke && kind == 'u' ? 1 << 1 : 0);	/* flags: revoke */
+		if (input_peer(n, &w, n->op_chat, &kind, &id))
+			return ECN_E_STATE;
+		tlw_int(&w, 0);				/* max_id: all of it */
+	} else {
+		return ECN_E_NOTSUP;
+	}
+	n->op_what = what;
+	return w.err || api_call(n, R_CHATOP, b, tlw_len(&w)) ? ECN_E_MEMORY : ECN_OK;
+}
+
+static void chatop_gone(ECN *n)
+{
+	ECN_EVENT ev;
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_GONE;
+	snprintf(ev.msg.chat, sizeof ev.msg.chat, "%s", n->op_chat);
+	push(n, &ev);
+	n->op_what = OP_NONE;
+}
+
+/* the call's answer: a group left, its history next; a history deleted, again while Telegram says
+   there is more (messages.affectedHistory's offset); else the chat is gone from the list */
+static void chatop_answer(ECN *n, TLR *r)
+{
+	uint32_t id = tlr_int(r);
+	if (n->op_what == OP_LEAVE_FIRST) {
+		if (chatop_send(n, OP_DELETE) != ECN_OK)
+			chatop_gone(n);			/* (the group is left all the same) */
+	} else if (n->op_what == OP_DELETE) {
+		if (id == (uint32_t)TL_messages_affectedHistory) {
+			tlr_int(r);			/* pts */
+			tlr_int(r);			/* pts_count */
+			if (!r->err && tlr_int(r) > 0 && !r->err && chatop_send(n, OP_DELETE) == ECN_OK)
+				return;			/* more of it */
+		}
+		chatop_gone(n);
+	} else if (n->op_what == OP_LEAVE) {
+		chatop_gone(n);
+	}
+}
+
+static void chatop_error(ECN *n, const char *msg)
+{
+	char t[160];
+	int what = n->op_what;
+	/* not a member any more is what leaving wants */
+	if (!strcmp(msg, "USER_NOT_PARTICIPANT") || !strcmp(msg, "CHAT_ID_INVALID") || !strcmp(msg, "CHANNEL_PRIVATE")) {
+		if (what == OP_LEAVE_FIRST && chatop_send(n, OP_DELETE) == ECN_OK)
+			return;
+		chatop_gone(n);
+		return;
+	}
+	n->op_what = OP_NONE;
+	snprintf(t, sizeof t, "Telegram: that chat couldn't be %s (%s).", what == OP_LEAVE ? "left" : "deleted", msg);
+	event_text(n, ECN_EV_ERROR, t);
+}
+
+/* a group, supergroup or channel left */
+static int tg_leave(ECN *n, const char *chat)
+{
+	char kind;
+	uint64_t id;
+	if (n->home.state != S_ONLINE || !n->signed_in || n->op_what)
+		return ECN_E_STATE;
+	if (tg_chat_parse(chat, &kind, &id) || kind == 'u')
+		return ECN_E_NOTSUP;
+	snprintf(n->op_chat, sizeof n->op_chat, "%s", chat);
+	return chatop_send(n, OP_LEAVE);
+}
+
+/* a chat's history deleted from the account's list: a one-to-one chat's messages (revoke: the
+   other side's too); a basic group left first (its history after); a channel left */
+static int tg_delete_chat(ECN *n, const char *chat, int revoke)
+{
+	char kind;
+	uint64_t id;
+	int k;
+	if (n->home.state != S_ONLINE || !n->signed_in || n->op_what)
+		return ECN_E_STATE;
+	if (tg_chat_parse(chat, &kind, &id))
+		return ECN_E_NOTSUP;
+	snprintf(n->op_chat, sizeof n->op_chat, "%s", chat);
+	n->op_revoke = revoke;
+	k = chatop_send(n, kind == 'g' ? OP_LEAVE : OP_DELETE);
+	if (k == ECN_OK && kind == 'g')
+		n->op_what = OP_LEAVE_FIRST;	/* (answered by leaving: its history is next) */
+	return k;
+}
+
+/* ---------------- links: a name resolved, an invite checked and joined ---------------- */
+
+enum { LK_NAME = 1, LK_INVITE, LK_PRIVATE };
+
+static int name_char(char c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+static int starts_nocase(const char *s, const char *w)
+{
+	for (; *w; s++, w++)
+		if ((*s | 0x20) != *w)
+			return 0;
+	return 1;
+}
+
+/* a link's parts: LK_NAME (out: the user name; msg: the message it names, 0), LK_INVITE (out: the
+   invite's token), LK_PRIVATE (t.me/c/<channel>/<message>: cid, msg); -1 for what is not a link to
+   a chat. "@name", t.me/name, t.me/name/12, t.me/+token, t.me/joinchat/token, t.me/c/1/12, with
+   http:// or https:// and www., a query or a fragment after */
+static int link_parse(const char *s, char *out, size_t max, uint32_t *msg, uint64_t *cid)
+{
+	const char *p = s, *e;
+	size_t k;
+	*msg = 0;
+	*cid = 0;
+	while (*p == ' ')
+		p++;
+	if (*p == '@') {
+		p++;
+		for (k = 0; name_char(p[k]); k++)
+			;
+		if (k < 5 || k > 32 || k >= max || (p[k] && p[k] != ' '))
+			return -1;
+		memcpy(out, p, k);
+		out[k] = 0;
+		return LK_NAME;
+	}
+	if (starts_nocase(p, "https://"))
+		p += 8;
+	else if (starts_nocase(p, "http://"))
+		p += 7;
+	if (starts_nocase(p, "www."))
+		p += 4;
+	if (starts_nocase(p, "t.me/"))
+		p += 5;
+	else if (starts_nocase(p, "telegram.me/"))
+		p += 12;
+	else if (starts_nocase(p, "telegram.dog/"))
+		p += 13;
+	else
+		return -1;
+	if (starts_nocase(p, "s/") && name_char(p[2]))
+		p += 2;				/* the web preview's t.me/s/name */
+	if (*p == '+' || starts_nocase(p, "joinchat/")) {
+		p += *p == '+' ? 1 : 9;
+		for (k = 0; name_char(p[k]) || p[k] == '-'; k++)
+			;
+		if (k < 8 || k >= max)
+			return -1;
+		memcpy(out, p, k);
+		out[k] = 0;
+		return LK_INVITE;
+	}
+	if (p[0] == 'c' && p[1] == '/') {	/* c/<channel>/<message>: the last number is the message */
+		uint64_t a = 0, b = 0;
+		int nums = 0;
+		p += 2;
+		while (*p >= '0' && *p <= '9') {
+			uint64_t v = 0;
+			for (; *p >= '0' && *p <= '9'; p++)
+				v = v * 10 + (uint64_t)(*p - '0');
+			if (nums == 0)
+				a = v;
+			else
+				b = v;
+			nums++;
+			if (*p != '/')
+				break;
+			p++;
+		}
+		if (!a || nums < 2 || !b)
+			return -1;
+		*cid = a;
+		*msg = (uint32_t)b;
+		return LK_PRIVATE;
+	}
+	for (k = 0; name_char(p[k]); k++)
+		;
+	if (k < 5 || k > 32 || k >= max)
+		return -1;
+	memcpy(out, p, k);
+	out[k] = 0;
+	e = p + k;
+	if (*e == '/') {			/* a message: t.me/name/12 (a topic's t.me/name/3/12: the last) */
+		uint32_t v = 0;
+		e++;
+		if (*e < '0' || *e > '9')
+			return -1;		/* t.me/addstickers/x, t.me/proxy/...: not a chat */
+		while (*e >= '0' && *e <= '9') {
+			for (v = 0; *e >= '0' && *e <= '9'; e++)
+				v = v * 10 + (uint32_t)(*e - '0');
+			if (*e != '/' || e[1] < '0' || e[1] > '9')
+				break;
+			e++;
+		}
+		*msg = v;
+	} else if (*e && *e != '?' && *e != '#' && *e != ' ') {
+		return -1;
+	}
+	return LK_NAME;
+}
+
+/* the chat the table knows, as an ECN_EV_LINK (code ECN_LINK_CHAT) naming the message asked for */
+static void link_chat(ECN *n, char kind, uint64_t id)
+{
+	ECN_EVENT ev;
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_LINK;
+	if (tg_peer_row(&n->peers, kind, id, &ev.chat)) {
+		ev.code = ECN_LINK_NONE;
+		snprintf(ev.text, sizeof ev.text, "That chat isn't one EChat can show.");
+	} else {
+		ev.code = ECN_LINK_CHAT;
+		if (n->rs_msg)
+			snprintf(ev.msg.id, sizeof ev.msg.id, "%lu", (unsigned long)n->rs_msg);
+	}
+	push(n, &ev);
+}
+
+static void link_none(ECN *n, const char *why)
+{
+	ECN_EVENT ev;
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_LINK;
+	ev.code = ECN_LINK_NONE;
+	snprintf(ev.text, sizeof ev.text, "%s", why);
+	push(n, &ev);
+}
+
+/* a call whose one string is the name or the token: contacts.resolveUsername, messages.checkChatInvite or
+   importChatInvite */
+static int resolve_send(ECN *n, int what, const char *arg)
+{
+	unsigned char b[128];
+	TLW w;
+	tlw_init(&w, b, sizeof b);
+	if (what == RS_NAME) {
+		tlw_int(&w, (uint32_t)TL_contacts_resolveUsername);
+		tlw_int(&w, 0);				/* flags: no referer */
+	} else {
+		tlw_int(&w, (uint32_t)(what == RS_JOIN ? TL_messages_importChatInvite : TL_messages_checkChatInvite));
+	}
+	tlw_string(&w, arg);
+	if (w.err || api_call(n, R_RESOLVE, b, tlw_len(&w)))
+		return ECN_E_MEMORY;
+	n->rs_what = what;
+	return ECN_OK;
+}
+
+static int tg_resolve(ECN *n, const char *link)
+{
+	char name[64];
+	uint32_t msg;
+	uint64_t cid;
+	int k;
+	if (n->home.state != S_ONLINE || !n->signed_in || n->rs_what)
+		return ECN_E_STATE;
+	k = link_parse(link, name, sizeof name, &msg, &cid);
+	if (k < 0)
+		return ECN_E_NOTSUP;
+	n->rs_msg = msg;
+	if (k == LK_PRIVATE) {			/* a channel the account is in: the table has it */
+		if (tg_peer(&n->peers, 's', cid))
+			link_chat(n, 's', cid);
+		else
+			link_none(n, "That chat isn't one of yours.");
+		return ECN_OK;
+	}
+	if (k == LK_INVITE)
+		snprintf(n->rs_hash, sizeof n->rs_hash, "%s", name);
+	return resolve_send(n, k == LK_INVITE ? RS_INVITE : RS_NAME, name);
+}
+
+/* an invite's chat joined: asked for, then checked again (it is then ours: ECN_LINK_CHAT) */
+static int tg_join(ECN *n, const char *token)
+{
+	if (n->home.state != S_ONLINE || !n->signed_in || n->rs_what || strlen(token) >= sizeof n->rs_hash)
+		return ECN_E_STATE;
+	snprintf(n->rs_hash, sizeof n->rs_hash, "%s", token);
+	n->rs_msg = 0;
+	if (token[0] == 's' && token[1]) {	/* a public channel or supergroup, by its chat id (found by name or by a link) */
+		unsigned char b[64];
+		char kind;
+		uint64_t id;
+		TG_PEER *p;
+		TLW w;
+		if (tg_chat_parse(token, &kind, &id) || !(p = tg_peer(&n->peers, kind, id)))
+			return ECN_E_STATE;
+		tlw_init(&w, b, sizeof b);
+		tlw_int(&w, (uint32_t)TL_channels_joinChannel);
+		tlw_int(&w, 0);				/* flags */
+		tlw_int(&w, (uint32_t)TL_inputChannel);
+		tlw_long(&w, id);
+		tlw_long(&w, p->hash);
+		if (w.err || api_call(n, R_RESOLVE, b, tlw_len(&w)))
+			return ECN_E_MEMORY;
+		n->rs_what = RS_JOIN_CH;
+		return ECN_OK;
+	}
+	return resolve_send(n, RS_JOIN, token);
+}
+
+static void resolve_answer(ECN *n, TLR *r)
+{
+	TLOBJ o;
+	char kind = 0;
+	uint64_t id = 0;
+	int what = n->rs_what;
+	n->rs_what = RS_NONE;
+	if (what == RS_NAME) {
+		if (tl_open(&o, r, TLT_contacts_ResolvedPeer) || o.ctor != TLC_contacts_resolvedPeer)
+			return link_none(n, "That link didn't answer.");
+		tl_field(&o, TLF_contacts_resolvedPeer_peer);
+		if (tg_read_peer(r, &kind, &id))
+			return link_none(n, "That link didn't answer.");
+		tl_took(&o);
+		tl_field(&o, TLF_contacts_resolvedPeer_chats);
+		if (tg_read_chats(&n->peers, r))
+			return link_none(n, "That link didn't answer.");
+		tl_took(&o);
+		tl_field(&o, TLF_contacts_resolvedPeer_users);
+		if (tg_read_users(&n->peers, r))
+			return link_none(n, "That link didn't answer.");
+		tl_took(&o);
+		tl_close(&o);
+		link_chat(n, kind, id);
+	} else if (what == RS_INVITE || what == RS_JOIN) {
+		if (tl_open(&o, r, TLT_ChatInvite))
+			return link_none(n, "That invite didn't answer.");
+		if (o.ctor == TLC_chatInviteAlready || o.ctor == TLC_chatInvitePeek) {
+			/* ours already (or readable): the chat */
+			tl_field(&o, o.ctor == TLC_chatInvitePeek ? TLF_chatInvitePeek_chat : TLF_chatInviteAlready_chat);
+			if (tg_read_chat(&n->peers, r))
+				return link_none(n, "That invite didn't answer.");
+			tl_took(&o);
+			kind = n->peers.last_kind;
+			id = n->peers.last_id;
+			tl_close(&o);
+			link_chat(n, kind, id);
+		} else {			/* not joined: its preview, to join or not */
+			ECN_EVENT ev;
+			int broadcast = tl_field(&o, TLF_chatInvite_broadcast);
+			int mega = tl_field(&o, TLF_chatInvite_megagroup);
+			memset(&ev, 0, sizeof ev);
+			ev.type = ECN_EV_LINK;
+			ev.code = ECN_LINK_INVITE;
+			tl_field(&o, TLF_chatInvite_title);
+			tlr_string(r, ev.chat.title, sizeof ev.chat.title);
+			tl_took(&o);
+			if (tl_field(&o, TLF_chatInvite_about)) {
+				tlr_string(r, ev.text, sizeof ev.text);
+				tl_took(&o);
+			}
+			if (tl_field(&o, TLF_chatInvite_participants_count)) {
+				ev.seconds = (int)tlr_int(r);
+				tl_took(&o);
+			}
+			if (tl_close(&o))
+				return link_none(n, "That invite didn't answer.");
+			ev.chat.flags = broadcast ? ECN_CHAT_CHANNEL : ECN_CHAT_GROUP | (mega ? ECN_CHAT_SUPER : 0);
+			snprintf(ev.hint, sizeof ev.hint, "%s", n->rs_hash);
+			push(n, &ev);
+		}
+	}
+}
+
+/* a join's answer: the invite checked again, which now says the chat is ours; the chat list asked for again */
+static void resolve_joined(ECN *n)
+{
+	if (n->rs_what == RS_JOIN_CH) {		/* a public chat joined: it is ours, the list asked for again */
+		char kind;
+		uint64_t id;
+		n->rs_what = RS_NONE;
+		if (!tg_chat_parse(n->rs_hash, &kind, &id))
+			link_chat(n, kind, id);
+		list_first(n);
+		return;
+	}
+	if (resolve_send(n, RS_INVITE, n->rs_hash) == ECN_OK)
+		list_first(n);
+	else
+		link_none(n, "Joined, but the chat can't be shown now.");
+}
+
+static void resolve_error(ECN *n, const char *msg)
+{
+	int what = n->rs_what;
+	char t[160];
+	n->rs_what = RS_NONE;
+	if ((what == RS_JOIN || what == RS_JOIN_CH) && !strcmp(msg, "USER_ALREADY_PARTICIPANT")) {
+		n->rs_what = what;
+		resolve_joined(n);
+		return;
+	}
+	if (!strcmp(msg, "USERNAME_NOT_OCCUPIED") || !strcmp(msg, "USERNAME_INVALID"))
+		link_none(n, "That name isn't on Telegram.");
+	else if (!strcmp(msg, "INVITE_HASH_EXPIRED") || !strcmp(msg, "INVITE_HASH_INVALID") ||
+		 !strcmp(msg, "INVITE_HASH_EMPTY"))
+		link_none(n, "That invite is no longer good.");
+	else if (!strcmp(msg, "CHANNELS_TOO_MUCH"))
+		link_none(n, "You are in as many groups and channels as Telegram allows.");
+	else if (!strcmp(msg, "INVITE_REQUEST_SENT"))
+		link_none(n, "The group's admins let people in: your request is sent.");
+	else {
+		snprintf(t, sizeof t, "Telegram: that link couldn't be followed (%s).", msg);
+		link_none(n, t);
+	}
+}
+
+/* ---------------- the find dialog: people, groups and channels by name ---------------- */
+
+static int tg_search(ECN *n, const char *q)
+{
+	unsigned char b[256];
+	TLW w;
+	if (n->home.state != S_ONLINE || !n->signed_in || strlen(q) < 3 || strlen(q) > 100)
+		return ECN_E_STATE;
+	tlw_init(&w, b, sizeof b);
+	tlw_int(&w, (uint32_t)TL_contacts_search);
+	tlw_int(&w, 0);					/* flags: no only-broadcasts, no bots */
+	tlw_string(&w, q);
+	tlw_int(&w, 12);				/* limit */
+	if (w.err || api_call(n, R_SEARCH, b, tlw_len(&w)))
+		return ECN_E_MEMORY;
+	last_req->random_id = ++n->sr_serial;
+	return ECN_OK;
+}
+
+/* contacts.found: its own chats' results and the others', their chats and users into the table, then
+   each as an ECN_EV_FOUND; dropped when a newer search has been asked since */
+static void search_answer(ECN *n, TLR *r, uint64_t serial)
+{
+	TLOBJ o;
+	struct { char kind; uint64_t id; int mine; } got[32];
+	int ng = 0, pass, i;
+	ECN_EVENT ev;
+	if (tl_open(&o, r, TLT_contacts_Found) || o.ctor != TLC_contacts_found)
+		return;
+	for (pass = 0; pass < 2; pass++) {
+		uint32_t cnt, k;
+		tl_field(&o, pass ? TLF_contacts_found_results : TLF_contacts_found_my_results);
+		if (tlr_int(r) != 0x1cb5c415UL)
+			return;
+		cnt = tlr_int(r);
+		for (k = 0; k < cnt && !r->err; k++) {
+			char kind;
+			uint64_t id;
+			if (tg_read_peer(r, &kind, &id))
+				return;
+			if (ng < 32) {
+				got[ng].kind = kind;
+				got[ng].id = id;
+				got[ng].mine = !pass;
+				ng++;
+			}
+		}
+		tl_took(&o);
+	}
+	tl_field(&o, TLF_contacts_found_chats);
+	if (tg_read_chats(&n->peers, r))
+		return;
+	tl_took(&o);
+	tl_field(&o, TLF_contacts_found_users);
+	if (tg_read_users(&n->peers, r))
+		return;
+	tl_took(&o);
+	tl_close(&o);
+	if (serial != n->sr_serial)
+		return;
+	for (i = 0; i < ng; i++) {
+		memset(&ev, 0, sizeof ev);
+		ev.type = ECN_EV_FOUND;
+		ev.code = got[i].mine;
+		if (!tg_peer_row(&n->peers, got[i].kind, got[i].id, &ev.chat))
+			push(n, &ev);
+	}
+	memset(&ev, 0, sizeof ev);
+	ev.type = ECN_EV_FOUND_END;
+	push(n, &ev);
+}
+
 const ECN_NET ecn_telegram = {
 	"telegram", "Telegram",
 	"An unofficial client that uses Telegram's API.",
@@ -3733,5 +4295,8 @@ const ECN_NET ecn_telegram = {
 	tg_list, tg_open, tg_mark_read, tg_send_text, tg_get_photo, tg_send_photo, tg_stop,
 	tg_set_chat,
 	"TGAPI",			/* the user's own api_id and api_hash (decision 11) */
-	tg_take_data, tg_free_data, tg_open_newer, tg_ad
+	tg_take_data, tg_free_data, tg_open_newer, tg_ad,
+	tg_leave, tg_delete_chat,
+	tg_resolve, tg_join,
+	tg_search
 };

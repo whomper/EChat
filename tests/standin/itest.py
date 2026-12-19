@@ -306,6 +306,61 @@ if not ok or os.environ.get("ITEST_VERBOSE"):
     print(r.stdout[-6000:] + r.stderr, pages)
 bad += not ok
 standin.many(0)
+# (after the runs that count Ann's messages: each run adds one to her chat)
+# people, groups and channels found by name: two searches asked at once (the first's answer is dropped), then
+# one that finds nothing; a name of two letters isn't asked
+before = len(standin.DCS.calls)
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_FIND="1")
+env.pop("TG_API_ID", None)
+r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % tcp], env=env, capture_output=True, text=True, timeout=120)
+got = [l.strip() for l in r.stdout.splitlines() if l.startswith("  found")]
+want = ["found  g3001 Atari Club 1 (ours)", "found  u2502 Atari Hacker 0", "found  s4003 Atari Forum 48", "found end", "found end"]
+calls = [c for c in standin.DCS.calls[before:] if c[0] == "search"]
+ok = r.returncode == 0 and got == want and calls == [("search", "ata"), ("search", "atari"), ("search", "zzzz")]
+print("itest find: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(got, calls)
+    print(r.stdout + r.stderr)
+bad += not ok
+# links followed: a name (with a message), @name, a public channel the account isn't in, a name nobody has,
+# an invite (its preview, then joined, which puts the group in the list), links that are no chat's
+before = len(standin.DCS.calls)
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_LINKS="1")
+env.pop("TG_API_ID", None)
+r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % tcp], env=env, capture_output=True, text=True, timeout=120)
+got = [l.split(None, 1)[1] for l in r.stdout.splitlines() if l.startswith("  link ")]
+want = ["1 s4001 14 Falcon News (0) ", "1 u2001  Ann Levi (0) ", "1 s4003  Atari Forum (0) ",
+        "3    (0) That name isn't on Telegram.",
+        "2   Atari Hackers (12) A group for people who hack their Ataris.", "1 s5001  Atari Hackers (0) ",
+        "1 s4002 15 Club Notices (0) ", "3    (0) That chat isn't one of yours.", "1 s4003  Atari Forum (0) "]
+calls = [c for c in standin.DCS.calls[before:] if c[0] in ("resolve", "invite", "join", "joinchannel")]
+wcalls = [("resolve", "falcon_news"), ("resolve", "ann_levi"), ("resolve", "atari_forum"), ("resolve", "nobody_here"),
+          ("invite", "AbCdEf123456"), ("join", "AbCdEf123456"), ("invite", "AbCdEf123456")]
+wcalls += [("joinchannel", 4003)]   # (the private link asks nobody; the public channel found above is joined last)
+ok = r.returncode == 0 and got == want and calls[:len(wcalls)] == wcalls
+print("itest links: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(got, calls)
+    print(r.stdout + r.stderr)
+bad += not ok
+standin.restore_chats()
+# chats deleted and left: a one-to-one chat's history for both (revoke), a basic group left, then its
+# history deleted, a channel left, another deleted (which is leaving it); a one-to-one chat isn't left
+before = len(standin.DCS.calls)
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_CHATOPS="1")
+env.pop("TG_API_ID", None)
+r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % tcp], env=env, capture_output=True, text=True, timeout=120)
+ops = [c for c in standin.DCS.calls[before:] if c[0] in ("delete", "leave")]
+want = [("delete", "u", 2003, True, False), ("leave", "g", 3001), ("delete", "g", 3001, False, False), ("leave", "c", 4001),
+        ("leave", "c", 4002)]
+gone = [l.split()[1] for l in r.stdout.splitlines() if l.startswith("  gone ")]
+ok = r.returncode == 0 and ops == want and gone == ["u2003", "g3001", "s4001", "s4002"]
+print("itest delete and leave: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(ops, gone)
+    print(r.stdout + r.stderr)
+bad += not ok
+standin.restore_chats()
 keys = [c for c in standin.DCS.calls if c[0] == "auth_key"]
 files = [c for c in keys if standin.DCS.dc_of.get(c[1]) == 1]
 reads = [c for c in standin.DCS.calls if c[0] == "read" and c[1:] == ("u", 2001, 11)]
@@ -313,8 +368,8 @@ print("itest: Ann's chat marked read up to 11: %s" % ("yes" if reads else "NO"))
 bad += not reads
 # one key a run at home (two for the runs that move to DC 3), and one at DC 1 for each run that fetched Tom's photo
 # (tcp, http, the lost line, the faults, another DC); the photo sent again after bad_server_salt is a run too,
-# and so are the answer slow to come, the clock 2 hours ahead and the long list's
-ok = len(keys) - len(files) == 17 and len(files) == 5
+# and so are the answer slow to come, the clock 2 hours ahead, the long list's and the chats deleted and left
+ok = len(keys) - len(files) == 20 and len(files) == 5
 print("itest: %d auth keys made (one a run, two for the moved QR sign-in), %d of them for photos at DC 1: %s" %
       (len(keys) - len(files), len(files), "PASS" if not bad and ok else "FAIL"))
 sys.exit(1 if bad or not ok else 0)
