@@ -3554,7 +3554,7 @@ static unsigned long code_sent_at;
 static char ask_hint[ECN_NAME];
 
 
-static const char *const ask_word[] = { "none", "phone", "code", "password", "qr", "user", "server", "name" };
+static const char *const ask_word[] = { "none", "phone", "code", "password", "qr", "user", "server", "name", "token" };
 
 /* the network's UTF-8 in the Atari's characters (common's charset.c: its
    Hebrew at 0xC2-0xDC, what bidi.c and the fonts take), at most size - 1;
@@ -6845,7 +6845,7 @@ static void pw_dialog(short i)
    service. Cancel leaves the service signed out (until the next start) */
 static void ask_sign_in(void)
 {
-	static char a[64], b2[40], title[48], line1[64], line2[64];
+	static char a[112], b2[40], title[48], line1[64], line2[64];
 	short ask = ask_pending, i = ask_svc, r, field, ok, cancel, back = -1, again = -1, qrb = -1;
 	const ECN_NET *n;
 	COUNTRY country;
@@ -6862,7 +6862,7 @@ static void ask_sign_in(void)
 	}
 	/* the rigs' line once the dialog shows (signin_run): what they type
 	   then goes into it, not into the window under it */
-	snprintf(ask_say, sizeof(ask_say), "ECHAT ask %s %s\n", ask < 8 ? ask_word[ask] : "?", n->name);
+	snprintf(ask_say, sizeof(ask_say), "ECHAT ask %s %s\n", ask < 9 ? ask_word[ask] : "?", n->name);
 again_phone:
 	if (!db_alloc(&b, 24, 14, 0, 3, 0))
 		return;
@@ -6917,6 +6917,19 @@ again_phone:
 		cancel = db_button(&b, 52 - 24, 9, 10, "Cancel", EXIT);
 		ok = db_button(&b, 52 - 12, 9, 10, "Sign in", EXIT | DEFAULT);
 		break;
+	case ECN_ASK_TOKEN:		/* a bot token (Discord's), masked as a password is */
+		snprintf(line2, sizeof(line2), "%s", ask_hint);
+		db_begin(&b, 56, 11);
+		signin_band(&b, 56, title);
+		db_text(&b, 2, 2, n->about);
+		db_text(&b, 2, 3, "The bot's token (developer portal, Bot page):");
+		if (ask_hint[0])
+			db_text(&b, 2, 4, line2);
+		db_text(&b, 2, 6, "Token");
+		field = db_framed(&b, db_pass(&b, 9, 6, a, 40, 95));
+		cancel = db_button(&b, 56 - 24, 9, 10, "Cancel", EXIT);
+		ok = db_button(&b, 56 - 12, 9, 10, "Sign in", EXIT | DEFAULT);
+		break;
 	case ECN_ASK_NAME:		/* a new account: its name */
 		snprintf(line1, sizeof(line1), "This number has no %s account yet:", n->title);
 		db_begin(&b, 52, 12);
@@ -6951,7 +6964,7 @@ again_phone:
 	signin_qrb = 0;
 	if (again > 0)		/* its countdown ended before the tree goes: dlg_do would tick it in the next dialog */
 		dlg_countdown(b.tree, again, 0, "Send it again in %u:%02u", "Send it again");
-	if (ask == ECN_ASK_PASSWORD)
+	if (ask == ECN_ASK_PASSWORD || ask == ECN_ASK_TOKEN)
 		for (field = 0; field < b.nlf; field++)
 			memset(b.lf[field].view, 0, sizeof(b.lf[field].view));
 	db_free(&b);
@@ -6985,6 +6998,7 @@ again_phone:
 		snprintf(whole, sizeof(whole), "%s%s%s", a, ask == ECN_ASK_NAME && b2[0] ? " " : "",
 			 ask == ECN_ASK_NAME ? b2 : "");
 		u = atari_to_utf8(whole, strlen(whole), &un);
+		memset(whole, 0, sizeof(whole));
 		r = u ? (short)svc[i].net->sign_in(svc[i].acct, ask, u) : ECN_E_MEMORY;
 		if (r == ECN_E_NOTYET) {
 			/* not now (a wait runs): the service asks again after it */
