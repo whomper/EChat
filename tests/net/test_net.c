@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../src/net/net.h"
+#include "../../atari/echat_host.h"	/* ECHAT_SLOTS: the services the window can run at once */
 
 static int fails, checks;
 static void check(int ok, const char *what)
@@ -45,6 +46,22 @@ int main(void)
 		      t->list && t->open && t->mark_read && t->send_text && t->get_photo && t->send_photo && t->stop,
 		      "every call filled");
 		check(!t->take_data == !t->free_data, "a photo's bytes handed over: both calls, or neither");
+	}
+	/* the window runs every registered network at once, one slot each: the registry fits its slots,
+	   and no two networks share a name (the INF's [SERVICES] and [NAME] sections) */
+	check(i >= 1 && i <= ECHAT_SLOTS, "the registry fits the window's service slots");
+	{
+		int a, b;
+		for (a = 0; ecn_nets[a]; a++)
+			for (b = a + 1; ecn_nets[b]; b++)
+				check(strcmp(ecn_nets[a]->name, ecn_nets[b]->name) != 0, "network names are unique");
+		for (a = 0; ecn_nets[a]; a++) {
+			const char *p;
+			int lower = 1;
+			for (p = ecn_nets[a]->name; *p; p++)
+				lower &= *p >= 'a' && *p <= 'z';
+			check(lower, "a network's name is lower case letters (its INF key)");
+		}
 	}
 	check(ecn_find("nonesuch") == 0, "an unknown network: none");
 	{

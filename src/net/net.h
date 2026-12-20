@@ -68,13 +68,15 @@ typedef struct {
 	unsigned long (*ms)(void);
 	int64_t (*now)(void);
 	/* this account's files (keys, state), in the program's folder: a name
-	   the adapter chooses, made unique per account by the core */
+	   the adapter chooses, prefixed with its own (Telegram's "TG...") so that
+	   two networks' files never meet */
 	char *(*load)(const char *name, long *len);
 	int (*save)(const char *name, const void *data, long len);	/* kept encrypted (G 7.2) */
 	void (*log)(const char *line);	/* never a message, a code or a key (G 7.2) */
 	/* the program's settings for this network, by name ("" or NULL when not
 	   set): Telegram's "transport" (tcp, http), "test" (1: the test DCs),
-	   "server" (a stand-in's address, the rigs'), "api_id", "api_hash" */
+	   "server" (a stand-in's address, the rigs'), "api_id", "api_hash".
+	   Each service has settings of its own (atari/echat_host.c: one table per service slot) */
 	const char *(*setting)(const char *name);
 	void *ctx;
 	/* a file the user picked (a photo to send): its size, and a part of it
