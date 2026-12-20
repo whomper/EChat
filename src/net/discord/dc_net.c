@@ -41,7 +41,7 @@
 
 enum { S_IDLE, S_NEEDTOKEN, S_WAIT, S_CONNECT, S_HS, S_LIVE, S_FAILED };
 
-typedef struct { char id[DC_SNOW]; char name[40]; } GUILD;
+typedef struct { char id[DC_SNOW]; char name[40]; DC_GP gp; unsigned char refresh; } GUILD;
 typedef struct { char id[DC_SNOW]; char name[32]; unsigned char guild; } CAT;
 typedef struct {
 	char id[DC_SNOW];
@@ -53,6 +53,7 @@ typedef struct {
 	unsigned char guild;	/* GUILD index, DM */
 	unsigned char used, dirty, gone;
 	unsigned char nowrite;	/* a 403 on a send: the bot may not post here (the row turns read only) */
+	unsigned char noperm;	/* the guild's roles and the channel's overwrites say it may not (dc_perm.c) */
 } CHAN;
 typedef struct { ECN_EVENT ev; char text[DC_TEXT]; } QE;
 
@@ -99,6 +100,9 @@ struct ECN {
 	int hn, hnext, hdir, hcount;
 	char hchat[DC_SNOW];
 	QE out;			/* the event poll() last gave: its text lives here */
+	/* a guild's permissions fetched again (a role or the bot's own roles changed): which guild, which call */
+	struct { int on, gi, phase; } pr;
+	DC_GP pgp;		/* what the refresh builds */
 	/* a message to send (one at a time), and the ids of the last ones sent */
 	struct { int on, tries; char chat[DC_SNOW], reply[DC_SNOW]; char *json; } snd;
 	char sent[SENT_N][DC_SNOW];
@@ -233,12 +237,24 @@ static int64_t snow_time(const char *id)
 static void take_channel(ECN *n, JS *j, int guild)
 {
 	char key[24], id[DC_SNOW], name[48], parent[DC_SNOW], last[DC_SNOW], gid[DC_SNOW];
-	int type = -1;
+	int type = -1, ow_known = 0, can = 1;
 	CHAN *c;
 	id[0] = name[0] = parent[0] = last[0] = gid[0] = 0;
 	if (js_peek(j) != '{') {
 		js_skip(j);
 		return;
+	}
+	if (guild < 0) {		/* (a channel event: its guild first, as the overwrites need its roles) */
+		JS pre = *j;
+		js_obj(&pre);
+		while (js_key(&pre, key, sizeof key)) {
+			if (!strcmp(key, "guild_id")) {
+				js_str(&pre, gid, sizeof gid);
+				break;
+			}
+			js_skip(&pre);
+		}
+		guild = gid[0] ? find_gd(n, gid) : -1;
 	}
 	js_obj(j);
 	while (js_key(j, key, sizeof key)) {
@@ -254,7 +270,10 @@ static void take_channel(ECN *n, JS *j, int guild)
 			js_str(j, last, sizeof last);
 		else if (!strcmp(key, "guild_id"))
 			js_str(j, gid, sizeof gid);
-		else
+		else if (!strcmp(key, "permission_overwrites") && guild >= 0 && n->gd[guild].gp.known) {
+			can = dc_can_send(&n->gd[guild].gp, dc_overwrites(j, &n->gd[guild].gp, n->my_id));
+			ow_known = 1;
+		} else
 			js_skip(j);
 	}
 	if (j->bad || !id[0])
@@ -291,6 +310,15 @@ static void take_channel(ECN *n, JS *j, int guild)
 	c->guild = (unsigned char)guild;
 	if (!c->time)
 		c->time = snow_time(last);
+	if (guild >= 0 && n->gd[guild].gp.known) {
+		/* the roles and the overwrites say (a channel without overwrites: the guild's base alone); a 403 learned
+		   before is forgotten when they say yes now */
+		if (!ow_known)
+			can = dc_can_send(&n->gd[guild].gp, n->gd[guild].gp.base);
+		c->noperm = !can;
+		if (can)
+			c->nowrite = 0;
+	}
 	c->dirty = 1;
 }
 
@@ -324,6 +352,11 @@ static void guild_create(ECN *n, JS *d)
 	}
 	dc_copy(n->gd[g].name, (int)sizeof n->gd[g].name, name);
 	dc_cut8(n->gd[g].name, sizeof n->gd[g].name);
+	dc_guild_perms(d, n->my_id, &n->gd[g].gp);	/* (before the channels: their overwrites need it) */
+	n->gd[g].refresh = 0;
+	dlog(n, "guild permissions %s", n->gd[g].gp.known ? (n->gd[g].gp.all ? "known, all" : "known") : "not known");
+	if (!n->gd[g].gp.known && n->gd[g].gp.gid[0])
+		n->gd[g].refresh = 1;	/* (the event did not carry the bot's member: asked for) */
 	/* its channels (second pass: the order of a guild's keys is not promised) */
 	j = *d;
 	js_obj(&j);
@@ -348,8 +381,9 @@ static void make_row(ECN *n, CHAN *c, ECN_CHAT *r)
 	r->time = c->time;
 	r->unread = c->unread;
 	dc_copy(r->preview, (int)sizeof r->preview, c->preview);
-	/* writable until Discord says 403 for it (no input line then) */
-	r->flags = c->nowrite ? ECN_CHAT_READONLY : 0;
+	/* writable unless the guild's roles and the channel's overwrites say no, or Discord said 403 for it (no
+	   input line then) */
+	r->flags = c->nowrite || c->noperm ? ECN_CHAT_READONLY : 0;
 	if (c->guild == DM) {
 		dc_copy(r->title, (int)sizeof r->title, c->name[0] ? c->name : "Direct message");
 	} else {
@@ -627,6 +661,66 @@ static void on_ready(ECN *n, JS *d)
 	dlog(n, "ready");
 }
 
+/* a role of a guild changed (GUILD_ROLE_UPDATE's role, GUILD_ROLE_DELETE's role_id): if it is @everyone's or one of
+   the bot's, the guild's permissions are fetched again */
+static void role_event(ECN *n, JS *d)
+{
+	char key[16], gid[DC_SNOW], rid[DC_SNOW];
+	int g, i, mine = 0;
+	gid[0] = rid[0] = 0;
+	if (js_peek(d) != '{')
+		return;
+	js_obj(d);
+	while (js_key(d, key, sizeof key)) {
+		if (!strcmp(key, "guild_id"))
+			js_str(d, gid, sizeof gid);
+		else if (!strcmp(key, "role_id"))
+			js_str(d, rid, sizeof rid);
+		else if (!strcmp(key, "role") && js_peek(d) == '{') {
+			char k2[8];
+			js_obj(d);
+			while (js_key(d, k2, sizeof k2)) {
+				if (!strcmp(k2, "id"))
+					js_str(d, rid, sizeof rid);
+				else
+					js_skip(d);
+			}
+		} else
+			js_skip(d);
+	}
+	if ((g = find_gd(n, gid)) < 0 || !rid[0])
+		return;
+	if (!n->gd[g].gp.known || !strcmp(rid, gid))
+		mine = 1;
+	for (i = 0; i < n->gd[g].gp.nroles; i++)
+		mine |= n->gd[g].gp.role[i] == dc_low32(rid);
+	if (mine)
+		n->gd[g].refresh = 1;
+}
+
+/* the bot's own member changed (its roles): the permissions are fetched again */
+static void member_event(ECN *n, JS *d)
+{
+	char key[16], gid[DC_SNOW];
+	JS j = *d;
+	DC_GP tmp;
+	int g;
+	gid[0] = 0;
+	memset(&tmp, 0, sizeof tmp);
+	if (js_peek(&j) != '{' || !dc_member_roles(&j, n->my_id, &tmp))
+		return;
+	j = *d;
+	js_obj(&j);
+	while (js_key(&j, key, sizeof key)) {
+		if (!strcmp(key, "guild_id"))
+			js_str(&j, gid, sizeof gid);
+		else
+			js_skip(&j);
+	}
+	if ((g = find_gd(n, gid)) >= 0)
+		n->gd[g].refresh = 1;
+}
+
 static void dispatch(ECN *n, const char *t, JS *d)
 {
 	if (!strcmp(t, "READY"))
@@ -673,7 +767,11 @@ static void dispatch(ECN *n, const char *t, JS *d)
 		for (i = 0; g >= 0 && i < MAXCH; i++)
 			if (n->ch[i].used && n->ch[i].guild == g)
 				n->ch[i].gone = 1;
-	} else if (!strcmp(t, "MESSAGE_CREATE"))
+	} else if (!strcmp(t, "GUILD_ROLE_UPDATE") || !strcmp(t, "GUILD_ROLE_DELETE"))
+		role_event(n, d);
+	else if (!strcmp(t, "GUILD_MEMBER_UPDATE"))
+		member_event(n, d);
+	else if (!strcmp(t, "MESSAGE_CREATE"))
 		on_message_create(n, d, 0, 0);
 	else if (!strcmp(t, "MESSAGE_UPDATE"))
 		on_message_create(n, d, 1, 0);
@@ -1005,6 +1103,78 @@ static int hist_run(ECN *n)
 	return 1;
 }
 
+/* ---- a guild's permissions fetched again: the bot's member, the roles, the channels (one call a turn) ---- */
+
+static void perm_run(ECN *n)
+{
+	char path[96], err[160];
+	long wait = 0;
+	int st;
+	SBUF b;
+	GUILD *g;
+	JS j;
+	if (!n->pr.on) {
+		int i;
+		for (i = 0; i < n->ngd && !n->gd[i].refresh; i++)
+			;
+		if (i == n->ngd)
+			return;
+		n->pr.on = 1;
+		n->pr.gi = i;
+		n->pr.phase = 0;
+		n->pgp = n->gd[i].gp;
+		n->pgp.nroles = n->pgp.have_member = n->pgp.have_roles = n->pgp.known = n->pgp.all = 0;
+		if (n->pgp.owner)
+			n->pgp.have_member = n->pgp.have_roles = 1, n->pgp.base = 0xffffffffu;
+	}
+	g = &n->gd[n->pr.gi];
+	if (n->pr.phase == 0 && n->pgp.owner)
+		n->pr.phase = 2;
+	snprintf(path, sizeof path, n->pr.phase == 0 ? "/guilds/%s/members/%s" : n->pr.phase == 1 ? "/guilds/%s/roles" : "/guilds/%s/channels",
+		 g->id, n->my_id);
+	sb_init(&b);
+	err[0] = 0;
+	st = dc_rest_get(&n->rest, n->h->ms(), path, &b, HIST_BODY, &wait, err, sizeof err);
+	if (st == DC_REST_DEFER || st == 429) {
+		sb_free(&b);
+		return;			/* (asked again next turn: the rate limit holds it) */
+	}
+	js_init(&j, b.s ? b.s : "", b.len);
+	if (st != 200) {
+		dlog(n, "permissions: answer %d", st);
+		g->refresh = 0;
+		n->pr.on = 0;
+	} else if (n->pr.phase == 0) {
+		if (!dc_member_roles(&j, n->my_id, &n->pgp)) {
+			dlog(n, "permissions: no member answer");
+			g->refresh = 0;
+			n->pr.on = 0;
+		} else
+			n->pr.phase = 1;
+	} else if (n->pr.phase == 1) {
+		dc_roles_base(&j, &n->pgp);
+		dc_guild_done(&n->pgp);
+		if (!n->pgp.known) {
+			dlog(n, "permissions: no roles answer");
+			g->refresh = 0;
+			n->pr.on = 0;
+		} else
+			n->pr.phase = 2;
+	} else {
+		dc_guild_done(&n->pgp);
+		g->gp = n->pgp;
+		if (js_peek(&j) == '[') {
+			js_arr(&j);
+			while (js_item(&j))
+				take_channel(n, &j, n->pr.gi);
+		}
+		dlog(n, "permissions fetched again: %s", g->gp.all ? "all" : "known");
+		g->refresh = 0;
+		n->pr.on = 0;
+	}
+	sb_free(&b);
+}
+
 /* ---- the calls ---- */
 
 static ECN *dc_create(const ECN_HOST *host)
@@ -1142,6 +1312,8 @@ static void dc_step(ECN *n, unsigned ms)
 		send_run(n);
 	else if (n->hist.on && n->token[0] && n->qn < QN - 1)
 		hist_run(n);
+	else if (n->state == S_LIVE && n->token[0] && n->my_id[0])
+		perm_run(n);
 }
 
 static int dc_poll(ECN *n, ECN_EVENT *ev)
@@ -1338,7 +1510,7 @@ static int dc_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 	c = find_ch(n, chat);
 	if (!c || !all_digits(chat) || !utf8)
 		return ECN_E_STATE;
-	if (c->nowrite) {
+	if (c->nowrite || c->noperm) {
 		status(n, "Discord: the bot may not post in this channel");
 		return ECN_E_NOTSUP;
 	}

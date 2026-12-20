@@ -570,6 +570,80 @@ static void fatal(void)
 	check_log();
 }
 
+static int count_status(int from, const char *s);
+/* ---- permissions: read-only rows from the roles and overwrites, before any 403 ---- */
+#define RULES "700000000000000004"
+#define STAFF "700000000000000005"
+static int p_rows4(int from) { return count_type(from, ECN_EV_CHAT) >= 4; }
+static int ro(const char *title)
+{
+	REC *r = chat_row(0, title);
+	return r && (r->chat.flags & ECN_CHAT_READONLY) != 0;
+}
+static int p_hw_ro(int from) { (void)from; return ro("#hardware"); }
+static int p_gen_ro(int from) { (void)from; return ro("#general") && ro("#hardware"); }
+static int p_rules_ro(int from) { (void)from; return ro("#rules"); }
+
+static void perms(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(8000, p_rows4, 0), "four rows");
+	check(!ro("#general") && !ro("#hardware"), "no overwrites: writable");
+	check(ro("#rules"), "#rules (@everyone's overwrite denies sending): read only at once");
+	check(!ro("#staff"), "#staff (the bot's role may send though @everyone may not): writable");
+	check(strstr(logbuf, "guild permissions known") != 0, "the permissions were known from the event");
+	mark = nrec;
+	check(net->send_text(ac, RULES, "", "hello") == ECN_E_NOTSUP, "sending to the read only channel is refused at once");
+	pump(300, 0, 0);
+	check(count_status(mark, "Discord: the bot may not post") == 1 && count_type(mark, ECN_EV_ERROR) == 0, "with one status line, no alert");
+	check(net->send_text(ac, STAFF, "", "hello staff") == ECN_OK, "sending to #staff goes");
+	pump(1500, 0, 0);
+	check(count_type(mark, ECN_EV_ERROR) == 0 && !ro("#staff"), "and works (no 403)");
+	net->destroy(ac);
+	check_log();
+}
+
+/* CHANNEL_UPDATE changes #hardware's overwrites: its row turns read only */
+static void permchan(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_rows2, 0) && !ro("#hardware"), "#hardware writable at first");
+	check(pump(8000, p_hw_ro, 0), "CHANNEL_UPDATE with a deny: its row turns read only");
+	check(!ro("#general"), "#general stays writable");
+	net->destroy(ac);
+	check_log();
+}
+
+/* GUILD_ROLE_UPDATE takes @everyone's SEND_MESSAGES away: the permissions are fetched again, rows turn read only (#staff
+   keeps its role's allow) */
+static void permrole(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(8000, p_rows4, 0) && !ro("#general"), "writable at first");
+	check(pump(12000, p_gen_ro, 0), "after the role update and the refresh: #general and #hardware read only");
+	pump(500, 0, 0);
+	check(strstr(logbuf, "permissions fetched again") != 0, "the permissions were fetched again");
+	net->destroy(ac);
+	check_log();
+}
+
+/* the event has no member of the bot's: its permissions are fetched (member, roles, channels), then the rows say */
+static void nomember(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(8000, p_rows4, 0), "four rows");
+	check(pump(8000, p_rules_ro, 0), "after the fetch #rules is read only");
+	check(strstr(logbuf, "guild permissions not known") != 0 && strstr(logbuf, "permissions fetched again") != 0, "not known at first, then fetched");
+	check(!ro("#general") && !ro("#staff"), "the others writable");
+	net->destroy(ac);
+	check_log();
+}
+
 static int p_wait(int from) { return count_type(from, ECN_EV_WAIT) > 0; }
 
 static void limit(void)
@@ -791,6 +865,10 @@ int main(int argc, char **argv)
 	else if (!strcmp(sc, "invalid")) invalid();
 	else if (!strcmp(sc, "invalidtrue")) invalid_true();
 	else if (!strcmp(sc, "fatal")) fatal();
+	else if (!strcmp(sc, "perms")) perms();
+	else if (!strcmp(sc, "permchan")) permchan();
+	else if (!strcmp(sc, "permrole")) permrole();
+	else if (!strcmp(sc, "nomember")) nomember();
 	else if (!strncmp(sc, "reconn", 6)) reconn();
 	else if (!strcmp(sc, "zlibbig") || !strcmp(sc, "zlibbad")) zfallback();
 	else if (!strcmp(sc, "badtoken")) badtoken();
