@@ -230,7 +230,7 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
 
 No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
 
-## Planned: Discord, before Signal (decided 19 Dec 2026; nothing built; starts after 0.7)
+## Discord, before Signal (decided 19 Dec 2026; step 3 built on branch `discord-adapter`, 20 Dec; starts after 0.7)
 
 EChat becomes a multi-service client: Telegram and Discord connected at the same time (DESIGN decision 15).
 
@@ -244,8 +244,28 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   entry per `ecn_nets[]` line and calls Telegram only through it. The one gap was the host: `atari/echat_host.c` kept a single
   table of settings and a single api_id/api_hash for every service. Now each service slot has its own `ECN_HOST`
   (`echat_hosts[i]`), settings and key pair (`echat_set(slot, ...)`, `echat_api_*(slot, ...)`); no visible change.
-  `tests/net` checks that the registry fits the slots and its names are unique. Left for step 3: Discord's own sign-in step
-  (a bot token), its servers and channels as chat rows (a group/category field), and its files, named with its own prefix.
+  `tests/net` checks that the registry fits the slots and its names are unique.
+- **Step 3, read-only bot adapter: built (20 Dec), against the stand-in only.** `src/net/discord/` (prefix `dc_`): the Gateway
+  over common's `ws.c` (HELLO, heartbeat with jitter and an ACK check, IDENTIFY with GUILDS, GUILD_MESSAGES, DIRECT_MESSAGES and
+  MESSAGE_CONTENT, READY, GUILD_CREATE read into one fixed 128 KB buffer with bigger events skipped and counted, MESSAGE_CREATE
+  into the open chat or an unread count, RESUME with a back-off and the 5 s IDENTIFY spacing), REST over `http.c` (Bot
+  authorisation, the User-Agent, 429 `retry_after`, an empty bucket waits a second), chat rows (guild and category in `ECN_CHAT`,
+  DMs from their first message), history by `before=` oldest first, text only (reply quote, `[file]`, `[embed: title]`,
+  `[sticker]` and reaction chips as lines). The token is `ECN_ASK_TOKEN` (a masked dialog in the window, kept encrypted by the
+  host as DCTOKEN), the service is in Settings and off by default, and `SERVER=host:port` in `[DISCORD]` points it at a plain
+  stand-in. Every row is marked read-only until sending lands. Checked by `make test` (`test-dc`: 37 checks), `make itest`
+  (`tests/discord/run.py`, nine scenarios on 127.0.0.1: sign-in, rows, history and older pages, push and unread, lost link and
+  RESUME, refused token, kept token, a 200 KB GUILD_CREATE skipped and a 100 KB one taken, 429, no ACK), `make -C atari`,
+  `make check060` and `make firebee`. **Not run: the Hatari rigs** (the window rig, the token dialog and a Discord row in
+  the list are untried), real Discord, TLS to discord.com (never tried: needs the probe, risk 1 of the feasibility study).
+  Patches for the hub: `patches/0001` (ws.c) and `patches/0002` (json.c: `keep_nl`, `js_num_ms`, `js_put8`).
+  Left: the tree in the list (DMs first, then guilds and their categories folding; titles are "Guild #channel" until then),
+  sending (step 4: `js_put8` and POST), photos and attachments (step 5), mention names (`<@id>` stays raw), thread and
+  forum channels, the channel order Discord intends (rows come as the Gateway lists them), an unread count from Discord's own
+  read state (a bot has none: ours alone), `zlib-stream` (needs a resumable inflate), a non-blocking connect and REST (they
+  wait as `conn.c` and `http.c` do, through `pf_idle`), a session kept across EChat's starts, and the speed rows with
+  Discord on. Memory: the adapter holds some 180 KB (the buffer, 256 channels, six queued events) once its service is on; the
+  program grows by about 30 KB of code with `ws.c`, `http.c` and `json.c` linked.
 - Native on the Falcon and up (TLS 1.2 or newer). To check first: whether tls.ovl takes Discord's certificate chain, a
   WebSocket upgrade, zlib inflate, and JSON in the memory left beside Telegram.
 - **The account: a bot account first; the owner's own account is considered later (decided 19 Dec 2026, changed from "own account first").** A bot is the route Discord allows: it sees only the servers it was added to, and no personal DMs. What follows applies if a personal account is taken up later: all servers and DMs, so EChat would log in as a user. Discord's
