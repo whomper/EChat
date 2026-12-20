@@ -35,6 +35,17 @@ SCENARIOS = [
     ("zlibbig", ["--pad-guild", "70000", "--pad-random"], [("gateway open zlib=1", 1, 1), ("gateway open zlib=0", 1, 1), ("gateway op 2", 2, 2)]),
     ("zlibbad", ["--break-zlib", "2"], [("gateway open zlib=1", 1, 1), ("gateway open zlib=0", 1, 1)]),
     ("basic-plain", ["--heartbeat-ms", "400"], [("gateway open zlib=0", 1, 1), ("gateway open zlib=1", 0, 0)]),
+    ("invalid", ["--heartbeat-ms", "400", "--resume-invalid", "1"],
+     [("gateway op 6", 1, 1), ("gateway op 2", 2, 2), ("gateway open", 2, 2)]),
+    ("invalidtrue", ["--heartbeat-ms", "400", "--resume-invalid-true", "1"],
+     [("gateway op 6", 2, 2), ("gateway op 2", 1, 1)]),
+    ("reconn-4000", ["--close-after", "1.0:4000"], [("gateway op 6", 1, 1), ("gateway op 2", 1, 1)]),
+    ("reconn-4007", ["--close-after", "1.0:4007"], [("gateway op 6", 0, 0), ("gateway op 2", 2, 2)]),
+    ("reconn-4009", ["--close-after", "1.0:4009"], [("gateway op 6", 0, 0), ("gateway op 2", 2, 2)]),
+    ("reconn-1000", ["--close-after", "1.0:1000"], [("gateway op 6", 0, 0), ("gateway op 2", 2, 2)]),
+    ("reconn-4003", ["--close-after", "1.0:4003"], [("gateway op 6", 0, 0), ("gateway op 2", 2, 2)]),
+    ("reconn-op7", ["--op7-after", "1.0"], [("gateway op 6", 1, 1), ("gateway op 2", 1, 1)]),
+    ("fatal", ["--close-after", "1.0:4014"], [("gateway open", 1, 1)]),
     ("noack", ["--heartbeat-ms", "300", "--no-ack"], [("gateway op 6", 1, 99)]),
 ]
 

@@ -484,6 +484,92 @@ static void zfallback(void)
 	check_log();
 }
 
+/* the link goes down (hostplat_drop) with a message posted meanwhile: a refused RESUME means a new session, and the
+   open chat's messages are asked for again so the one that came meanwhile is not lost */
+static void invalid(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0) && pump(3000, p_rows2, 0), "online, with its rows");
+	net->open(ac, GENERAL, "", 40);
+	check(pump(5000, p_page, 0), "history");
+	mark = nrec;
+	hostplat_drop();
+	pump(300, 0, 0);
+	post_msg(GENERAL, "while away", 1);
+	check(pump(20000, p_away, mark), "after INVALID_SESSION and a new IDENTIFY, the message posted while away comes (the history asked again)");
+	check(find_status(mark, "Reconnecting") >= 0, "the status said Reconnecting");
+	check(strstr(logbuf, "invalid session, resumable 0") != 0, "the invalid session was logged");
+	check(count_type(mark, ECN_EV_SIGNIN) == 0 && count_type(mark, ECN_EV_ERROR) == 0, "no sign-in question, no alert");
+	{
+		int i, n = 0;
+		for (i = mark; i < nrec; i++)
+			n += rec[i].type == ECN_EV_MESSAGE && strstr(rec[i].mtext, "while away");
+		pump(500, 0, 0);
+		check(n == 1, "once");
+	}
+	net->destroy(ac);
+	check_log();
+}
+
+/* INVALID_SESSION with d true: the RESUME is sent again, and works */
+static void invalid_true(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0) && pump(3000, p_rows2, 0), "online, with its rows");
+	net->open(ac, GENERAL, "", 40);
+	pump(5000, p_page, 0);
+	mark = nrec;
+	hostplat_drop();
+	pump(300, 0, 0);
+	post_msg(GENERAL, "while away", 1);
+	check(pump(20000, p_away, mark), "a resumable INVALID_SESSION: resumed in the end, the message comes");
+	check(strstr(logbuf, "invalid session, resumable 1") != 0, "logged");
+	net->destroy(ac);
+	check_log();
+}
+
+/* the stand-in closes the socket (--close-after S:CODE) or sends RECONNECT (--op7-after): back online once more */
+static int p_online2(int from)
+{
+	int i, n = 0;
+	for (i = from; i < nrec; i++)
+		n += rec[i].type == ECN_EV_STATUS && !strncmp(rec[i].text, "Online", 6);
+	return n >= 2;
+}
+
+static void reconn(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(16000, p_online2, 0), "online, closed or told to reconnect, online again");
+	check(find_status(0, "Reconnecting") >= 0, "the status said Reconnecting");
+	check(count_type(0, ECN_EV_ERROR) == 0 && count_type(0, ECN_EV_SIGNIN) == 1 + 1, "no alert; the token asked for once, then signed in");
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_error(int from) { return count_type(from, ECN_EV_ERROR) > 0; }
+
+/* close code 4014 (disallowed intents): one alert that says what to turn on, no reconnecting */
+static void fatal(void)
+{
+	int i, found = 0;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(8000, p_error, 0), "close code 4014: an alert");
+	for (i = 0; i < nrec; i++)
+		found |= rec[i].type == ECN_EV_ERROR && strstr(rec[i].text, "Message Content") != 0;
+	check(found, "it names the Message Content intent");
+	pump(2500, 0, 0);
+	check(count_type(0, ECN_EV_ERROR) == 1, "once, and no reconnecting");
+	net->destroy(ac);
+	check_log();
+}
+
 static int p_wait(int from) { return count_type(from, ECN_EV_WAIT) > 0; }
 
 static void limit(void)
@@ -702,6 +788,10 @@ int main(int argc, char **argv)
 	if (!strcmp(sc, "basic")) basic();
 	else if (!strcmp(sc, "push") || !strcmp(sc, "zlib")) push();
 	else if (!strcmp(sc, "resume") || !strcmp(sc, "zlibresume")) resume();
+	else if (!strcmp(sc, "invalid")) invalid();
+	else if (!strcmp(sc, "invalidtrue")) invalid_true();
+	else if (!strcmp(sc, "fatal")) fatal();
+	else if (!strncmp(sc, "reconn", 6)) reconn();
 	else if (!strcmp(sc, "zlibbig") || !strcmp(sc, "zlibbad")) zfallback();
 	else if (!strcmp(sc, "badtoken")) badtoken();
 	else if (!strcmp(sc, "kept")) kept_run();

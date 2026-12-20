@@ -79,6 +79,8 @@ struct ECN {
 	int have_seq, can_resume, ready_seen, got_hello, ident_kind;
 	unsigned long hb_ms, hb_due, retry_at, ident_at, last_ident, backoff;
 	int hb_ack, have_ident;
+	int resume_fail;	/* RESUMEs in a row the gateway refused as resumable (INVALID_SESSION true) */
+	int refill;		/* a session began anew: the open chat's newest messages are asked for again */
 	unsigned long rnd;
 	unsigned long skipped, nevents;
 	/* what the core sees */
@@ -611,6 +613,9 @@ static void on_ready(ECN *n, JS *d)
 		n->gw_tls = n->gw_def_tls;
 	}
 	n->can_resume = n->session[0] != 0;
+	n->resume_fail = 0;
+	if (n->ready_seen && n->open_chat[0])
+		n->refill = 1;		/* a session anew after one lost: what came meanwhile is asked for again */
 	if (!n->ready_seen) {
 		n->ready_seen = 1;
 		if ((e = qpush(n)) != 0) {
@@ -626,8 +631,10 @@ static void dispatch(ECN *n, const char *t, JS *d)
 {
 	if (!strcmp(t, "READY"))
 		on_ready(n, d);
-	else if (!strcmp(t, "RESUMED"))
+	else if (!strcmp(t, "RESUMED")) {
+		n->resume_fail = 0;
 		emit_online(n);
+	}
 	else if (!strcmp(t, "GUILD_CREATE"))
 		guild_create(n, d);
 	else if (!strcmp(t, "CHANNEL_CREATE") || !strcmp(t, "CHANNEL_UPDATE")) {
@@ -727,9 +734,18 @@ static void gw_message(ECN *n, char *buf, long blen)
 		break;
 	case 9: {		/* INVALID_SESSION: d says whether it can be resumed */
 		int r = js_bool(&d);
-		n->can_resume = r && n->session[0];
+		if (r && n->session[0] && n->have_seq && ++n->resume_fail < 3)
+			n->can_resume = 1;
+		else {			/* not resumable (or refused as resumable three times in a row): a new session */
+			n->can_resume = 0;
+			n->session[0] = 0;
+			n->have_seq = 0;
+			n->resume_fail = 0;
+		}
 		n->ident_kind = n->can_resume ? 2 : 1;
 		n->ident_at = n->h->ms() + 1000 + rnd(n) % 4000;	/* Discord: wait 1 to 5 s */
+		if (n->ident_kind == 1 && n->have_ident && !after(n->ident_at, n->last_ident + 5000))
+			n->ident_at = n->last_ident + 5000;	/* and an IDENTIFY not within 5 s of the last */
 		dlog(n, "invalid session, resumable %d", n->can_resume);
 		break;
 	}
@@ -787,7 +803,16 @@ static void gw_closed(ECN *n, int code)
 	case 4007: case 4009:	/* a bad sequence, a timed-out session: a new one */
 		reconnect(n, 0, "session lost");
 		return;
-	default:
+	case 4002: case 4003: case 4005:	/* our mistake (a payload, an order of calls): start the session over */
+	case 1000: case 1001:	/* Discord closes a session it ends with these: it can't be resumed */
+		reconnect(n, 0, "closed for good");
+		return;
+	case 4008:		/* rate limited: slower */
+		reconnect(n, 1, "rate limited");
+		if (n->backoff < 5000)
+			n->backoff = 5000, n->retry_at = n->h->ms() + 5000;
+		return;
+	default:		/* 4000, 4001, and a link that just dropped (1006): resume */
 		reconnect(n, 1, "closed");
 	}
 }
@@ -857,6 +882,8 @@ static void pump(ECN *n, unsigned ms)
 					return;
 			} else
 				gw_message(n, n->ws.buf, n->ws.len);
+			if (!n->c)	/* (RECONNECT: the link was dropped by the message) */
+				return;
 		} else if (r == WS_SKIPPED) {
 			if (n->z) {	/* a packed message lost: the stream can't go on */
 				z_fail(n, 0, "a packed message too big for its buffer");
@@ -1101,6 +1128,15 @@ static void dc_step(ECN *n, unsigned ms)
 		break;
 	default:
 		break;
+	}
+	if (n->refill && n->state == S_LIVE && n->open_chat[0] && !n->hist.on && !n->hn && !n->hbody.s) {
+		n->refill = 0;
+		n->hist.on = 1;		/* the open chat's newest page again: the core takes a message it has as a change */
+		dc_copy(n->hist.chat, (int)sizeof n->hist.chat, n->open_chat);
+		n->hist.before[0] = 0;
+		n->hist.count = 30;
+		n->hist.dir = ECN_PAGE_NEWEST;
+		dlog(n, "a new session: the open chat's messages asked for again");
 	}
 	if (n->snd.on && n->token[0] && n->qn < QN - 2)
 		send_run(n);
