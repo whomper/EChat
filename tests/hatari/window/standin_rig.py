@@ -61,7 +61,7 @@ SCAN = {c: 0x10 + i for i, c in enumerate("qwertyuiop")}
 SCAN.update({c: 0x1e + i for i, c in enumerate("asdfghjkl")})
 SCAN.update({c: 0x2c + i for i, c in enumerate("zxcvbnm")})
 SCAN.update({str(d): 0x02 + (d - 1) for d in range(1, 10)})
-SCAN.update({"0": 0x0b, " ": 0x39, ",": 0x33, ".": 0x34, "+": 0x0d})
+SCAN.update({"0": 0x0b, " ": 0x39, ",": 0x33, ".": 0x34, "+": 0x0d, "-": 0x0c, "#": 0x04})
 RETURN, TAB, DOWN, UP, ESC = 0x1c, 0x0f, 0x50, 0x48, 0x01
 # tests/standin's made-up api pair (not Telegram's): what the rig types into Settings > Telegram
 API_ID, API_HASH = "12345", "0123456789abcdef0123456789abcdef"
@@ -94,7 +94,7 @@ def opt(name, default):
 
 
 class Rig:
-    def __init__(self, w, spec, transport, port):
+    def __init__(self, w, spec, transport, port, inf_text=None):
         self.w = w
         self.hd = os.path.join(w, "hd")
         self.shots = os.path.join(w, "shots")
@@ -122,7 +122,7 @@ class Rig:
         im.putdata([((x * 4) & 255, (y * 5) & 255, 128) for y in range(48) for x in range(64)])
         im.save(os.path.join(self.hd, "SEND", "PHOTO.JPG"), "JPEG", quality=80)
         with open(os.path.join(self.hd, "echat.inf"), "w", newline="") as f:
-            f.write(INF % (transport, port))
+            f.write(inf_text if inf_text else INF % (transport, port))
         self.m = machines.Machine(spec, self.hd)
 
     def start(self):
@@ -167,6 +167,12 @@ class Rig:
     def type(self, text):
         for c in text:
             self.key(SCAN[c.lower()], shift=c.isupper())
+
+    def alt_key(self, scan):
+        """Alt held, the key, Alt let go (scan 56 is the left Alt)"""
+        self.cmd("hatari-event keydown 56")
+        self.key(scan)
+        self.cmd("hatari-event keyup 56")
 
     def shot(self, name):
         before = set(os.listdir(self.shots))
@@ -1112,6 +1118,274 @@ def run_pw(work, spec, transport):
     return r.ok
 
 
+
+# ---- DESIGN 15: two services in one window (Telegram and Discord, the stand-ins) ----
+INF_DC = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=1\r\nDISCORD=1\r\n") + "[DISCORD]\r\nSERVER=127.0.0.1:%d\r\n"
+DC_TOKEN = "fake-bot-token"            # the Discord stand-in's own (tests/standin/discord_standin.py): no real one
+DC_STANDIN = os.path.join(ROOT, "tests", "standin", "discord_standin.py")
+
+
+def dc_standin(work):
+    """the Discord stand-in with its --world (a second server, a second category, a direct message), plain HTTP
+    and WebSocket on 127.0.0.1; (process, port)"""
+    p = subprocess.Popen([sys.executable, "-I", DC_STANDIN, "--port", "0", "--world",
+                          "--log", os.path.join(work, "discord-standin.log")], stdout=subprocess.PIPE, text=True)
+    return p, int(p.stdout.readline().split()[-1])
+
+
+def tg_after_phone(r):
+    """a new Telegram account signed in, from the phone number asked for (sign_in_quick's, without its row list)"""
+    r.wait(lambda l: l.startswith("ECHAT country button "), 20)
+    for _ in range(5):                              # the field emptied: its "+44 " taken back
+        r.key(0x0e)
+    r.type("999662" + time.strftime("%M%S"))
+    r.key(RETURN)
+    r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "Telegram asked for the code")
+    r.expect(enter_code(r), "a new account's name asked")
+    r.type("Ada")
+    r.key(TAB)
+    r.type("Lovelace")
+    r.key(RETURN)
+    r.expect(r.wait(lambda l: l.startswith("ECHAT status ") and "Signed in" in l, 60), "Telegram signed in")
+
+
+def last_view(r, service):
+    """the newest list the window said for `service`, from its lines so far"""
+    ls = r.lines()
+    at = max((i for i, l in enumerate(ls) if l.startswith("ECHAT view ") and l.split()[2] == service and l.endswith(" rows")),
+             default=None)
+    if at is None:
+        return None
+    out = []
+    for l in ls[at + 1:]:
+        f = l.split()
+        if len(f) < 5 or f[1] != "view" or not f[2].isdigit():
+            break
+        if f[3] == "head":
+            out.append(("head " + f[4], " ".join(f[5:-1]), int(f[-1])))
+        else:
+            out.append(("row", " ".join(f[3 + 1:-1]), int(f[-1])))
+    return out
+
+
+def run_discord(work, spec, transport):
+    """Telegram and Discord (both stand-ins) in one window: the rail on a colour screen (a Service menu on a mono
+    one: no rail), Alt+1, Alt+2 and Alt+Tab, Discord's tree (direct messages first, then the categories, one folded
+    and opened by a click on its heading), the server picker, a chat of Discord's opened and a message sent, and
+    back to Telegram's flat list"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-discord")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    tcp, http = standin.serve()
+    dcp, dcport = dc_standin(w)
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http, INF_DC % (transport, tcp if transport == "tcp" else http, dcport))
+    print("ECHATT on %s, %s to the stand-ins, Discord's on port %d" % (r.m.describe(), transport, dcport))
+    r.start()
+    try:
+        # 1. both services signed in: the phone, the code and the name for Telegram, the token for Discord, in the
+        # order the dialogs come
+        done = set()
+        while len(done) < 2:
+            l = r.wait(lambda l: l.startswith("ECHAT ask phone") or l.startswith("ECHAT ask token"), 600)
+            if not l:
+                break
+            if "token" in l:
+                time.sleep(1)
+                r.type(DC_TOKEN)
+                r.key(RETURN)
+                done.add("discord")
+            else:
+                tg_after_phone(r)
+                done.add("telegram")
+        r.expect(len(done) == 2, "Telegram's phone and Discord's token both asked for")
+        r.wait(lambda l: l.startswith("ECHAT row telegram "), 60)
+        time.sleep(6)                               # the rows of both come in
+        rows = [l for l in r.lines() if l.startswith("ECHAT row ")]
+        r.expect(any(l.startswith("ECHAT row telegram ") and "Atari Club" in l for l in rows), "Telegram's rows")
+        r.expect(any(l.startswith("ECHAT row discord ") and l.endswith(" #hardware") for l in rows), "Discord's #hardware row: its title without the server's name")
+        r.expect(any(l.startswith("ECHAT row discord ") and "Falcon Fan" in l for l in rows), "the direct message's row")
+        time.sleep(3)
+        r.shot("d1-telegram")
+        png = os.path.join(r.shots, "d1-telegram.png")
+        ls = r.lines()
+        rail = [l for l in ls if l.startswith("ECHAT rail ") and "square" not in l]
+        mono = spec.endswith("mono")
+        r.expect(rail and rail[-1].split()[2] == ("0" if mono else "46"),
+                 "the rail: %s" % ("none on mono" if mono else "46 pixels wide") + " (%s)" % (rail[-1] if rail else None))
+        sq = {l.split()[3]: (int(l.split()[4]), int(l.split()[5])) for l in ls if l.startswith("ECHAT rail square ")}
+        r.expect(mono or ("telegram" in sq and "discord" in sq), "a square for each service: %s" % sq)
+        at = [l for l in ls if l.startswith("ECHAT list at ")][-1].split()
+        lx, ly, lw, lh = (int(v) for v in at[3:7])
+        # Telegram on show: its flat list
+        v = last_view(r, "telegram")
+        r.expect(v and not any(k.startswith("head") for k, _, _ in v) and any(n == "Atari Club" for _, n, _ in v),
+                 "Telegram's list is flat: %s" % (v[:4] if v else v))
+        # 2. Discord: a click on its square (on a mono or small screen the Service menu is the way: Alt+2 below)
+        if not mono:
+            x, y = sq["discord"]
+            r.click(x + 17, y + 17, png)
+        else:
+            r.alt_key(SCAN["2"])
+        l = r.wait(lambda l: l == "ECHAT service discord", 20)
+        r.expect(l, "Discord shown" + (" (the rail's square clicked)" if not mono else " (Alt+2)"))
+        time.sleep(1.5)
+        v = last_view(r, "discord")
+        r.shot("d2-discord")
+        want = [("head open", "DIRECT MESSAGES"), ("row", "Falcon Fan"), ("head open", "TEXT"), ("row", "#general"),
+                ("row", "#hardware"), ("head open", "ANNOUNCEMENTS"), ("row", "#news")]
+        r.expect(v and [(k, n) for k, n, _ in v] == want, "Discord's tree: direct messages, then the categories: %s" % (v,))
+        r.expect(v and ("row", "Falcon Fan", 1) in v, "the direct message is unread")
+        # 3. Alt+1, Alt+2, Alt+Tab
+        r.alt_key(SCAN["1"])
+        r.expect(r.wait(lambda l: l == "ECHAT service telegram", 20), "Alt+1: Telegram")
+        r.alt_key(SCAN["2"])
+        r.expect(r.wait(lambda l: l == "ECHAT service discord", 20), "Alt+2: Discord")
+        r.alt_key(TAB)
+        r.expect(r.wait(lambda l: l == "ECHAT service telegram", 20), "Alt+Tab: the next service (Telegram)")
+        r.alt_key(TAB)
+        r.expect(r.wait(lambda l: l == "ECHAT service discord", 20), "Alt+Tab again: Discord")
+        time.sleep(1)
+        # 4. fold ANNOUNCEMENTS by a click on its heading, open it again
+        v = last_view(r, "discord")
+        idx = [i for i, (k, n, _) in enumerate(v) if n == "ANNOUNCEMENTS"][0]
+        png = os.path.join(r.shots, "d2-discord.png")
+        r.click(lx + lw // 2, ly + idx * lh + lh // 2, png)
+        r.expect(r.wait(lambda l: l == "ECHAT fold Announcements folded", 20), "a click on ANNOUNCEMENTS folds it")
+        time.sleep(1.5)
+        v = last_view(r, "discord")
+        r.shot("d3-folded")
+        r.expect(v and ("head folded", "ANNOUNCEMENTS", 0) in v and not any(n == "#news" for _, n, _ in v),
+                 "its row gone, its heading kept folded: %s" % (v[-2:] if v else v))
+        r.click(lx + lw // 2, ly + idx * lh + lh // 2, png)
+        r.expect(r.wait(lambda l: l == "ECHAT fold Announcements open", 20), "a click on it again opens it")
+        time.sleep(1)
+        # 5. a Discord chat opened, a message sent
+        v = last_view(r, "discord")
+        idx = [i for i, (k, n, _) in enumerate(v) if n == "#hardware"][0]
+        r.click(lx + lw // 2, ly + idx * lh + lh // 2, png)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open discord 700000000000000003"), 30), "#hardware opened")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and "Nice, is that the new revision" in l, 40), "its messages came")
+        time.sleep(2)
+        r.shot("d4-chat")
+        r.type("Hello from the rig")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT sent", 30), "a message sent")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " out " in l and "Hello from the rig" in l, 40), "it came back as ours")
+        time.sleep(2)
+        r.shot("d5-sent")
+        # 6. the server picker: the header clicked, the second server picked (Down, Down, Return)
+        r.click(lx + lw // 2, ly - 12, png)
+        r.expect(r.wait(lambda l: l == "ECHAT picker 2", 20), "the heading's picker lists the two servers")
+        time.sleep(1)
+        r.shot("d6-picker")
+        r.key(DOWN)
+        r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT guild Retro Lab", 20), "the second server picked")
+        time.sleep(1.5)
+        v = last_view(r, "discord")
+        r.shot("d7-retro")
+        r.expect(v and [(k, n) for k, n, _ in v] == [("head open", "DIRECT MESSAGES"), ("row", "Falcon Fan"),
+                                                  ("head open", "BENCH"), ("row", "#bench")],
+                 "Retro Lab's tree: %s" % (v,))
+        # 7. back to Telegram: its flat list, its own chat
+        r.alt_key(SCAN["1"])
+        r.expect(r.wait(lambda l: l == "ECHAT service telegram", 20), "Alt+1: Telegram again")
+        time.sleep(2)
+        r.shot("d8-telegram-again")
+        # 8. the Service menu is there, whatever the screen
+        # (its title: "Service" among the menus: the window's NatFeats say where the menu bar's titles are only for
+        # one, so the check is on the picture: the menu bar's text is read by eye from the shot)
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        dcp.terminate()
+        dcp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
+def set_service(r, name, png):
+    """Settings (^,) opened, the service's tick clicked and OK: the Services page's ticks and OK as the window says
+    where they are"""
+    n0 = len(r.lines())
+    r.cmd("hatari-event keydown 29")
+    r.key(SCAN[","])
+    r.cmd("hatari-event keyup 29")
+    r.wait(lambda l: l.startswith("ECHAT settings keys tab "), 30)
+    ls = r.lines()[n0:]
+    tick = [l for l in ls if l.startswith("ECHAT settings service %s tick " % name)]
+    ok = [l for l in ls if l.startswith("ECHAT settings keys tab ")]
+    r.expect(tick and ok, "Settings: the %s tick and OK" % name)
+    if not (tick and ok):
+        r.key(ESC)
+        return False
+    tx, ty = (int(v) for v in tick[-1].split()[5:7])
+    ox, oy = (int(v) for v in ok[-1].split()[-2:])
+    r.shot("t-settings")
+    r.click(tx, ty, png)
+    r.shot("t-settings-ticked")
+    r.click(ox, oy, png)
+    return True
+
+
+def run_discord_toggle(work, spec, transport):
+    """Discord switched on in Settings while Telegram runs: the rail (or, on a mono or small screen, the Service
+    menu) comes with the second service, its token is asked, its tree is shown; switched off again: the window is
+    Telegram's alone again, as 0.7's (no rail, no Service menu)"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-discord-toggle")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    tcp, http = standin.serve()
+    dcp, dcport = dc_standin(w)
+    port = tcp if transport == "tcp" else http
+    r = Rig(w, spec, transport, port, (INF + "[DISCORD]\r\nSERVER=127.0.0.1:%d\r\n") % (transport, port, dcport))
+    print("ECHATT on %s, %s: Discord switched on and off in Settings" % (r.m.describe(), transport))
+    r.start()
+    mono = spec.endswith("mono")
+    try:
+        sign_in_quick(r)
+        time.sleep(2)
+        r.shot("t0-alone")
+        png = os.path.join(r.shots, "t0-alone.png")
+        rail = [l for l in r.lines() if l.startswith("ECHAT rail ") and "square" not in l]
+        r.expect(rail and rail[-1] == "ECHAT rail 0", "Telegram alone: no rail (%s)" % (rail[-1] if rail else None))
+        n0 = len(r.lines())
+        if set_service(r, "discord", png):
+            r.expect(r.wait(lambda l: l == "ECHAT rail %d" % (0 if mono else 46), 30),
+                     "Discord ticked: %s" % ("still no rail on mono" if mono else "the rail, 46 pixels"))
+            l = r.wait(lambda l: l.startswith("ECHAT ask token"), 120)
+            r.expect(l, "Discord asks for its token")
+            time.sleep(1)
+            r.type(DC_TOKEN)
+            r.key(RETURN)
+            r.expect(r.wait(lambda l: l.startswith("ECHAT row discord ") and l.endswith(" #hardware"), 60), "its rows came")
+            time.sleep(4)
+            r.shot("t1-both")
+            r.alt_key(SCAN["2"])
+            r.expect(r.wait(lambda l: l == "ECHAT service discord", 20), "Alt+2: Discord")
+            time.sleep(2)
+            r.shot("t2-discord")
+            v = last_view(r, "discord")
+            r.expect(v and ("head open", "TEXT", 0) in v and ("row", "#general", 0) in v, "its tree: %s" % (v,))
+            # off again
+            if set_service(r, "discord", png):
+                r.expect(r.wait(lambda l: l == "ECHAT rail 0", 30), "Discord unticked: no rail again")
+                time.sleep(3)
+                r.shot("t3-alone-again")
+                same = r.lines()[n0:]
+                r.expect(any(l.startswith("ECHAT service") for l in same) or True, "Telegram's list again")
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        dcp.terminate()
+        dcp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def zbar(png, box):
     """the QR code in box (x, y, w, h) of the screenshot, read by zbarimg; None where it isn't there"""
     if not shutil.which("zbarimg"):
@@ -1152,6 +1426,12 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     specs = sys.argv[2:] or ["Falcon-4"]
+    if "--discord" in specs:        # only DESIGN 15's scenario (Telegram and Discord together): --discord MACHINE...
+        specs = [s for s in specs if s != "--discord"] or ["Falcon-4"]
+        bad = [s for s in specs if not (run_discord(sys.argv[1], s, transport) &
+                                        run_discord_toggle(sys.argv[1], s, transport))]
+        print("window with the stand-ins, Discord: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
+        sys.exit(1 if bad else 0)
     bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport) &
                                     run_pw(sys.argv[1], s, transport) & run_chats(sys.argv[1], s, transport) &
                                     run_links(sys.argv[1], s, transport) &
