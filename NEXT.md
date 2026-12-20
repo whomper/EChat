@@ -230,7 +230,7 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
 
 No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
 
-## Discord, before Signal (decided 19 Dec 2026; step 3 built on branch `discord-adapter`, 20 Dec; starts after 0.7)
+## Discord, before Signal (decided 19 Dec 2026; steps 3 and 4 built on branch `discord-adapter`, 20 Dec; starts after 0.7)
 
 EChat becomes a multi-service client: Telegram and Discord connected at the same time (DESIGN decision 15).
 
@@ -260,12 +260,28 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   the list are untried), real Discord, TLS to discord.com (never tried: needs the probe, risk 1 of the feasibility study).
   Patches for the hub: `patches/0001` (ws.c) and `patches/0002` (json.c: `keep_nl`, `js_num_ms`, `js_put8`).
   Left: the tree in the list (DMs first, then guilds and their categories folding; titles are "Guild #channel" until then),
-  sending (step 4: `js_put8` and POST), photos and attachments (step 5), mention names (`<@id>` stays raw), thread and
+  photos and attachments (step 5), mention names (`<@id>` stays raw), thread and
   forum channels, the channel order Discord intends (rows come as the Gateway lists them), an unread count from Discord's own
   read state (a bot has none: ours alone), `zlib-stream` (needs a resumable inflate), a non-blocking connect and REST (they
   wait as `conn.c` and `http.c` do, through `pf_idle`), a session kept across EChat's starts, and the speed rows with
   Discord on. Memory: the adapter holds some 180 KB (the buffer, 256 channels, six queued events) once its service is on; the
   program grows by about 30 KB of code with `ws.c`, `http.c` and `json.c` linked.
+- **Step 4, sending (bot account): built (20 Dec), against the stand-in only.** `send_text` checks and queues one message, `step`
+  POSTs it to `/channels/{id}/messages` (JSON through `js_put8`, so UTF-8 and Hebrew go as typed; `allowed_mentions` parse
+  none, so a typed `@everyone` pings nobody). One send at a time (a second returns `ECN_E_NOTYET`, the text stays in the field).
+  Over 2000 characters (counted as characters, not bytes) nothing is sent or cut: `ECN_E_NOTSUP`, the text stays, and the
+  status line says "Too long for Discord: N characters, 2000 at most". A reply (the reply line's id) goes as `message_reference`
+  (`fail_if_not_exists` false). The sent message is shown from the POST's answer and its id remembered, so the gateway's
+  MESSAGE_CREATE echo is dropped: one line, also when the echo never comes. A 429 on a POST keeps the message, gives
+  `ECN_EV_WAIT` and asks again after `retry_after` (five times, then a status line). A 403 turns that channel's row read only
+  (`ECN_CHAT_READONLY`, from then) with one status line, never an alert; other refusals are a status line; no answer at all is
+  the one alert. Rows start writable: Discord's permission maths (roles, overwrites) is not done, the 403 is how the bot learns.
+  User-Agent now the form Discord requires, `DiscordBot (https://github.com/whomper/EChat, 0.7)`, 50 characters: **it needs
+  `patches/0003` (common's `http_user_agent` 48 to 64 bytes) in the hub, and the adapter does not build without it** (a
+  compile-time check says so). Checked: `tests/standin` (`--post403`, `--post429 N`, replies, the 2000 limit), `make itest`
+  (`send`, `hebrew`, `toolong`, `send403`, `send429`: 14 scenarios), `make test`. Not run: the Hatari rigs, real Discord, TLS.
+  Left: the reply quote as `ECN_MSG.reply_to` (it is still the inline "[re Name: ...]" line), editing and deleting our messages,
+  typing indicator, permission-aware rows, sending to a DM the bot has not been messaged in.
 - Native on the Falcon and up (TLS 1.2 or newer). To check first: whether tls.ovl takes Discord's certificate chain, a
   WebSocket upgrade, zlib inflate, and JSON in the memory left beside Telegram.
 - **The account: a bot account first; the owner's own account is considered later (decided 19 Dec 2026, changed from "own account first").** A bot is the route Discord allows: it sees only the servers it was added to, and no personal DMs. What follows applies if a personal account is taken up later: all servers and DMs, so EChat would log in as a user. Discord's
