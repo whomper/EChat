@@ -176,6 +176,11 @@ static short sb_hidden;			/* the chat list hidden (Shift+^S, D45) */
 static short sb_user;			/* width set by dragging the divider, 0 = auto */
 static short over_divider;		/* mouse is over the divider (MU_M1) */
 static short px, pw;			/* chat pane x / width */
+/* the service rail (DESIGN 15, layout A): a column of the services' squares at the window's left,
+   on colour screens wide enough, while two or more services are on; the list starts at lstx */
+#define RAIL_W 46
+static short rail_w, lstx;
+#define rail_y(k) ((short)(wy + 8 + (k) * 42))
 static short title_h, input_h, row_h;
 static short lrow_h;			/* a chat-list row: two lines (DESIGN 5.1) */
 static short tx, ty, tw, th;		/* text area */
@@ -262,8 +267,14 @@ typedef struct {
 	char channel, readonly;		/* a broadcast channel; one the account can't write in */
 	char sup;			/* a supergroup (net.h's ECN_CHAT_SUPER): left as a channel is */
 	char noticed;			/* told (bell, BGEM.NG) since it was last read (5.6) */
-	char heading;			/* 0: EChat's list has no date headings (ClaudeST's code keeps the test) */
+	char heading;			/* a heading row (DESIGN 15: a category's or "direct messages"), made by
+					   order_items at each resort; not a chat, not clicked as one */
 	char changed;			/* taken since the list was last put in order (resort) */
+	char folded;			/* a heading: its category is folded */
+	u8 gi, ci;			/* a service with servers: its guild (1 up; 0 none: direct messages) and
+					   category (1 up; 0 none), indexes into gdt[] and cat[] */
+	short seq;			/* the order the service gave its rows in (a guild's channels) */
+	short agg;			/* a heading: the unread count of its rows */
 } ITEM;
 
 /* the rows, in a block that grows a step at a time as older chats come
@@ -274,6 +285,34 @@ typedef struct {
 static ITEM *items;
 static short items_max;
 static short nitems, list_top;
+/* the list as shown (DESIGN 15, layout A): items[] holds every service's
+   rows and the headings; order_items puts the ones that show first, in the
+   order they show (the active service's, in its guild's tree: direct
+   messages, then categories, folded ones' rows left out), the headings among
+   them: items[0..nvis) is the list, the rest are rows not shown now (another
+   service's, another guild's, a folded category's) and nitems the whole */
+static short nvis, nheads;
+#define MAXGD 24
+#define MAXCAT 96
+static struct {
+	short svc;
+	char name[ECN_NAME];
+	unsigned long used;		/* gd_clock when it was last picked (the picker lists the latest first) */
+} gdt[MAXGD];
+static short ngd;			/* guilds seen: a row's gi is the index + 1 */
+static struct {
+	u8 gi;
+	char name[ECN_NAME];
+	char folded;
+} cat[MAXCAT];
+static short ncat;
+static unsigned long gd_clock;
+static short seq_next;
+static short act_svc;			/* the service the list and the pane belong to (the rail's chosen square) */
+static char last_chat[ECHAT_SLOTS][ECN_ID];	/* each service's chat last open (kept while another service shows) */
+static short view_top[ECHAT_SLOTS];	/* and its list's top row */
+static short sel_gi[ECHAT_SLOTS];		/* each service's guild shown (gi), 0 until its first row */
+static short svc_tree[ECHAT_SLOTS];		/* a service whose rows come in guilds: a tree and a server picker */
 static short lcur = -1;			/* keyboard cursor in the list */
 static short menu_target = -1;		/* item the open popup menu acts on */
 static short list_hold;			/* a press or a menu on the list: its rows don't move */
@@ -377,7 +416,8 @@ static short send_x0 = -1, send_y0, send_x1, send_y1;	/* the Send button, as dra
    or another area of the sidebar (F2: an ST's 320 ms whole, the status
    and header unchanged; the guidelines' Speed, 300 ms) */
 #define D_WHOLE   128
-#define D_ALL     31
+#define D_RAIL    256		/* the service rail */
+#define D_ALL     (31 | D_RAIL)
 static short dirty;
 static short text_dirty_row = 0x7fff;	/* first text row needing redraw */
 /* what each row of the text pane shows (draw_text keeps it, blit_scroll
@@ -513,7 +553,7 @@ static char *put_num(char *p, u16 v);
 enum {
 	C_NONE, C_ABOUT, C_QUIT, C_COPY, C_PASTE, C_FONT, C_HELP, C_KEYS, C_SET, C_SIDEBAR, C_LOG,
 	C_REPLY, C_READ, C_MUTE, C_ACCOUNT, C_PIN, C_SENDPH, C_SAVEPH, C_CLOSE, C_NEXTWIN, C_CUT,
-	C_DELETE, C_LEAVE, C_FIND
+	C_DELETE, C_LEAVE, C_FIND, C_SVCNEXT, C_SVC0, C_SVC1, C_SVC2, C_SVC3
 };
 
 /* the menu bar, built by the AERA programs' shared builder
@@ -582,6 +622,15 @@ static const MBAR_TITLE bar[] = {
 	{ " Chat ", m_chat }, { " Options ", m_opts }, { " Help ", m_help }, { 0, 0 }
 };
 static MBAR mb;
+static short n_on(void);
+
+/* the Service menu (DESIGN 15: the only way to another service on monochrome and small screens,
+   where there is no rail): a line for each service that is on, ticked as it is shown, with its
+   Alt key; Next service; Add a service... (Settings). Only while two or more are on, between Chat
+   and Options, so one service alone has the menu bar 0.7 had */
+static MBAR_ITEM m_svc[ECHAT_SLOTS + 5];
+static char m_svc_key[ECHAT_SLOTS][8];
+static MBAR_TITLE bar_dyn[sizeof(bar) / sizeof(bar[0]) + 1];
 
 /* the rigs: where a menu item's title and the item are on the screen
    ("ECHAT menu account title x y item x y"): the item's drop-down box is
@@ -611,6 +660,78 @@ static void log_menu(void)
 	short o = mbar_object(&mb, C_LOG);
 	if (o >= 0)
 		menu_icheck(mb.tree, o, log_on);
+}
+
+static void chat_menu_update(void);
+static void file_menu_update(void);
+
+/* the menu bar (made again when the number of services on changes); live: the AES has it */
+static short menu_make(short live)
+{
+	short i, n = 0, k = 0, t = 0, multi = n_on() >= 2;
+	if (live && mb.tree) {
+		menu_bar(mb.tree, 0);
+		mbar_free(&mb);
+		mb.tree = 0;
+	}
+	if (multi) {
+		for (i = 0; i < nsvc; i++)
+			if (svc[i].on) {
+				snprintf(m_svc_key[k], sizeof(m_svc_key[k]), "Alt+%d", k + 1);
+				m_svc[n].text = svc[i].net->title;
+				m_svc[n].key = m_svc_key[k];
+				m_svc[n++].cmd = C_SVC0 + i;
+				k++;
+			}
+		m_svc[n].text = "-";
+		m_svc[n].key = 0;
+		m_svc[n++].cmd = 0;
+		m_svc[n].text = "Next service";
+		m_svc[n].key = "Alt+Tab";
+		m_svc[n++].cmd = C_SVCNEXT;
+		m_svc[n].text = "Add a service...";
+		m_svc[n].key = 0;
+		m_svc[n++].cmd = C_SET;
+		m_svc[n].text = 0;
+		m_svc[n].key = 0;
+		m_svc[n].cmd = 0;
+	}
+	for (i = 0; bar[i].title; i++) {
+		bar_dyn[t++] = bar[i];
+		if (multi && !strcmp(bar[i].title, " Chat ")) {
+			bar_dyn[t].title = " Service ";
+			bar_dyn[t++].items = m_svc;
+		}
+	}
+	bar_dyn[t].title = 0;
+	bar_dyn[t].items = 0;
+	if (mbar_build(&mb, bar_dyn, sys_cw, sys_ch, scr_w, scr_h))
+		return -1;
+	if (live) {
+		short o;
+		log_menu();
+		chat_menu_update();
+		file_menu_update();
+		o = mbar_object(&mb, C_SIDEBAR);
+		if (o >= 0 && sb_hidden) {
+			char *tx = strstr((char *)mb.tree[o].ob_spec, "Hide");
+			if (tx)
+				memcpy(tx, "Show", 4);
+		}
+		menu_bar(mb.tree, 1);
+	}
+	return 0;
+}
+
+/* the Service menu's tick on the service shown */
+static void svc_menu_tick(void)
+{
+	short i;
+	for (i = 0; i < nsvc; i++) {
+		short o = mbar_object(&mb, C_SVC0 + i);
+		if (o >= 0)
+			menu_icheck(mb.tree, o, i == act_svc);
+	}
 }
 
 /* the status line's words: the service that spoke last, its title with
@@ -1606,17 +1727,30 @@ static void place_bar(void)
 	statbar_place(&sbar, win, wx, status_y, ww);
 }
 
+static short n_on(void)
+{
+	short i, n = 0;
+	for (i = 0; i < nsvc; i++)
+		n += svc[i].on;
+	return n;
+}
+
 static void layout(void)
 {
-	short min_sb = 18 * cw, max_sb = 30 * cw, r, av;
+	short min_sb = 18 * cw, max_sb = 30 * cw, r, av, wl;
 
 	for (r = 0; r < SHOWN_MAX; r++)		/* the pane moves: all of it drawn */
 		shown[r].off = -1;
+	/* the rail: colour screens of 640 pixels or more, with two services on; none on monochrome and
+	   small screens, where the Service menu does its work */
+	rail_w = colour && ncolors >= 16 && ww >= 60 * cw && n_on() >= 2 ? RAIL_W : 0;
+	lstx = wx + rail_w;
+	wl = ww - rail_w;		/* the width the list and the chat share */
 
 	/* the list's rows two lines each (DESIGN 5.1); in colour an avatar
 	   before them (draw_sidebar), the list that much wider */
 	lrow_h = 2 * ch + (ch >= 16 ? 6 : 3);
-	av = colour ? on_byte(wx + lrow_h, wx + cw) - on_byte(wx + cw, wx) : 0;
+	av = colour ? on_byte(lstx + lrow_h, lstx + cw) - on_byte(lstx + cw, lstx) : 0;
 	min_sb += av;
 	max_sb += av;
 
@@ -1624,12 +1758,12 @@ static void layout(void)
 		sb_w = -1;		/* the chat from the window's left edge */
 	} else if (sb_user) {
 		sb_w = sb_user;
-		if (sb_w > ww - 34 * cw)
-			sb_w = ww - 34 * cw;
+		if (sb_w > wl - 34 * cw)
+			sb_w = wl - 34 * cw;
 		if (sb_w < 14 * cw)
 			sb_w = 14 * cw;
 	} else {
-		sb_w = ww * 3 / 10 + av;
+		sb_w = wl * 3 / 10 + av;
 		if (sb_w < min_sb)
 			sb_w = min_sb;
 		if (sb_w > max_sb)
@@ -1637,7 +1771,7 @@ static void layout(void)
 		if (ww < 56 * cw)
 			sb_w = 16 * cw;
 		sb_w -= sb_w % cw;
-		if (colour && ((wx + sb_w + 1 - pb_width()) & 15) + pb_width() > 32)
+		if (colour && ((lstx + sb_w + 1 - pb_width()) & 15) + pb_width() > 32)
 			sb_w += cw;	/* the list's bar over two 16-pixel groups of the screen, not three: panebar's quick way (the avatars moved it) */
 	}
 
@@ -1645,12 +1779,12 @@ static void layout(void)
 	title_h = ch + (ch >= 16 ? 8 : 4);
 	input_h = in_rows * ch + (ch >= 16 ? 10 : 6) + (reply_id[0] ? ch + 2 : 0);	/* "Reply to" over it (5.1) */
 
-	px = wx + sb_w + 1;
-	pw = ww - sb_w - 1;
+	px = lstx + sb_w + 1;
+	pw = wl - sb_w - 1;
 
 	tx = on_byte(px + cw, px);
 	tw = px + pw - cw - tx;
-	sx = on_byte(wx + cw, wx);
+	sx = on_byte(lstx + cw, lstx);
 	ty = wy + title_h + 2;
 	status_y = wy + wh - statbar_height();	/* the status bar's top line */
 	place_bar();
@@ -1663,6 +1797,15 @@ static void layout(void)
 		bub_cols = 8;
 	pane_fit();
 	NF_LINE("ECHAT pane %d %d %d %d\n", px, ty, pw, th);	/* (the window rig's: the chat's pane) */
+	if (nf_on) {		/* (the rig's: the rail's squares, and where the list's rows are) */
+		short i, k = 0;
+		NF_LINE("ECHAT rail %d\n", rail_w);
+		for (i = 0; rail_w && i < nsvc; i++)
+			if (svc[i].on) {
+				NF_LINE("ECHAT rail square %s %d %d 34 34\n", svc[i].net->name, wx + (RAIL_W - 34) / 2, rail_y(k));
+				k++;
+			}
+	}
 
 	/* the list's heading on the title's row, its rows under it */
 	list_y = wy + title_h + 3;
@@ -1672,8 +1815,9 @@ static void layout(void)
 	/* the bar's own frame is the lines the list meets: the sidebar's
 	   edge, the line over the list and the status bar's top line (the
 	   guidelines, 5.7: one line, never two side by side) */
+	NF_LINE("ECHAT list at %d %d %d %d\n", lstx, list_y, sb_w, lrow_h);	/* (the rig's: where the rows are) */
 	lbar.r.w = pb_width();
-	lbar.r.x = wx + sb_w + 1 - lbar.r.w;
+	lbar.r.x = lstx + sb_w + 1 - lbar.r.w;
 	lbar.r.y = wy + title_h;
 	lbar.r.h = status_y - lbar.r.y + 1;
 #ifdef AES_PROFILE
@@ -1688,7 +1832,7 @@ static void layout(void)
 
 static PANEBAR *list_bar(void)
 {
-	lbar.total = nitems;
+	lbar.total = nvis;
 	lbar.shown = list_rows;
 	lbar.top = list_top;
 	return &lbar;
@@ -1700,6 +1844,75 @@ static PANEBAR *list_bar(void)
 static void grey_text(short x, short y, const char *s, short n)
 {
 	text(x, y, s, n, 2, 1);
+}
+
+/* a count on a round badge ending at xr (the list's unread badge): its width */
+static char *put_num(char *p, u16 v);
+static short draw_badge(short xr, short y, long n, short ground)
+{
+	char u[8];
+	short un, bw, bx;
+	*put_num(u, (u16)(n > 9999 ? 9999 : n)) = 0;
+	un = (short)strlen(u);
+	bw = (short)(un * cw + cw);
+	if (bw < ch)
+		bw = ch;
+	bx = (short)(xr + 1 - bw);
+	if (!blit_shape(bx, y, bw, ch, ground, u, un))
+		text(bx + (bw - un * cw) / 2, y, u, un, 0, 0);
+	return bw;
+}
+
+/* a small triangle, 7 wide: pointing down (open: a category, the picker) or right (folded), its
+   top left at x, y */
+static void tri(short x, short y, short down, short pen_)
+{
+	short j;
+	for (j = 0; j < 4; j++) {
+		if (down)
+			line(x + j, y + j, x + 6 - j, y + j, pen_);
+		else
+			line(x + j, y + j, x + j, y + 6 - j, pen_);
+	}
+}
+
+/* the list's heading's words: white on the blue in colour, black on white in monochrome */
+static void head_text(short x, short y, const char *s_, short n)
+{
+	if (colour)
+		text(x, y, s_, n, 1, 0);
+	else
+		text_white(x, y, s_, n, 1, 1);
+}
+
+static short svc_unread(short sv);
+
+/* the heading's words: the guild shown (a service with servers), else the service's own name where
+   several are on, else "Chats" (0.7's) */
+static const char *list_head(void)
+{
+	if (act_svc >= 0 && act_svc < nsvc && svc_tree[act_svc] && sel_gi[act_svc] > 0)
+		return gdt[sel_gi[act_svc] - 1].name;
+	if (n_on() >= 2 && act_svc >= 0 && act_svc < nsvc)
+		return svc[act_svc].net->title;
+	return list_title;
+}
+
+/* a tree's heading row (a category's or "direct messages"): a triangle, its name in bold, its
+   unread count on a badge while it is folded, on a grey band; y as an item's */
+static void draw_head_row(const ITEM *it, short x, short y, short lr)
+{
+	short y0 = y - 1, y1 = y + lrow_h - 3, ty = y0 + (y1 - y0 + 1 - ch) / 2, n = (short)strlen(it->label), k;
+	short maxc = (lr + 1 - x) / cw - 3;
+	fill(lstx + 1, y0, lr, y1, colour ? tos_pen[8] : 0);
+	line(lstx + 1, y1, lr, y1, 1);
+	tri(x + 1, y0 + (y1 - y0 - 3) / 2, !it->folded, 1);
+	if (it->folded && it->agg > 0)
+		maxc -= (short)((it->agg > 99 ? 4 : it->agg > 9 ? 3 : 2) + 1);
+	k = n > maxc ? (maxc > 0 ? maxc : 0) : n;
+	text(x + 10, ty, it->label, k, 1, 1);
+	if (it->folded && it->agg > 0)
+		draw_badge(lr - 2, ty, it->agg, colour ? pen[P_SEL] : 1);
 }
 
 /* a chat-list row's words, in its two lines (DESIGN 5.1): the name in
@@ -1819,7 +2032,7 @@ static void draw_sidebar(void)
 	short x = sx, lr = lbar.r.x - 3, lmaxc = (lr + 1 - x) / cw;	/* the rows' right */
 	/* in colour a round avatar before each row (5.1, decided 16 Dec
 	   2026), its words after it */
-	short ad = lrow_h - 12, ax = wx + 6, wx0 = colour ? on_byte(wx + lrow_h, sx) : sx;
+	short ad = lrow_h - 12, ax = lstx + 6, wx0 = colour ? on_byte(lstx + lrow_h, sx) : sx;
 
 	/* white but under the list's bar, which objc_draw paints whole:
 	   blanked first, the bar flashed as it scrolled. What the clip
@@ -1828,42 +2041,72 @@ static void draw_sidebar(void)
 	   nothing). In colour the heading's row the family's blue (5.1,
 	   decided 16 Dec 2026), across the bar's column: the same fills */
 	if (colour) {
-		fill_in(wx, wy, wx + sb_w - 1, wy + title_h - 1, pen[P_SEL]);
-		fill_in(wx, wy + title_h, lbar.r.x - 1, status_y - 1, 0);
+		fill_in(lstx, wy, lstx + sb_w - 1, wy + title_h - 1, pen[P_SEL]);
+		fill_in(lstx, wy + title_h, lbar.r.x - 1, status_y - 1, 0);
 	} else {
-		fill_in(wx, wy, lbar.r.x - 1, status_y - 1, 0);
-		fill_in(lbar.r.x, wy, wx + sb_w - 1, lbar.r.y - 1, 0);
+		fill_in(lstx, wy, lbar.r.x - 1, status_y - 1, 0);
+		fill_in(lbar.r.x, wy, lstx + sb_w - 1, lbar.r.y - 1, 0);
 	}
-	fill_in(lbar.r.x, lbar.r.y + lbar.r.h, wx + sb_w - 1, status_y - 1, 0);
-	if (clip[0] <= wx + sb_w && clip[2] >= wx + sb_w)
-		line(wx + sb_w, wy, wx + sb_w, status_y - 1, 1);
+	fill_in(lbar.r.x, lbar.r.y + lbar.r.h, lstx + sb_w - 1, status_y - 1, 0);
+	if (clip[0] <= lstx + sb_w && clip[2] >= lstx + sb_w)
+		line(lstx + sb_w, wy, lstx + sb_w, status_y - 1, 1);
 
 	/* the list's heading, on the title's row, where ClaudeST has its
 	   brand: white on the blue in colour */
 	if (row_visible(wy, wy + title_h)) {
-		short n = strlen(list_title);
-		if (n > lmaxc)
-			n = lmaxc;
-		if (colour)
-			text(x, wy + (title_h - ch) / 2, list_title, n, 1, 0);
-		else
-			text_white(x, wy + (title_h - ch) / 2, list_title, n, 1, 1);
-		line(wx, wy + title_h, wx + sb_w - 1, wy + title_h, 1);
+		const char *hd = list_head();
+		short n = strlen(hd), right = 0, tw_ = 0;
+		short ty_ = wy + (title_h - ch) / 2;
+		char rt[12];
+		/* the right: where several services are on and there is no rail, the service's letter and
+		   its unread count ("D 5": DESIGN 15's Mono board); a triangle where the heading opens
+		   a choice (a service with servers: its servers; else, with several on, the services) */
+		if (n_on() >= 2 && act_svc >= 0) {
+			short un = svc_unread(act_svc);
+			char *q = rt;
+			if (!rail_w) {
+				*q++ = svc[act_svc].net->title[0];
+				if (un > 0) {
+					*q++ = ' ';
+					q = put_num(q, (u16)(un > 999 ? 999 : un));
+				}
+			}
+			*q = 0;
+			tw_ = (short)strlen(rt);
+			right = (short)(8 + (tw_ ? tw_ * cw + cw : 0));
+		} else if (act_svc >= 0 && svc_tree[act_svc])
+			right = 8;
+		if (n > lmaxc - (right ? right / cw + 1 : 0))
+			n = lmaxc - (right ? right / cw + 1 : 0);
+		if (n < 0)
+			n = 0;
+		head_text(x, ty_, hd, n);
+		if (tw_)
+			head_text(lbar.r.x - 3 - 8 - tw_ * cw - cw / 2, ty_, rt, tw_);
+		if (right >= 8)
+			tri(lbar.r.x - 3 - 7, wy + (title_h - 4) / 2, 1, colour ? 0 : 1);
+		line(lstx, wy + title_h, lstx + sb_w - 1, wy + title_h, 1);
 	}
 
 	/* the chats, two lines a row; none where the clip is right of them
 	   (the bar's slider moved) */
-	for (i = 0; i < list_rows && list_top + i < nitems && clip[0] <= lr + 1; i++) {
+	for (i = 0; i < list_rows && list_top + i < nvis && clip[0] <= lr + 1; i++) {
 		ITEM *it = &items[list_top + i];
 		y = list_y + i * lrow_h;
 		if (!row_visible(y - 2, y + lrow_h - 2))	/* the cursor's frame too */
 			continue;
+		if (it->heading) {
+			if (!row_visible(y - 2, y + lrow_h - 2))
+				continue;
+			draw_head_row(it, x, y, lr);
+			continue;
+		}
 		{
-			short cur = cur_id[0] && !strcmp(it->id, cur_id);
+			short cur = cur_id[0] && it->svc == cur_svc && !strcmp(it->id, cur_id);
 			short target = list_top + i == menu_target;
 			short sel = menu_target >= 0 ? target : cur;
 			short box[4];
-			box[0] = wx + 4;
+			box[0] = lstx + 4;
 			box[1] = y - 1;
 			box[2] = lr;
 			box[3] = y + lrow_h - 3;
@@ -1911,14 +2154,14 @@ static void draw_sidebar(void)
 			   family's blue (theme's selection colour), black in
 			   monochrome; white over a chosen row */
 			if (it->unread > 0)
-				fill(wx + 1, y - 1, wx + 3, y + lrow_h - 3, sel ? 0 : colour ? pen[P_SEL] : 1);
+				fill(lstx + 1, y - 1, lstx + 3, y + lrow_h - 3, sel ? 0 : colour ? pen[P_SEL] : 1);
 		}
 		if (list_top + i == lcur) {
-			short x1 = wx + 3, x2 = lr + 1, y1 = y - 2, y2 = y + lrow_h - 2;
+			short x1 = lstx + 3, x2 = lr + 1, y1 = y - 2, y2 = y + lrow_h - 2;
 			frame(x1, y1, x2, y2, 1);
 		}
 	}
-	if (nitems == 0) {
+	if (nvis == 0) {
 		const char *e = online ? "No chats yet" : "Not connected";
 		short n = strlen(e);
 		if (n > lmaxc)
@@ -1936,6 +2179,64 @@ static void draw_sidebar(void)
 		c.w = clip[2] - clip[0] + 1;
 		c.h = clip[3] - clip[1] + 1;
 		pb_draw(list_bar(), &c);
+	}
+}
+
+/* the service rail (DESIGN 15, layout A): a square for each service that is on, its first letter in
+   white on the service's colour (never the colour alone), the active one in a heavy frame, its
+   unread count on a red badge at the square's corner. Drawn under redraw's clip */
+static short sq_pen(short i)
+{
+	return i == 0 ? pen[P_SEL] : i == 1 ? pen[P_AV_MAG] : av_pen((unsigned short)i);
+}
+
+/* the rail's unread count: white on a red box with a black edge, at a square's corner (a round
+   badge's letters are cut out of it, so they'd be the square's colour) */
+static void rail_badge(short xr, short y, long n)
+{
+	char u[8];
+	short un, bw, bx;
+	*put_num(u, (u16)(n > 9999 ? 9999 : n)) = 0;
+	un = (short)strlen(u);
+	bw = (short)(un * cw + 6);
+	if (bw < ch + 2)
+		bw = (short)(ch + 2);
+	bx = (short)(xr + 1 - bw);
+	fill(bx, y, xr, y + ch + 1, accent());
+	frame(bx, y, xr, y + ch + 1, 1);
+	text(bx + (bw - un * cw) / 2, y + 1, u, un, 0, 0);
+}
+
+static void draw_rail(void)
+{
+	short i, k = 0, x = (short)(wx + (RAIL_W - 34) / 2);
+	if (!rail_w)
+		return;
+	fill_in(wx, wy, wx + RAIL_W - 2, status_y - 1, tos_pen[8]);
+	if (clip[2] >= wx + RAIL_W - 1 && clip[0] <= wx + RAIL_W - 1)
+		line(wx + RAIL_W - 1, wy, wx + RAIL_W - 1, status_y - 1, 1);
+	for (i = 0; i < nsvc; i++) {
+		short y, un, act;
+		char l;
+		if (!svc[i].on)
+			continue;
+		y = rail_y(k++);
+		if (!row_visible(y - 6, y + 34))
+			continue;
+		act = i == act_svc;
+		fill(x, y, x + 33, y + 33, sq_pen(i));
+		frame(x, y, x + 33, y + 33, 1);
+		if (act) {
+			frame(x + 1, y + 1, x + 32, y + 32, 1);
+			frame(x + 2, y + 2, x + 31, y + 31, 1);
+		}
+		l = svc[i].net->title[0];
+		if (l >= 'a' && l <= 'z')
+			l = (char)(l - 32);
+		text(x + (34 - cw) / 2, y + (34 - ch) / 2, &l, 1, 1, 0);
+		un = svc_unread(i);
+		if (un > 0)
+			rail_badge(wx + RAIL_W - 3, y - 4, un);
 	}
 }
 
@@ -3409,6 +3710,8 @@ static void redraw_areas(short mask, short (*areas)[4], short na)
 			clip[2] = area[0] + area[2] - 1;
 			clip[3] = area[1] + area[3] - 1;
 			text_clip(vh, clip);
+			if ((mask & D_RAIL) && rail_w)
+				draw_rail();
 			if (mask & (D_SIDEBAR | D_LIST))
 				draw_sidebar();
 			if ((mask & D_STATUS) && clip[3] >= status_y) {
@@ -3502,10 +3805,12 @@ static void flush_dirty(void)
 	} else {
 		if (sb_hidden)
 			dirty &= ~(D_SIDEBAR | D_LIST);
+		if ((dirty & D_RAIL) && rail_w)
+			redraw(D_RAIL, wx, wy, rail_w, status_y - wy);
 		if (dirty & D_SIDEBAR)
-			redraw(D_SIDEBAR, wx, wy, sb_w, status_y - wy);
+			redraw(D_SIDEBAR, lstx, wy, sb_w, status_y - wy);
 		else if (dirty & D_LIST)
-			redraw(D_LIST, wx, list_y - 2, sb_w, status_y - list_y + 2);
+			redraw(D_LIST, lstx, list_y - 2, sb_w, status_y - list_y + 2);
 		if (dirty & D_STATUS)
 			redraw(D_STATUS, wx, status_y, ww, wy + wh - status_y);
 		if (dirty & D_TITLE)
@@ -3647,12 +3952,164 @@ static short find_item(short sv, const char *id)
 	return -1;
 }
 
-/* the list's order (5.1): pinned chats first, then the newest */
+static short opt_muted;			/* (Settings > Notices: also counted for muted chats; set below) */
+static char dm_fold[ECHAT_SLOTS];	/* a service's direct messages folded */
+static char gfold[MAXGD];		/* a guild's channels without a category folded */
+
+/* a row the list doesn't show now: another service's; in a service with servers another guild's,
+   or one of a folded group (direct messages, a category, a guild's uncategorised) */
+static short hidden_row(const ITEM *a)
+{
+	if (a->svc != act_svc)
+		return 1;
+	if (!svc_tree[a->svc])
+		return 0;
+	if (!a->gi)
+		return dm_fold[a->svc];
+	if (a->gi != sel_gi[a->svc])
+		return 1;
+	return a->ci ? cat[a->ci - 1].folded : gfold[a->gi - 1];
+}
+
+/* the list's order (5.1): pinned chats first, then the newest; a service with servers: its direct
+   messages (newest first), then its guild's channels by category (the order the categories came
+   in) and as the service gave them. The rows shown come before the rest */
 static short item_before(const ITEM *a, const ITEM *b)
 {
+	short ha = hidden_row(a), hb = hidden_row(b);
+	if (ha != hb)
+		return hb;
+	if (a->svc != b->svc)
+		return a->svc < b->svc;
+	if (svc_tree[a->svc]) {
+		if ((a->gi != 0) != (b->gi != 0))
+			return a->gi == 0;
+		if (!a->gi)
+			return a->time > b->time;
+		if (a->gi != b->gi)
+			return a->gi < b->gi;
+		if (a->ci != b->ci)
+			return a->ci < b->ci;
+		return a->seq < b->seq;
+	}
 	if (a->pinned != b->pinned)
 		return a->pinned;
 	return a->time > b->time;
+}
+
+/* the heading rows' room: items grown (up to MAXITEMS and these) to hold n rows; 0 if it can't */
+#define HEAD_ROOM (MAXCAT + 2)
+static short items_grow(short n)
+{
+	while (items_max < n) {
+		ITEM *more = realloc(items, sizeof(ITEM) * (size_t)(items_max + ITEMS_STEP));
+		if (!more)
+			return 0;
+		items = more;
+		items_max += ITEMS_STEP;
+	}
+	return 1;
+}
+
+/* the rows in order, the rows shown first and their headings among them (DESIGN 15): the old
+   headings taken out, the rows sorted, and for the active service with servers a heading made for
+   each group of its rows (direct messages, a guild's uncategorised, each category: its name, its
+   unread count) and put in its place by one pass from the end. nvis rows are the list's */
+static void order_items(void)
+{
+	static ITEM t, h;
+	static struct {
+		char id[ECN_ID];
+		short agg;
+		char folded;
+	} oldh[HEAD_ROOM];
+	static struct {
+		short key;
+		u8 gi, ci;
+	} hk[HEAD_ROOM];
+	static short gcnt[HEAD_ROOM], gunr[HEAD_ROOM];
+	short i, j, nold = 0, nh = 0, nv;
+	for (i = j = 0; i < nitems; i++) {
+		if (items[i].heading) {
+			if (nold < HEAD_ROOM) {
+				strlcpy_(oldh[nold].id, items[i].id, ECN_ID);
+				oldh[nold].agg = items[i].agg;
+				oldh[nold++].folded = items[i].folded;
+			}
+			continue;
+		}
+		if (j != i)
+			items[j] = items[i];
+		j++;
+	}
+	nitems = j;
+	nheads = 0;
+	for (i = 1; i < nitems; i++) {
+		if (!item_before(&items[i], &items[i - 1]))
+			continue;
+		t = items[i];
+		for (j = i; j > 0 && item_before(&t, &items[j - 1]); j--)
+			items[j] = items[j - 1];
+		items[j] = t;
+	}
+	for (nv = 0; nv < nitems && !hidden_row(&items[nv]); nv++)
+		;
+	nvis = nv;
+	if (act_svc < 0 || act_svc >= nsvc || !svc_tree[act_svc])
+		return;
+	/* the groups of the active service's rows in its guild, and their unread counts */
+	memset(gcnt, 0, sizeof(gcnt));
+	memset(gunr, 0, sizeof(gunr));
+	for (i = 0; i < nitems; i++) {
+		const ITEM *it = &items[i];
+		short k;
+		if (it->svc != act_svc || (it->gi && it->gi != sel_gi[act_svc]))
+			continue;
+		k = it->gi ? 1 + it->ci : 0;
+		gcnt[k]++;
+		if (!it->muted || opt_muted)
+			gunr[k] += it->unread;
+	}
+	for (i = 0; i < HEAD_ROOM && nh < HEAD_ROOM; i++)
+		if (gcnt[i]) {
+			hk[nh].key = i;
+			hk[nh].gi = i ? (u8)sel_gi[act_svc] : 0;
+			hk[nh++].ci = i > 1 ? (u8)(i - 1) : 0;
+		}
+	if (!nh || !items_grow(nitems + nh))
+		return;
+	memmove(&items[nv + nh], &items[nv], (size_t)(nitems - nv) * sizeof(ITEM));
+	for (i = nv - 1, j = nh - 1; i >= 0 || j >= 0;) {
+		short at = (short)(i + j + 1);
+		if (j >= 0 && (i < 0 || (items[i].gi ? 1 + items[i].ci : 0) < hk[j].key)) {
+			short k = hk[j].key;
+			const char *nm = !k ? "Direct messages" : k == 1 ? "Channels" : cat[hk[j].ci - 1].name;
+			short m;
+			memset(&h, 0, sizeof(h));
+			h.heading = 1;
+			h.svc = act_svc;
+			h.gi = hk[j].gi;
+			h.ci = hk[j].ci;
+			h.id[0] = 1;
+			*put_num(h.id + 1, (u16)k) = 0;
+			for (m = 0; nm[m] && m < ECN_NAME - 1; m++)
+				h.label[m] = nm[m] >= 'a' && nm[m] <= 'z' ? (char)(nm[m] - 32) : nm[m];
+			h.folded = !k ? dm_fold[act_svc] : k == 1 ? gfold[sel_gi[act_svc] - 1] : cat[hk[j].ci - 1].folded;
+			h.agg = gunr[k];
+			h.changed = 1;
+			for (m = 0; m < nold; m++)
+				if (!strcmp(oldh[m].id, h.id) && oldh[m].agg == h.agg && oldh[m].folded == h.folded)
+					h.changed = 0;
+			items[at] = h;
+			j--;
+		} else {
+			items[at] = items[i];
+			i--;
+		}
+	}
+	nitems += nh;
+	nheads = nh;
+	nvis = (short)(nv + nh);
 }
 
 /* the rows put in order, the keyboard's cursor kept on its chat; only
@@ -3664,16 +4121,44 @@ static short item_before(const ITEM *a, const ITEM *b)
    stock Falcon) */
 static short item_row_y(short i);
 #define RS_MAX 48			/* the rows shown it follows; more: the whole list */
-static short rs_count = -1;		/* nitems when the list was last drawn in order */
+static short rs_count = -1;		/* nvis when the list was last drawn in order */
 static short rs_bar;			/* the count the bar's slider was drawn for, while it is due (+1) */
 /* the whole list to be drawn in a turn without rows (the start's first
    rows came in three turns, each drawing the list whole after 17 rows'
    work: 190 ms), or the fourth turn of them: the turns waited, from 1 */
 static short list_due, rs_rows;
 
+/* the rig's: the rows of the list as they are now (their headings among them), said again only when
+   they change */
+static void say_view(void)
+{
+	static unsigned long last;
+	unsigned long h = 5381;
+	short i, k;
+	if (!nf_on || !(n_on() >= 2 || svc_tree[act_svc]))
+		return;
+	for (i = 0; i < nvis; i++) {
+		const char *c = items[i].label;
+		for (; *c; c++)
+			h = h * 33 + (u8)*c;
+		h = h * 33 + (unsigned)items[i].unread + (unsigned)items[i].agg * 7 + (unsigned)items[i].folded * 3 + (unsigned)items[i].heading;
+	}
+	h = h * 33 + (unsigned)act_svc * 11 + (unsigned)nvis;
+	if (h == last)
+		return;
+	last = h;
+	NF_LINE("ECHAT view %s %d rows\n", svc[act_svc].net->name, nvis);
+	for (i = 0, k = nvis < 40 ? nvis : 40; i < k; i++) {
+		const ITEM *it = &items[i];
+		if (it->heading)
+			NF_LINE("ECHAT view %d head %s %s %d\n", i, it->folded ? "folded" : "open", it->label, it->agg);
+		else
+			NF_LINE("ECHAT view %d row %s %d\n", i, it->label, it->unread);
+	}
+}
+
 static void resort(void)
 {
-	static ITEM t;
 	static struct {
 		short svc;
 		char id[ECN_ID];
@@ -3683,27 +4168,27 @@ static void resort(void)
 	short a[RS_MAX + 1][4];
 	for (i = 0; i < shown; i++) {
 		j = list_top + i;
-		was[i].svc = j < nitems ? items[j].svc : -1;
-		strcpy(was[i].id, j < nitems ? items[j].id : "");
+		was[i].svc = j < nvis ? items[j].svc : -1;
+		strcpy(was[i].id, j < nvis ? items[j].id : "");
 	}
-	if (lcur >= 0 && lcur < nitems) {
+	if (lcur >= 0 && lcur < nvis) {
 		strcpy(lid, items[lcur].id);
 		lsv = items[lcur].svc;
 	}
-	for (i = 1; i < nitems; i++) {
-		t = items[i];
-		for (j = i; j > 0 && item_before(&t, &items[j - 1]); j--)
-			items[j] = items[j - 1];
-		items[j] = t;
-	}
+	order_items();
 	if (lsv >= 0)
 		lcur = find_item(lsv, lid);
+	if (lcur >= nvis)
+		lcur = -1;
+	if (list_top > 0 && list_top >= nvis)
+		list_top = nvis > 0 ? nvis - 1 : 0;
+	say_view();
 	resort_due = 0;
 	rs_rows = 1;
 	if (!shown || rs_count < 0 || list_due || (dirty & (D_LIST | D_SIDEBAR | D_WHOLE)) || sb_hidden) {
-		for (i = 0; i < nitems; i++)
+		for (i = 0; i < nvis; i++)
 			items[i].changed = 0;
-		rs_count = nitems;
+		rs_count = nvis;
 		rs_bar = 0;
 		if (!(dirty & (D_LIST | D_SIDEBAR | D_WHOLE)) && !list_due)
 			list_due = 1;	/* the whole list once the rows stop coming (ui_turn) */
@@ -3712,27 +4197,27 @@ static void resort(void)
 	for (i = 0; i < shown; i++) {
 		ITEM *it;
 		j = list_top + i;
-		it = j < nitems ? &items[j] : 0;
+		it = j < nvis ? &items[j] : 0;
 		if (it ? it->changed || it->svc != was[i].svc || strcmp(it->id, was[i].id) ||
 			 (lcur != oldcur && (j == lcur || j == oldcur)) : was[i].svc >= 0) {
-			a[n][0] = wx;
+			a[n][0] = lstx;
 			a[n][1] = item_row_y(j) - 2;
-			a[n][2] = lbar.r.x - wx;
+			a[n][2] = lbar.r.x - lstx;
 			a[n][3] = lrow_h + 1;
 			n++;
 		}
 	}
-	for (i = 0; i < nitems; i++)
+	for (i = 0; i < nvis; i++)
 		items[i].changed = 0;
 	if (n > shown / 2) {
-		rs_count = nitems;
+		rs_count = nvis;
 		rs_bar = 0;
 		list_due = 1;
 		return;
 	}
-	if (nitems != rs_count && !rs_bar)
+	if (nvis != rs_count && !rs_bar)
 		rs_bar = rs_count + 1;	/* the bar's slider once the rows stop coming (resort_bar) */
-	rs_count = nitems;
+	rs_count = nvis;
 	if (n)
 		redraw_areas(D_LIST, a, n);
 }
@@ -3773,26 +4258,92 @@ static void resort_bar(void)
 static void new_msg_notice(short i);
 static void title_count(void);
 
+/* a guild's index (1 up) by its name in service sv, made on its first row; 0: no room */
+static short gd_find(short sv, const char *name)
+{
+	short i;
+	for (i = 0; i < ngd; i++)
+		if (gdt[i].svc == sv && !strcmp(gdt[i].name, name))
+			return (short)(i + 1);
+	if (ngd >= MAXGD)
+		return 0;
+	gdt[ngd].svc = sv;
+	strlcpy_(gdt[ngd].name, name, sizeof(gdt[ngd].name));
+	gdt[ngd].used = 0;
+	return (short)++ngd;
+}
+
+/* a category's index (1 up) by its name in guild gi */
+static short cat_find(short gi, const char *name)
+{
+	short i;
+	for (i = 0; i < ncat; i++)
+		if (cat[i].gi == gi && !strcmp(cat[i].name, name))
+			return (short)(i + 1);
+	if (ncat >= MAXCAT)
+		return 0;
+	cat[ncat].gi = (u8)gi;
+	strlcpy_(cat[ncat].name, name, sizeof(cat[ncat].name));
+	cat[ncat].folded = 0;
+	return (short)++ncat;
+}
+
+/* the unread count of service sv's chats, as the window's title counts them (muted ones only with
+   Also for muted chats ticked): the rail's badge */
+static short svc_unread(short sv)
+{
+	long n = 0;
+	short i;
+	for (i = 0; i < nitems; i++)
+		if (items[i].svc == sv && !items[i].heading && (!items[i].muted || opt_muted))
+			n += items[i].unread;
+	return (short)(n > 9999 ? 9999 : n);
+}
+
+/* the rows of service sv (not its headings) */
+static short svc_rows(short sv)
+{
+	short i, n = 0;
+	for (i = 0; i < nitems; i++)
+		n += items[i].svc == sv && !items[i].heading;
+	return n;
+}
+
 static void take_chat(short sv, const ECN_CHAT *c)
 {
 	short i = find_item(sv, c->id), was = -1;
 	ITEM *it;
+	char gname[ECN_NAME], cname[ECN_NAME];
+	const char *title = c->title;
 	if (i < 0) {
-		if (nitems >= items_max) {	/* a step more room, up to MAXITEMS */
-			ITEM *more = items_max < MAXITEMS ? realloc(items, sizeof(ITEM) * (items_max + ITEMS_STEP)) : 0;
-			if (!more)
-				return;
-			items = more;
-			items_max += ITEMS_STEP;
-		}
+		if (nitems - nheads >= MAXITEMS || !items_grow(nitems + 1))
+			return;		/* (items grows up to MAXITEMS and the headings' room) */
 		i = nitems++;
 		items[i].noticed = 0;
+		items[i].seq = seq_next++;
 	} else
 		was = items[i].unread;
 	it = &items[i];
 	strlcpy_(it->id, c->id, sizeof(it->id));
 	it->svc = sv;
-	to_atari(c->title, it->label, sizeof(it->label), 0);
+	/* a service with servers: the row's guild and category (net.h's guild, category), its title
+	   without the guild's name before it ("Studio Atari #hardware": "#hardware") */
+	it->gi = it->ci = 0;
+	if (c->guild[0]) {
+		short gl = (short)strlen(c->guild);
+		to_atari(c->guild, gname, sizeof(gname), 0);
+		it->gi = (u8)gd_find(sv, gname);
+		svc_tree[sv] = 1;
+		if (!sel_gi[sv] && it->gi)
+			sel_gi[sv] = it->gi;
+		if (c->category[0] && it->gi) {
+			to_atari(c->category, cname, sizeof(cname), 0);
+			it->ci = (u8)cat_find(it->gi, cname);
+		}
+		if (!strncmp(title, c->guild, (size_t)gl) && title[gl] == ' ' && title[gl + 1])
+			title += gl + 1;
+	}
+	to_atari(title, it->label, sizeof(it->label), 0);
 	to_atari(c->preview, it->preview, sizeof(it->preview), 0);
 	when_text(c->time, it->when, sizeof(it->when), 0);
 	it->time = c->time;
@@ -3837,7 +4388,7 @@ static struct {
 	char id[ECN_ID];
 } notice_of[NOTICES];
 static short notice_next;
-static char title_now[24] = " EChat ";
+static char title_now[40] = " EChat ";
 
 /* the window shows chat i: it is open, the window on top and not an icon */
 static short chat_shown(short i)
@@ -3854,14 +4405,30 @@ static short chat_shown(short i)
    chats ticked); set only when it changes */
 static void title_count(void)
 {
-	char t[24], *p;
+	char t[40], *p;
 	long n = 0;
 	short i;
+	static short rail_cnt[ECHAT_SLOTS];
 	for (i = 0; i < nitems; i++)
 		if (!items[i].muted || opt_muted)
 			n += items[i].unread;
+	/* the rail's badges, where it is shown: drawn again when a count changed */
+	if (rail_w)
+		for (i = 0; i < nsvc; i++) {
+			short u = svc_unread(i);
+			if (u != rail_cnt[i]) {
+				rail_cnt[i] = u;
+				dirty |= D_RAIL;
+			}
+		}
 	strcpy(t, " EChat");
 	p = t + strlen(t);
+	if (n_on() >= 2 && act_svc >= 0 && act_svc < nsvc) {	/* the service on show (DESIGN 15) */
+		*p++ = ':';
+		*p++ = ' ';
+		strlcpy_(p, svc[act_svc].net->title, 16);
+		p += strlen(p);
+	}
 	if (n > 0) {
 		*p++ = ' ';
 		*p++ = '(';
@@ -6212,7 +6779,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 		/* "Not connected" or "No chats yet", which an empty list shows:
 		   only then the list again (a photo's "Sending the photo: 12 KB
 		   of 30 KB" drew all its rows each part, 100 ms on a Falcon) */
-		if (!nitems)
+		if (!nvis)
 			dirty |= D_LIST;
 		if (win_icon)
 			icon_window(0);
@@ -6385,8 +6952,21 @@ static void status_update(void)
 		return;			/* none has spoken yet: the words as they are */
 	else if (on == 1)
 		strlcpy_(t, svc[last_svc].status, sizeof(t));
-	else
-		snprintf(t, sizeof(t), "%s: %s", svc[last_svc].net->title, svc[last_svc].status);
+	else if (strstr(svc[last_svc].status, " KB of ") || strchr(svc[last_svc].status, '%'))
+		snprintf(t, sizeof(t), "%s: %s", svc[last_svc].net->title, svc[last_svc].status);	/* a job's: its fraction */
+	else {
+		/* every link's words (DESIGN 15: "the status bar shows every link"): Telegram: Signed in  Discord: Online */
+		short k, n = 0;
+		t[0] = 0;
+		for (k = 0; k < nsvc; k++) {
+			if (!svc[k].on)
+				continue;
+			n += snprintf(t + n, sizeof(t) - (size_t)n, "%s%s: %s", n ? "  " : "", svc[k].net->title,
+				      svc[k].status[0] ? svc[k].status : "...");
+			if (n >= (short)sizeof(t) - 1)
+				break;
+		}
+	}
 	if (!(wait_text[0] && (long)(wait_until - tos_ms()) > 0))
 		wait_text[0] = 0;
 	online = on && last_svc >= 0 && svc[last_svc].on && svc[last_svc].online;
@@ -7082,6 +7662,8 @@ static void net_turn(void)
 		if (k >= 0 && items[k].unread) {
 			items[k].unread = 0;
 			redraw_item_row(k);
+			if (rail_w)
+				title_count();	/* (the rail's badge; the title, as 0.7, follows the service's row) */
 		}
 	}
 	new_in = 0;
@@ -7090,7 +7672,7 @@ static void net_turn(void)
 		if (svc[cur_svc].net->ad(svc[cur_svc].acct, cur_id, ad.id, ECN_AD_VIEW) == ECN_OK)
 			NF_LINE("ECHAT ad viewed %s\n", ad.id);
 	}
-	if (more_due && list_top + list_rows >= nitems)
+	if (more_due && list_top + list_rows >= nvis)
 		more_chats();		/* a page was on its way: the next one, while the list's end is in view */
 	if (newer_cut && !newer_wait && !pane_due && at_bottom())
 		newer_msgs();
@@ -7221,6 +7803,19 @@ static void svc_stop(short i)
 	svc_drop_chats(i);
 }
 
+/* the open chat closed: the pane empty, its header and reply line as with no chat */
+static void chat_menu_update(void);
+static void file_menu_update(void);
+static void close_chat(void)
+{
+	cur_svc = -1;
+	cur_id[0] = chat_title[0] = 0;
+	reply_id[0] = 0;
+	free_msgs();
+	clear_text();
+	dirty |= D_TITLE | D_INPUT;
+}
+
 /* service i's chats out of the list, its open chat closed */
 static void svc_drop_chats(short i)
 {
@@ -7229,16 +7824,14 @@ static void svc_drop_chats(short i)
 		if (items[k].svc != i)
 			items[j++] = items[k];
 	nitems = j;
+	svc_tree[i] = 0;
+	sel_gi[i] = 0;
+	last_chat[i][0] = 0;
+	order_items();
 	lcur = -1;
 	list_top = 0;
-	if (cur_svc == i) {
-		cur_svc = -1;
-		cur_id[0] = chat_title[0] = 0;
-		reply_id[0] = 0;
-		free_msgs();
-		clear_text();
-		dirty |= D_TITLE | D_INPUT;
-	}
+	if (cur_svc == i)
+		close_chat();
 	if (ask_svc == i)
 		ask_pending = 0;
 	if (last_svc == i)
@@ -7257,6 +7850,20 @@ static void svc_init(void)
 		svc[nsvc].on = nsvc == 0;
 		svc[nsvc].dsp = 1;
 	}
+}
+
+/* the service shown is one that is on: the first, when it was not (the INF read, Settings) */
+static void act_fix(void)
+{
+	short i;
+	if (act_svc >= 0 && act_svc < nsvc && svc[act_svc].on)
+		return;
+	for (i = 0; i < nsvc; i++)
+		if (svc[i].on) {
+			act_svc = i;
+			return;
+		}
+	act_svc = 0;
 }
 
 /* the services started, once, after the window's first draw */
@@ -7721,6 +8328,194 @@ static void submit(void)
 	dirty |= D_INPUT;
 }
 
+/* ---- the services in one window (DESIGN 15, layout A) ---- */
+
+/* the list's rows another set (another service, guild or folding): put in order, drawn whole */
+static void view_changed(void)
+{
+	order_items();
+	lcur = -1;
+	if (list_top > nvis - list_rows)
+		list_top = nvis - list_rows;
+	if (list_top < 0)
+		list_top = 0;
+	rs_count = -1;
+	list_due = rs_bar = 0;
+	say_view();
+	dirty |= D_SIDEBAR | D_LIST | D_RAIL | D_TITLE;
+	resort_due = 0;
+	svc_menu_tick();
+	title_count();
+}
+
+/* service sv shown: its list (as it was left), the chat it had open (the pane belongs to the
+   service: DESIGN 15), else an empty pane */
+static void open_item(short i);
+static void svc_activate(short sv, short reopen)
+{
+	short k;
+	if (sv < 0 || sv >= nsvc || !svc[sv].on || sv == act_svc)
+		return;
+	view_top[act_svc] = list_top;
+	act_svc = sv;
+	list_top = view_top[sv];
+	NF_LINE("ECHAT service %s\n", svc[sv].net->name);
+	view_changed();
+	if (!reopen)
+		return;
+	k = last_chat[sv][0] ? find_item(sv, last_chat[sv]) : -1;
+	if (k >= 0 && k < nvis)
+		open_item(k);
+	else if (cur_svc != sv && cur_id[0]) {
+		static const char hint[] = "Pick a chat on the left.";
+		close_chat();
+		begin_message('X', 0);
+		append(hint, sizeof(hint) - 1);
+		chat_menu_update();
+		file_menu_update();
+	}
+	dirty |= D_INPUT;
+}
+
+/* the n-th service that is on (Alt+1, Alt+2), the next one (Alt+Tab) */
+static void svc_nth(short n)
+{
+	short i;
+	for (i = 0; i < nsvc; i++)
+		if (svc[i].on && n-- == 0) {
+			svc_activate(i, 1);
+			return;
+		}
+}
+
+static void svc_next(void)
+{
+	short i, k = act_svc;
+	for (i = 1; i <= nsvc; i++)
+		if (svc[(k + i) % nsvc].on) {
+			svc_activate((short)((k + i) % nsvc), 1);
+			return;
+		}
+}
+
+/* a row not in the list now (another service's, another guild's, in a folded group) made shown, as
+   a link or the find dialog opening it needs: its service, guild and group; the row's new place */
+static short item_reveal(short i)
+{
+	short sv = items[i].svc, gi = items[i].gi, ci = items[i].ci;
+	char id[ECN_ID];
+	strlcpy_(id, items[i].id, sizeof(id));
+	if (sv != act_svc && svc[sv].on) {
+		view_top[act_svc] = list_top;
+		act_svc = sv;
+		list_top = view_top[sv];
+	}
+	if (svc_tree[sv]) {
+		if (gi) {
+			sel_gi[sv] = gi;
+			gdt[gi - 1].used = ++gd_clock;
+			if (ci)
+				cat[ci - 1].folded = 0;
+			else
+				gfold[gi - 1] = 0;
+		} else
+			dm_fold[sv] = 0;
+	}
+	view_changed();
+	return find_item(sv, id);
+}
+
+/* a heading's group folded or opened (mode 1, 0, -1: the other way) */
+static void fold_group(short sv, short gi, short ci, short mode)
+{
+	char *f;
+	short v;
+	if (!svc_tree[sv])
+		return;
+	f = !gi ? &dm_fold[sv] : ci ? &cat[ci - 1].folded : &gfold[gi - 1];
+	v = mode < 0 ? !*f : mode;
+	if (*f == v)
+		return;
+	*f = (char)v;
+	NF_LINE("ECHAT fold %s %s\n", !gi ? "direct" : ci ? cat[ci - 1].name : "channels", v ? "folded" : "open");
+	view_changed();
+}
+
+/* a guild chosen in the server picker: its channels in the list (the picker lists the latest first) */
+static void guild_pick(short gi)
+{
+	if (gi <= 0 || gi > ngd || gi == sel_gi[act_svc])
+		return;
+	sel_gi[act_svc] = gi;
+	gdt[gi - 1].used = ++gd_clock;
+	list_top = 0;
+	NF_LINE("ECHAT guild %s\n", gdt[gi - 1].name);
+	view_changed();
+}
+
+/* the list's heading clicked: a service with servers lists them (the latest used first), another
+   service the services (DESIGN 15: "the arrow lists accounts and services, the same choice as the
+   rail") */
+static short menu_popup(short x, short y, short alt_y, const char *const *lab, short n);
+static void head_click(void)
+{
+	static char tx_[MAXGD > ECHAT_SLOTS ? MAXGD : ECHAT_SLOTS][ECN_NAME + 2];
+	static const char *lab[MAXGD > ECHAT_SLOTS ? MAXGD : ECHAT_SLOTS];
+	short pick[MAXGD > ECHAT_SLOTS ? MAXGD : ECHAT_SLOTS], n = 0, i, j, r;
+	if (act_svc < 0 || act_svc >= nsvc)
+		return;
+	if (svc_tree[act_svc]) {
+		for (i = 0; i < ngd; i++)
+			if (gdt[i].svc == act_svc)
+				pick[n++] = (short)(i + 1);
+		if (n < 1)
+			return;
+		for (i = 1; i < n; i++) {		/* the latest used first, else as they came */
+			short t = pick[i];
+			for (j = i; j > 0 && gdt[t - 1].used > gdt[pick[j - 1] - 1].used; j--)
+				pick[j] = pick[j - 1];
+			pick[j] = t;
+		}
+		for (i = 0; i < n; i++) {
+			snprintf(tx_[i], sizeof(tx_[i]), "%s%s", pick[i] == sel_gi[act_svc] ? "\x08" : "", gdt[pick[i] - 1].name);
+			lab[i] = tx_[i];
+		}
+	} else if (n_on() >= 2) {
+		for (i = 0; i < nsvc; i++)
+			if (svc[i].on) {
+				snprintf(tx_[n], sizeof(tx_[n]), "%s%s", i == act_svc ? "\x08" : "", svc[i].net->title);
+				lab[n] = tx_[n];
+				pick[n++] = i;
+			}
+	} else
+		return;
+	NF_LINE("ECHAT picker %d\n", n);
+	flush_dirty();
+	r = menu_popup(lstx + 2, wy + title_h, wy, lab, n);
+	if (r < 0 || r >= n)
+		return;
+	if (svc_tree[act_svc])
+		guild_pick(pick[r]);
+	else
+		svc_activate(pick[r], 1);
+}
+
+/* the rail's square at (mx, my): its service, or -1 */
+static short rail_hit(short mx, short my)
+{
+	short i, k = 0;
+	if (!rail_w || mx < wx || mx >= wx + RAIL_W)
+		return -1;
+	for (i = 0; i < nsvc; i++) {
+		if (!svc[i].on)
+			continue;
+		if (my >= rail_y(k) && my < rail_y(k) + 34 && mx >= wx + (RAIL_W - 34) / 2 && mx < wx + (RAIL_W + 34) / 2)
+			return i;
+		k++;
+	}
+	return -1;
+}
+
 /* a chat chosen in the list: its messages asked for (open), the pane
    emptied until they come; marked read once they are in (net_turn) */
 static void open_item_msg(short i, const char *msg);
@@ -7734,12 +8529,20 @@ static void open_item(short i)
    as the user scrolls down), "" the newest */
 static void open_item_msg(short i, const char *msg)
 {
-	ITEM *it = &items[i];
-	short sv = it->svc;
+	ITEM *it;
+	short sv;
 	int r;
 	char before[ECN_ID];
-	if (it->heading)
+	if (items[i].heading)
 		return;
+	if (i >= nvis) {		/* a chat the list doesn't show now: made shown first */
+		i = item_reveal(i);
+		if (i < 0)
+			return;
+	}
+	it = &items[i];
+	sv = it->svc;
+	strlcpy_(last_chat[sv], it->id, sizeof(last_chat[sv]));
 	if (reply_id[0])
 		set_reply(-1);
 	free_msgs();
@@ -7893,18 +8696,18 @@ static void more_chats(void)
 {
 	short i;
 	more_due = 0;
-	if (!nitems || nitems >= MAXITEMS)
+	if (!nvis || nitems - nheads >= MAXITEMS)
 		return;
 	for (i = 0; i < nsvc; i++) {
 		int r;
 		if (!svc[i].acct || !svc[i].signed_in || list_end[i])
 			continue;
-		r = svc[i].net->list(svc[i].acct, nitems, 50);
+		r = svc[i].net->list(svc[i].acct, svc_rows(i), 50);
 		if (r == ECN_OK)
-			NF_LINE("ECHAT list more %s %d\n", svc[i].net->name, nitems);
+			NF_LINE("ECHAT list more %s %d\n", svc[i].net->name, svc_rows(i));
 		else if (r == ECN_E_END) {
 			list_end[i] = 1;
-			NF_LINE("ECHAT list end %s %d\n", svc[i].net->name, nitems);
+			NF_LINE("ECHAT list end %s %d\n", svc[i].net->name, svc_rows(i));
 		} else if (r == ECN_E_NOTYET)
 			more_due = 1;
 	}
@@ -7914,11 +8717,11 @@ static void scroll_list(short delta)
 {
 	short old = list_top;
 	list_top += delta;
-	if (list_top > nitems - list_rows)
-		list_top = nitems - list_rows;
+	if (list_top > nvis - list_rows)
+		list_top = nvis - list_rows;
 	if (list_top < 0)
 		list_top = 0;
-	if (list_top + list_rows >= nitems)
+	if (list_top + list_rows >= nvis)
 		more_chats();
 	list_scrolled(old);
 }
@@ -7971,9 +8774,10 @@ static void keys_dialog(void)
 		"^C  copy   ^X  cut     ^V  paste",
 		"^,  settings           Help the guide",
 		"^U  close the window   ^W  next window",
-		"^Q  quit               Undo stop"
+		"^Q  quit               Undo stop",
+		"Alt+1 Alt+2  a service  Alt+Tab  the next"	/* (with two services on) */
 	};
-	short i, n = (short)(sizeof(lines) / sizeof(lines[0])), ok, x, y, w, h;
+	short i, n = (short)(sizeof(lines) / sizeof(lines[0]) - (n_on() >= 2 ? 0 : 1)), ok, x, y, w, h;
 	DLGB b;
 	if (!db_alloc(&b, n + 4, 1, 0, 0, 0))
 		return;
@@ -8304,9 +9108,9 @@ static void about(void)
 	if (!on)
 		net_init();
 	about_net_line(conn, sizeof(conn), net_stack(), ABOUT_DIRECT, online ? ABOUT_ONLINE : ABOUT_READY);
-	if (nitems) {
-		*put_num(chats, (u16)nitems) = 0;
-		strcat(chats, nitems == 1 ? " chat" : " chats");
+	if (nitems - nheads) {
+		*put_num(chats, (u16)nitems - nheads) = 0;
+		strcat(chats, nitems - nheads == 1 ? " chat" : " chats");
 	} else
 		a.status[1] = mem, a.status[2] = 0;
 	about_mem_line(mem, sizeof(mem));
@@ -8325,8 +9129,8 @@ static void redraw_item_row(short i)
 {
 	/* up to the list's bar, not over it: a row's redraw drew the bar
 	   (objc_draw) again each time */
-	if (i >= list_top && i < list_top + list_rows && i < nitems)
-		redraw(D_SIDEBAR, wx, item_row_y(i) - 2, lbar.r.x - wx, lrow_h + 1);
+	if (i >= list_top && i < list_top + list_rows && i < nvis)
+		redraw(D_SIDEBAR, lstx, item_row_y(i) - 2, lbar.r.x - lstx, lrow_h + 1);
 }
 
 /* the list's rows moved n rows on the screen, as blit_scroll moves the
@@ -8341,7 +9145,7 @@ static short list_blit(short n)
 	if (r[0] != wx || r[1] != wy || r[2] != ww || r[3] != wh ||
 	    wx < 0 || wy < 0 || wx + ww > scr_w || wy + wh > scr_h)
 		return 0;
-	pxy[0] = pxy[4] = wx;
+	pxy[0] = pxy[4] = lstx;
 	pxy[2] = pxy[6] = lbar.r.x - 1;
 	pxy[1] = y0 + (n > 0 ? k * lrow_h : 0);
 	pxy[3] = pxy[1] + (list_rows - k) * lrow_h - 1;
@@ -8381,8 +9185,8 @@ static void list_scrolled(short old)
 	   window's rectangles once) */
 	{
 		short a[3][4];
-		a[0][0] = a[1][0] = wx;
-		a[0][2] = a[1][2] = lbar.r.x - wx;
+		a[0][0] = a[1][0] = lstx;
+		a[0][2] = a[1][2] = lbar.r.x - lstx;
 		a[0][3] = k * lrow_h + 1;
 		a[1][3] = 1;
 		if (n > 0) {
@@ -8404,8 +9208,8 @@ static void list_scrolled(short old)
 static short current_item(void)
 {
 	short i;
-	for (i = 0; i < nitems; i++)
-		if (cur_id[0] && !strcmp(items[i].id, cur_id))
+	for (i = 0; i < nvis; i++)
+		if (cur_id[0] && items[i].svc == cur_svc && !strcmp(items[i].id, cur_id))
 			return i;
 	return -1;
 }
@@ -8423,11 +9227,11 @@ static void set_menu_target(short i)
 	rows3[2] = cur != old && cur != i ? cur : -1;
 	for (k = 0; k < 3; k++) {
 		j = rows3[k];
-		if (j < list_top || j >= list_top + list_rows || j >= nitems || (k == 1 && j == old))
+		if (j < list_top || j >= list_top + list_rows || j >= nvis || (k == 1 && j == old))
 			continue;
-		a[n][0] = wx;
+		a[n][0] = lstx;
 		a[n][1] = item_row_y(j) - 2;
-		a[n][2] = lbar.r.x - wx;
+		a[n][2] = lbar.r.x - lstx;
 		a[n][3] = lrow_h + 1;
 		n++;
 	}
@@ -8892,16 +9696,12 @@ static void chat_gone(short sv, const char *id)
 		return;
 	memmove(&items[k], &items[k + 1], (size_t)(nitems - k - 1) * sizeof(ITEM));
 	nitems--;
+	order_items();
 	lcur = -1;
-	if (list_top >= nitems)
-		list_top = nitems > 0 ? nitems - 1 : 0;
+	if (list_top >= nvis)
+		list_top = nvis > 0 ? nvis - 1 : 0;
 	if (sv == cur_svc && !strcmp(id, cur_id)) {
-		cur_svc = -1;
-		cur_id[0] = chat_title[0] = 0;
-		reply_id[0] = 0;
-		free_msgs();
-		clear_text();
-		dirty |= D_TITLE | D_INPUT;
+		close_chat();
 		chat_menu_update();
 		file_menu_update();
 	}
@@ -8915,10 +9715,10 @@ static void chat_gone(short sv, const char *id)
 static short list_hit(short mx, short my)
 {
 	short r;
-	if (mx < wx || mx >= lbar.r.x || my < list_y || my >= status_y)
+	if (mx < lstx || mx >= lbar.r.x || my < list_y || my >= status_y)
 		return -1;
 	r = (my - list_y) / lrow_h;
-	if (r >= list_rows || list_top + r >= nitems || items[list_top + r].heading)
+	if (r >= list_rows || list_top + r >= nvis || items[list_top + r].heading)
 		return -1;		/* headings can't be clicked */
 	return list_top + r;
 }
@@ -8935,7 +9735,7 @@ static u32 tip_still;			/* tos_ms when the pointer came to rest */
 /* the cut-off text under (mx, my), or 0 */
 static const char *tip_text(short mx, short my, short *ty)
 {
-	short maxc = (lbar.r.x - 2 - (wx + cw)) / cw, i;
+	short maxc = (lbar.r.x - 2 - (lstx + cw)) / cw, i;
 	if (mx < lbar.r.x) {
 		i = list_hit(mx, my);
 		if (i >= 0) {
@@ -9169,7 +9969,7 @@ static void handle_rclick(short mx, short my)
 
 static short divider_x(void)
 {
-	return wx + sb_w;
+	return lstx + sb_w;
 }
 
 static void set_divider_watch(void)
@@ -9198,7 +9998,7 @@ static void on_resize(void);
 static void drag_divider(void)
 {
 	short mx, my, mb, ks, x, last = -1, m[8], clipr[4];
-	short minx = wx + 14 * cw, maxx = wx + ww - 34 * cw;
+	short minx = lstx + 14 * cw, maxx = wx + ww - 34 * cw;
 	AEVENT e;
 
 	wind_update(BEG_UPDATE);
@@ -9231,8 +10031,8 @@ static void drag_divider(void)
 	text_noclip(vh);
 	wind_update(2);
 	wind_update(END_UPDATE);
-	if (last - wx != sb_w) {
-		sb_user = last - wx;
+	if (last - lstx != sb_w) {
+		sb_user = last - lstx;
 		on_resize();
 		save_config();
 	}
@@ -9306,15 +10106,30 @@ static void handle_click(short mx, short my)
 		pb_click(&lbar, mx, my, list_bar_scroll, list_bar_goto);
 		return;
 	}
+	if (rail_w && mx < lstx) {		/* the service rail (DESIGN 15) */
+		short sv = rail_hit(mx, my);
+		if (sv >= 0)
+			svc_activate(sv, 1);
+		return;
+	}
 	if (!sb_hidden && mx >= divider_x() - 2 && mx <= divider_x() + 2) {
 		drag_divider();
 		return;
 	}
-	if (mx < wx + sb_w) {
+	if (mx < lstx + sb_w) {
+		if (my >= wy && my < wy + title_h) {	/* the list's heading: the servers or the services */
+			head_click();
+			return;
+		}
 		if (my >= list_y && my < status_y) {
 			short r = (my - list_y) / lrow_h;
 			i = list_top + r;
-			if (i < nitems && r < list_rows && !items[i].heading) {
+			if (i < nvis && r < list_rows && items[i].heading) {
+				/* a group's heading: folded or opened, on the release over it */
+				short y = item_row_y(i), sv = items[i].svc, gi = items[i].gi, ci = items[i].ci;
+				if (released_in(mx, my, lstx, y, lbar.r.x - 1, y + lrow_h - 1))
+					fold_group(sv, gi, ci, -1);
+			} else if (i < nvis && r < list_rows && !items[i].heading) {
 				short y = item_row_y(i);	/* as the press found it */
 				short cur = current_item();
 				/* selected at once, on the press: this row in this turn,
@@ -9324,7 +10139,7 @@ static void handle_click(short mx, short my)
 				menu_target = i;
 				redraw_item_row(i);
 				press_old = cur != i ? cur : -1;
-				if (released_in(mx, my, wx, y, lbar.r.x - 1, y + lrow_h - 1))
+				if (released_in(mx, my, lstx, y, lbar.r.x - 1, y + lrow_h - 1))
 					open_item(i);	/* on the release over it */
 				set_menu_target(-1);
 				list_hold--;
@@ -9394,25 +10209,25 @@ void *st_ram(long n)
 static void move_cursor(short d)
 {
 	short start, was = lcur, top = list_top;
-	if (nitems == 0)
+	if (nvis == 0)
 		return;
 	/* no cursor: from the open chat's row when it is listed, else the list's top or foot */
 	if (lcur < 0 && cur_id[0] && find_item(cur_svc, cur_id) >= 0)
 		lcur = find_item(cur_svc, cur_id) + d;
 	else
 		lcur = lcur < 0 ? (d >= 0 ? list_top : list_top + list_rows - 1) : lcur + d;
-	if (lcur >= nitems)
-		lcur = nitems - 1;
+	if (lcur >= nvis)
+		lcur = nvis - 1;
 	if (lcur < 0)
 		lcur = 0;
 	/* step over date headings; at either end, turn back */
 	start = lcur;
-	while (lcur >= 0 && lcur < nitems && items[lcur].heading)
+	while (lcur >= 0 && lcur < nvis && items[lcur].heading)
 		lcur += d > 0 ? 1 : -1;
-	if (lcur < 0 || lcur >= nitems) {
-		for (lcur = start; lcur >= 0 && lcur < nitems && items[lcur].heading; )
+	if (lcur < 0 || lcur >= nvis) {
+		for (lcur = start; lcur >= 0 && lcur < nvis && items[lcur].heading; )
 			lcur += d > 0 ? -1 : 1;
-		if (lcur < 0 || lcur >= nitems) {
+		if (lcur < 0 || lcur >= nvis) {
 			lcur = -1;		/* nothing but headings */
 			return;
 		}
@@ -9421,7 +10236,7 @@ static void move_cursor(short d)
 		list_top = lcur;
 	if (lcur >= list_top + list_rows)
 		list_top = lcur - list_rows + 1;
-	if (d > 0 && lcur >= nitems - 1)
+	if (d > 0 && lcur >= nvis - 1)
 		more_chats();		/* at the list's last row: the next chats */
 	list_scrolled(top);	/* the list moved, or marked to be drawn */
 	if (dirty & D_LIST)
@@ -9527,6 +10342,14 @@ static void sd_drawn(OBJECT *tree, short band)
 	(void)band;
 	if (!sd_s)
 		return;
+	for (i = 1; !(tree[i - 1].ob_flags & LASTOB); i++) {
+		short k;
+		for (k = 0; k < nsvc; k++)	/* (the Services page's ticks: DESIGN 15's rig switches a service on and off) */
+			if (tree[i].ob_type == G_STRING && tree[i].ob_spec == (long)svc[k].net->title) {
+				objc_offset(tree, i, &ix, &iy);
+				NF_LINE("ECHAT settings service %s tick %d %d\n", svc[k].net->name, ix + 8, iy + 4);
+			}
+	}
 	for (i = 1; !(tree[i - 1].ob_flags & LASTOB); i++)
 		if (tree[i].ob_type == G_STRING && tree[i].ob_spec == (long)sd_bell_label) {
 			objc_offset(tree, set_obj_tab(sd_s, nsvc + 1), &tx, &ty);
@@ -9564,7 +10387,7 @@ static void settings_open(void)
 {
 	static SET_PAGE pages[NSVC + 2];
 	SET_DEF d;
-	short ok, i, w = SET_PW;
+	short ok, i, w = SET_PW, set_on = 0;
 
 	pages[0].name = "Services";
 	pages[0].build = sd_services;
@@ -9647,12 +10470,22 @@ static void settings_open(void)
 		svc[i].gateway = sd_way[i];
 		if (sd_on[i] != svc[i].on) {
 			svc[i].on = sd_on[i];
+			set_on = 1;
 			if (svc[i].on)
 				svc_start(i);
 			else
 				svc_stop(i);
 		} else if (svc[i].acct)
 			tls_ovl_dsp(0, svc[i].dsp);	/* the next key exchange's */
+	}
+	if (set_on) {
+		act_fix();
+		if (last_svc < 0 || !svc[last_svc].on)
+			last_svc = act_svc;	/* (the status line: the one on show's words) */
+		if ((n_on() >= 2) != (mbar_object(&mb, C_SVCNEXT) >= 0))
+			menu_make(1);	/* the Service menu and the rail come or go with the second service */
+		on_resize();
+		view_changed();
 	}
 	status_update();
 	save_config();
@@ -9780,7 +10613,7 @@ static void esc_key(void)
    chat's row (else the first), or back to the reply line, the frame off */
 static void set_focus_list(short on)
 {
-	if (on && (sb_hidden || !nitems))
+	if (on && (sb_hidden || !nvis))
 		on = 0;
 	if (on == focus_list)
 		return;
@@ -9806,6 +10639,23 @@ static void handle_key(short kstate, short kr)
 		return;
 	if (viewer_key(kstate, kr))
 		return;		/* the photo viewer on top */
+	if ((kstate & 8) && n_on() >= 2) {	/* Alt+1, Alt+2: a service; Alt+Tab: the next (DESIGN 15) */
+		short k = scan >= 0x78 && scan <= 0x7f ? scan - 0x78 : scan >= 0x02 && scan <= 0x09 ? scan - 2 : -1;
+		if (k >= 0) {
+			svc_nth(k);
+			return;
+		}
+		if (scan == 0x0f) {
+			svc_next();
+			return;
+		}
+	}
+	if (focus_list && !sb_hidden && (scan == 0x4b || scan == 0x4d) && !shift && lcur >= 0 && lcur < nvis) {
+		/* Left and Right in the list: the group of the row folded, opened */
+		ITEM *it = &items[lcur];
+		fold_group(it->svc, it->gi, it->ci, scan == 0x4b);
+		return;
+	}
 	if (focus_list && !sb_hidden && (scan == 0x48 || scan == 0x50) && !shift) {
 		move_cursor(scan == 0x48 ? -1 : 1);	/* Up, Down in the list (5.2) */
 		return;
@@ -9825,11 +10675,11 @@ static void handle_key(short kstate, short kr)
 			short i = lcur;
 			if (i < 0 && cur_id[0])	/* the chat open, if listed */
 				i = find_item(cur_svc, cur_id);
-			if (i < list_top || i >= nitems || i >= list_top + list_rows)
-				for (i = list_top; i < nitems && i < list_top + list_rows && items[i].heading; i++)
+			if (i < list_top || i >= nvis || i >= list_top + list_rows)
+				for (i = list_top; i < nvis && i < list_top + list_rows && items[i].heading; i++)
 					;
-			if (i >= list_top && i < nitems && i < list_top + list_rows)
-				context_menu(i, wx + 4, 0);	/* opens under the row */
+			if (i >= list_top && i < nvis && i < list_top + list_rows)
+				context_menu(i, lstx + 4, 0);	/* opens under the row */
 		}
 		return;
 	case 0x0f: set_focus_list(!focus_list); return;			/* Tab, Shift+Tab */
@@ -9877,7 +10727,7 @@ static void handle_key(short kstate, short kr)
 	case 0x15: quit = 1; return;		/* ^U: closes the one window (3.2) */
 	case 0x17: next_window(); return;	/* ^W: the next window (3.2) */
 	case 0x0d:				/* Return / Enter */
-		if ((focus_list || inlen == 0) && lcur >= 0 && lcur < nitems) {
+		if ((focus_list || inlen == 0) && lcur >= 0 && lcur < nvis) {
 			short i = lcur;
 			set_focus_list(0);
 			open_item(i);
@@ -10116,6 +10966,8 @@ static void handle_msg(short *msg)
 		case C_LEAVE: chat_leave_open(); break;
 		case C_FIND: find_dialog(); break;
 		case C_ACCOUNT: account_open(); break;
+		case C_SVCNEXT: svc_next(); break;
+		case C_SVC0: case C_SVC1: case C_SVC2: case C_SVC3: svc_activate((short)(mbar_command(&mb, msg[4]) - C_SVC0), 1); break;
 		}
 		menu_tnormal(mb.tree, msg[3], 1);
 		break;
@@ -10212,8 +11064,8 @@ static void handle_msg(short *msg)
 			nf_debug(b);
 		}
 #endif
-		if (!sb_hidden && nitems > list_rows) {
-			panes[0].r.x = wx;
+		if (!sb_hidden && nvis > list_rows) {
+			panes[0].r.x = lstx;
 			panes[0].r.y = list_y;
 			panes[0].r.w = sb_w;
 			panes[0].r.h = status_y - list_y;
@@ -10540,6 +11392,7 @@ int app_main(void)
 	pf_size_open = pf_handle_size;	/* futil.c's pf_load: open, then ask */
 	svc_init();		/* the services this build has, before the INF names them */
 	load_config();		/* (its text kept: a save of the same writes nothing) */
+	act_fix();
 	crash_install(home_dir, "EChat", APP_VERSION);
 	crash_cleanup = crash_quit;
 	crash_report = conn_log_append;	/* the report in ECHAT.LOG too */
@@ -10575,13 +11428,14 @@ int app_main(void)
 		return 1;
 	}
 
-	if (mbar_build(&mb, bar, sys_cw, sys_ch, scr_w, scr_h)) {
+	if (menu_make(0)) {
 		alert(1, "[3][EChat hasn't the memory it|needs to start. Quit a program|or take out an accessory,|then start EChat again.][ Quit ]");
 		v_clsvwk(vh);
 		appl_exit();
 		return 1;
 	}
 	log_menu();
+	svc_menu_tick();
 	nf_menu_at(C_ACCOUNT, "account");
 	{
 		chat_menu_update();	/* no chat open: Mute and Pin to top greyed */
