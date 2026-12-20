@@ -14,9 +14,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 STANDIN = os.path.join(HERE, "..", "standin", "discord_standin.py")
 
-# scenario: (stand-in options, checks on its log: (substring, minimum count, maximum count))
+# scenario: (name, stand-in options, checks on its log: (substring, minimum count, maximum count)[, dclive options])
+# The adapter asks for the Gateway's zlib-stream compression unless the scenario ends in "-plain"
 SCENARIOS = [
-    ("basic", ["--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("GET channels/:id/messages -> 200", 3, 3)]),
+    ("basic", ["--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("GET channels/:id/messages -> 200", 5, 5)]),
     ("push", ["--push-after", "1.0", "--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("gateway op 1", 3, 999)]),
     ("resume", ["--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("gateway op 6", 1, 9), ("gateway open", 2, 9)]),
     ("badtoken", ["--heartbeat-ms", "400"], [("gateway op 2", 2, 2)]),
@@ -29,8 +30,48 @@ SCENARIOS = [
     ("toolong", [], [("POST channels/:id/messages -> 200", 1, 1), ("-> 400", 0, 0)]),
     ("send403", ["--post403"], [("POST channels/:id/messages -> 403", 1, 1)]),
     ("send429", ["--post429", "1"], [("POST channels/:id/messages -> 429", 1, 1), ("POST channels/:id/messages -> 200", 1, 1)]),
+    ("zlib", ["--push-after", "1.0", "--heartbeat-ms", "400"], [("gateway open zlib=1", 1, 1), ("gateway open zlib=0", 0, 0)]),
+    ("zlibresume", ["--heartbeat-ms", "400"], [("gateway open zlib=1", 2, 9), ("gateway open zlib=0", 0, 0), ("gateway op 6", 1, 9)]),
+    ("zlibbig", ["--pad-guild", "70000", "--pad-random"], [("gateway open zlib=1", 1, 1), ("gateway open zlib=0", 1, 1), ("gateway op 2", 2, 2)]),
+    ("zlibbad", ["--break-zlib", "2"], [("gateway open zlib=1", 1, 1), ("gateway open zlib=0", 1, 1)]),
+    ("basic-plain", ["--heartbeat-ms", "400"], [("gateway open zlib=0", 1, 1), ("gateway open zlib=1", 0, 0)]),
+    ("invalid", ["--heartbeat-ms", "400", "--resume-invalid", "1"],
+     [("gateway op 6", 1, 1), ("gateway op 2", 2, 2), ("gateway open", 2, 2)]),
+    ("invalidtrue", ["--heartbeat-ms", "400", "--resume-invalid-true", "1"],
+     [("gateway op 6", 2, 2), ("gateway op 2", 1, 1)]),
+    ("reconn-4000", ["--close-after", "1.0:4000"], [("gateway op 6", 1, 1), ("gateway op 2", 1, 1)]),
+    ("reconn-4007", ["--close-after", "1.0:4007"], [("gateway op 6", 0, 0), ("gateway op 2", 2, 2)]),
+    ("reconn-4009", ["--close-after", "1.0:4009"], [("gateway op 6", 0, 0), ("gateway op 2", 2, 2)]),
+    ("reconn-1000", ["--close-after", "1.0:1000"], [("gateway op 6", 0, 0), ("gateway op 2", 2, 2)]),
+    ("reconn-4003", ["--close-after", "1.0:4003"], [("gateway op 6", 0, 0), ("gateway op 2", 2, 2)]),
+    ("reconn-op7", ["--op7-after", "1.0"], [("gateway op 6", 1, 1), ("gateway op 2", 1, 1)]),
+    ("fatal", ["--close-after", "1.0:4014"], [("gateway open", 1, 1)]),
+    ("perms", ["--perms"], [("POST channels/:id/messages -> 200", 1, 1), ("-> 403", 0, 0), ("guilds/:id/roles", 0, 0)]),
+    ("permchan", ["--channel-update-after", "1.5"], [("-> 403", 0, 0), ("guilds/:id/roles", 0, 0)]),
+    ("permrole", ["--perms", "--role-update-after", "1.5"],
+     [("GET guilds/:id/members/:id -> 200", 1, 1), ("GET guilds/:id/roles -> 200", 1, 1), ("GET guilds/:id/channels -> 200", 1, 1)]),
+    ("nomember", ["--perms", "--no-member"],
+     [("GET guilds/:id/members/:id -> 200", 1, 1), ("GET guilds/:id/roles -> 200", 1, 1), ("GET guilds/:id/channels -> 200", 1, 1)]),
+    ("photo", [], [("GET channels/:id/messages/:id -> 200", 2, 2), ("GET proxy attachment -> 200", 2, 2),
+                   ("Authorization sent", 0, 0), ("GET cdn", 0, 0)]),
+    ("photofallback", ["--no-proxy"], [("GET proxy missing -> 404", 1, 1), ("GET cdn attachment -> 200", 1, 1), ("Authorization sent", 0, 0)]),
+    ("photofail", [], [("GET channels/:id/messages/:id -> 404", 1, 1), ("GET proxy", 0, 0), ("GET cdn", 0, 0)]),
+    ("sendphoto", ["--perms"], [("POST channels/:id/messages (multipart) -> 200", 1, 1), ("-> 403", 0, 0),
+                                 ("GET proxy attachment -> 200", 1, 1)]),
     ("noack", ["--heartbeat-ms", "300", "--no-ack"], [("gateway op 6", 1, 99)]),
 ]
+
+
+def jpeg_file():
+    """a JPEG for the send scenario: the stand-in's own (its module is imported, not run)"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("discord_standin", STANDIN)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    f = tempfile.NamedTemporaryFile("wb", suffix=".jpg", delete=False)
+    f.write(mod.JPEG)
+    f.close()
+    return f.name
 
 
 def run(dclive, name, opts, expect):
@@ -41,7 +82,8 @@ def run(dclive, name, opts, expect):
         line = p.stdout.readline()
         port = int(line.split()[-1])
         t0 = time.time()
-        r = subprocess.run([dclive, str(port), name], capture_output=True, text=True, timeout=90)
+        env = dict(os.environ, DCLIVE_JPEG=JPEG)
+        r = subprocess.run([dclive, str(port), name], capture_output=True, text=True, timeout=90, env=env)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         bad = r.returncode
@@ -65,12 +107,18 @@ def run(dclive, name, opts, expect):
     return bad
 
 
+JPEG = ""
+
+
 def main():
+    global JPEG
     if len(sys.argv) != 2:
         sys.exit(__doc__)
+    JPEG = jpeg_file()
     bad = 0
     for name, opts, expect in SCENARIOS:
         bad += run(os.path.abspath(sys.argv[1]), name, opts, expect)
+    os.unlink(JPEG)
     print("discord itest: %s" % ("all passed" if not bad else "%d failure(s)" % bad))
     sys.exit(1 if bad else 0)
 

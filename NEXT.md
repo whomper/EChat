@@ -230,7 +230,7 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
 
 No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
 
-## Discord, before Signal (decided 19 Dec 2026; steps 3 and 4 built on branch `discord-adapter`, 20 Dec; starts after 0.7)
+## Discord, before Signal (decided 19 Dec 2026; steps 3, 4 and 5 built on branch `discord-adapter`, 20 Dec, the non-UI part; starts after 0.7)
 
 EChat becomes a multi-service client: Telegram and Discord connected at the same time (DESIGN decision 15).
 
@@ -259,12 +259,11 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   `make check060` and `make firebee`. **Not run: the Hatari rigs** (the window rig, the token dialog and a Discord row in
   the list are untried), real Discord, TLS to discord.com (never tried: needs the probe, risk 1 of the feasibility study).
   Patches for the hub: `patches/0001` (ws.c) and `patches/0002` (json.c: `keep_nl`, `js_num_ms`, `js_put8`).
-  Left: photos and attachments (step 5) (the tree in the list is built: see "The window" below), mention names (`<@id>` stays raw), thread and
-  forum channels, the channel order Discord intends (rows come as the Gateway lists them), an unread count from Discord's own
-  read state (a bot has none: ours alone), `zlib-stream` (needs a resumable inflate), a non-blocking connect and REST (they
-  wait as `conn.c` and `http.c` do, through `pf_idle`), a session kept across EChat's starts, and the speed rows with
-  Discord on. Memory: the adapter holds some 180 KB (the buffer, 256 channels, six queued events) once its service is on; the
-  program grows by about 30 KB of code with `ws.c`, `http.c` and `json.c` linked.
+  Left: mention names (`<@id>` stays raw), thread and forum channels, the channel order Discord intends (rows come as the
+  Gateway lists them), an unread count from Discord's own read state (a bot has none: ours alone), a non-blocking connect
+  and REST (they wait as `conn.c` and `http.c` do, through `pf_idle`), a session kept across EChat's starts, and the speed
+  rows with Discord on. (The tree in the list is built: see "The window" below. Photos, `zlib-stream`, replies and
+  permissions are done: see "The rest of the non-UI work".)
 - **Step 4, sending (bot account): built (20 Dec), against the stand-in only.** `send_text` checks and queues one message, `step`
   POSTs it to `/channels/{id}/messages` (JSON through `js_put8`, so UTF-8 and Hebrew go as typed; `allowed_mentions` parse
   none, so a typed `@everyone` pings nobody). One send at a time (a second returns `ECN_E_NOTYET`, the text stays in the field).
@@ -274,13 +273,11 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   MESSAGE_CREATE echo is dropped: one line, also when the echo never comes. A 429 on a POST keeps the message, gives
   `ECN_EV_WAIT` and asks again after `retry_after` (five times, then a status line). A 403 turns that channel's row read only
   (`ECN_CHAT_READONLY`, from then) with one status line, never an alert; other refusals are a status line; no answer at all is
-  the one alert. Rows start writable: Discord's permission maths (roles, overwrites) is not done, the 403 is how the bot learns.
+  the one alert. Rows start writable until the permission maths below says otherwise; the 403 is how the bot learns what the maths can't know.
   User-Agent now the form Discord requires, `DiscordBot (https://github.com/whomper/EChat, 0.7)`, 50 characters: **it needs
   `patches/0003` (common's `http_user_agent` 48 to 64 bytes) in the hub, and the adapter does not build without it** (a
   compile-time check says so). Checked: `tests/standin` (`--post403`, `--post429 N`, replies, the 2000 limit), `make itest`
   (`send`, `hebrew`, `toolong`, `send403`, `send429`: 14 scenarios), `make test`. Not run: the Hatari rigs, real Discord, TLS.
-  Left: the reply quote as `ECN_MSG.reply_to` (it is still the inline "[re Name: ...]" line), editing and deleting our messages,
-  typing indicator, permission-aware rows, sending to a DM the bot has not been messaged in.
 - **The window for several services (DESIGN 15, layout A): built (20 Dec), against the stand-ins only** (branch `discord-ui`,
   `ui/echat.c`). `items[]` still holds every service's rows; `order_items` puts the rows that show first (the active service's,
   in its guild's tree) with their headings among them (`nvis` rows are the list, `nitems` the whole), so the Telegram-only list is
@@ -301,6 +298,57 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   Left: a "+" square (Settings does it), the rail's link ring (the status bar has it), voice channels (not listed), the guild
   and the folds kept between starts, the service on show kept between starts, a heading's own keys (Left and Right are on
   the cursor's row), the list's unread bar on a heading.
+  Left: editing and deleting our messages (below), typing indicator, sending to a DM the bot has not been messaged in.
+- **The rest of the non-UI work (20 Dec 2026, against the stand-in only; `make test`, `make itest`: 36 Discord scenarios, `make -C atari`,
+  `make check060`; the Hatari rigs not run).** `src/net/net.h` is unchanged (the service now says `ECN_CAP_PHOTOS`,
+  `SEND_PHOTOS` and `REPLY`, and gives `take_data`/`free_data`). **No new common/ file and no new patch**: the one thing common
+  lacks is a resumable inflate (below).
+  - *`zlib-stream`* (`dc_zlib.c`, 2 KB of code): the connection asks for `compress=zlib-stream` unless `[DISCORD]` `COMPRESS=0`.
+    common's `inflate.c` can't do it (its reader takes the end of its input as damage, and the stream goes on in the next message
+    with the window of the last), so `dc_zlib.c` is a small decoder of its own: a whole message in (it ends in `00 00 ff ff`,
+    ws.c's messages joined until it does), its blocks decoded, the 32 KB window kept, an event too big for the 128 KB buffer still
+    decoded (the window stays right) and counted as skipped. A packed message over its 32 KB buffer, or damage, makes the adapter
+    connect again without compression. If the hub gets a resumable inflate (a mode of `inflate_open` that leaves its state at a
+    block boundary), `dc_zlib.c` can go. Speed on a real 68030 not measured (the decoder reads a bit at a time, as zlib's `puff`
+    does): the gain is the TLS work, which is paid on the packed bytes (a 128 KB GUILD_CREATE packs to 10 to 30 KB).
+  - *Resume and reconnect*: INVALID_SESSION false forgets the session (and the sequence number) and IDENTIFYs after 1 to 5 s and
+    never within 5 s of the last IDENTIFY; true resumes again, twice at most, then IDENTIFY; close codes 1000, 1001, 4002, 4003,
+    4005 start a session anew, 4007 and 4009 as before, 4008 backs off five seconds, 4004 asks for the token, 4010 to 4014 are one
+    alert, the rest resume. After a new session while a chat is open, its newest page is asked for again (the window takes a
+    message it has as a change), so what came while the link was down is not lost. A RECONNECT used the connection it had just
+    closed (use after free, found by the sanitizers): fixed.
+  - *Permission-aware rows* (`dc_perm.c`): VIEW_CHANNEL and SEND_MESSAGES from `@everyone`'s role, the bot's roles, the channel's
+    overwrites (`@everyone`, then the roles together, then the bot's own) and the owner and ADMINISTRATOR bypass; permissions kept
+    as their low 32 bits (no 64-bit numbers), roles by the low 32 bits of their ids. GUILD_CREATE gives the bot's own member
+    (`members`); when it doesn't, or a role of the bot's or `@everyone`'s changes (GUILD_ROLE_UPDATE and DELETE) or its roles do
+    (GUILD_MEMBER_UPDATE), the guild's member, roles and channels are fetched again, one call a turn. CHANNEL_UPDATE recomputes a
+    row. A read only channel is `ECN_CHAT_READONLY` from its first row and a send to it is refused with the status line and no
+    POST; a 403 learned before is forgotten once the maths say yes. Not done: a timed-out bot (`communication_disabled_until`),
+    threads' own permissions, a 403 that the maths didn't foresee still turns the row read only as before.
+  - *Replies*: a reply's `message_reference` id is `ECN_MSG.reply_to`, which the window already turns into its quote line when it
+    has that message. The inline "[re Name: ...]" line stays only where the adapter has not given that message to the window in
+    this chat (a ring of the last 96 ids): an older page, a deleted message. Edge: a quoted message that is loaded later (scrolling
+    back) then shows both the line and the window's quote.
+  - *Photos and attachments*: the first image attachment (JPEG, PNG, GIF, WebP, with a size) is the message's photo
+    (`ECN_KIND_PHOTO`, its size, the caption as text); other files stay `[name]` lines. `get_photo` fetches the message again
+    (Discord's attachment urls expire), then the media proxy's `?format=jpeg&width=&height=` (640x480, the big one 1600x1200), else
+    the original when it is a picture of at most 2 MB; only from Discord's own hosts, and never with the token. `send_photo` is a
+    multipart upload (the file read a chunk a turn into one buffer: 8 MB at most, a caption of up to 2000 characters, refused at
+    once for a read only channel). **Not verified against Discord:** that the media proxy takes `format=jpeg` for attachments (the
+    fallback to the original is for that), and whether its JPEG is progressive (pic.c's tjpgd path reads baseline only; the DSP
+    and libjpeg builds read more): both want the first look at real Discord. Memory with the service on is now about 280 KB (the
+    128 KB event buffer, 32 KB for the packed one, 34 KB of inflate window, some 85 KB of tables for 256 channels and six
+    events) and a photo or an upload holds its bytes whole (a fetched JPEG is some 100 to 300 KB, an upload up to 8 MB): to be
+    measured on a 4 MB Falcon (a smaller `GWBUF` and a smaller channel table are the levers); the code is some 34 KB.
+  - *Editing and deleting our own messages*: **not done, and `ECN_NET` has no hook for it** (it has `ECN_EV_DELETED` and
+    `ECN_MSG_EDITED` for what comes in, and no `edit_text` or `delete_message` call). Needs a decision on the interface (a call
+    each in `ECN_NET` and a menu item in the window, which is the UI's); Discord's side is `PATCH` and `DELETE`
+    `/channels/{id}/messages/{id}`, own messages only. Incoming edits and deletes are already shown.
+  - Stand-in additions: `--pad-random`, `--break-zlib`, `--close-after`, `--op7-after`, `--resume-invalid(-true)`, `--perms`,
+    `--no-member`, `--channel-update-after`, `--role-update-after`, `--no-proxy`; its attachments' urls name it, and it serves the
+    CDN and the proxy, one message, and multipart uploads. The user guide has a Discord section (making the bot, the Message
+    Content intent, the invite, the token); its Settings wording follows NEXT.md's description of the window and wants a check
+    against the UI agent's build.
 - Native on the Falcon and up (TLS 1.2 or newer). To check first: whether tls.ovl takes Discord's certificate chain, a
   WebSocket upgrade, zlib inflate, and JSON in the memory left beside Telegram.
 - **The account: a bot account first; the owner's own account is considered later (decided 19 Dec 2026, changed from "own account first").** A bot is the route Discord allows: it sees only the servers it was added to, and no personal DMs. What follows applies if a personal account is taken up later: all servers and DMs, so EChat would log in as a user. Discord's

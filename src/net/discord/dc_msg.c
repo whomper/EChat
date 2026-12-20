@@ -73,6 +73,87 @@ int64_t dc_time(const char *s)
 	return (int64_t)days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - off;
 }
 
+static int ends_with(const char *s, const char *ext)
+{
+	size_t a = strlen(s), b = strlen(ext), i;
+	if (a < b)
+		return 0;
+	for (i = 0; i < b; i++)
+		if ((s[a - b + i] | 0x20) != ext[i])
+			return 0;
+	return 1;
+}
+
+/* a picture the window can show (JPEG, PNG, GIF, WebP): by its content type, else by its file name */
+int dc_is_image(const char *content_type, const char *filename)
+{
+	if (content_type && content_type[0]) {
+		if (strncmp(content_type, "image/", 6))
+			return 0;
+		content_type += 6;
+		return !strncmp(content_type, "jpeg", 4) || !strncmp(content_type, "png", 3) || !strncmp(content_type, "gif", 3) ||
+		       !strncmp(content_type, "webp", 4);
+	}
+	return filename && (ends_with(filename, ".jpg") || ends_with(filename, ".jpeg") || ends_with(filename, ".png") ||
+			    ends_with(filename, ".gif") || ends_with(filename, ".webp"));
+}
+
+int dc_photo(JS *j, DC_PHOTO *p)
+{
+	char key[24];
+	memset(p, 0, sizeof *p);
+	if (js_peek(j) != '{') {
+		js_skip(j);
+		return 0;
+	}
+	js_obj(j);
+	while (js_key(j, key, sizeof key)) {
+		if (!strcmp(key, "attachments") && js_peek(j) == '[') {
+			js_arr(j);
+			while (js_item(j)) {
+				char k2[24], url[sizeof p->url], proxy[sizeof p->proxy], type[sizeof p->type], fn[48];
+				long size = 0;
+				int w = 0, h = 0;
+				url[0] = proxy[0] = type[0] = fn[0] = 0;
+				if (js_peek(j) != '{') {
+					js_skip(j);
+					continue;
+				}
+				js_obj(j);
+				while (js_key(j, k2, sizeof k2)) {
+					if (!strcmp(k2, "url"))
+						js_str(j, url, sizeof url);
+					else if (!strcmp(k2, "proxy_url"))
+						js_str(j, proxy, sizeof proxy);
+					else if (!strcmp(k2, "content_type"))
+						js_str(j, type, sizeof type);
+					else if (!strcmp(k2, "filename"))
+						js_str(j, fn, sizeof fn);
+					else if (!strcmp(k2, "size"))
+						size = js_num(j, 0);
+					else if (!strcmp(k2, "width"))
+						w = (int)js_num(j, 0);
+					else if (!strcmp(k2, "height"))
+						h = (int)js_num(j, 0);
+					else
+						js_skip(j);
+				}
+				if (!p->found && !j->bad && url[0] && w > 0 && h > 0 && dc_is_image(type, fn)) {
+					p->found = 1;
+					memcpy(p->url, url, sizeof p->url);
+					memcpy(p->proxy, proxy, sizeof p->proxy);
+					memcpy(p->type, type, sizeof p->type);
+					p->size = size;
+					p->w = w;
+					p->h = h;
+				}
+			}
+		} else
+			js_skip(j);
+	}
+	return !j->bad;
+}
+
 /* appends to text[*k] (tcap bytes in all); what doesn't fit is left out and ends the text with "..." */
 typedef struct { char *t; int k, cap, over; } OUT;
 
@@ -136,9 +217,16 @@ static void user_obj(JS *j, char *name, int nn, char *id, int bot_out[1])
 
 int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX *x)
 {
+	return dc_message_q(j, m, text, tcap, my_id, x, 0, 0);
+}
+
+int dc_message_q(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX *x,
+		 int (*known)(void *u, const char *id), void *ku)
+{
 	char key[24], content[DC_TEXT], edited[40], ts[40], quote[96], aname[ECN_NAME];
 	OUT o;
 	char atts[8][40];
+	int photo_w = 0, photo_h = 0;
 	char embeds[3][48];
 	char react[12][40];
 	int natt = 0, natt_all = 0, nemb = 0, nrea = 0, nstk = 0, saw_ref = 0;
@@ -169,6 +257,20 @@ int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX
 			js_str(j, edited, sizeof edited);
 		else if (!strcmp(key, "type"))
 			x->type = (int)js_num(j, 0);
+		else if (!strcmp(key, "message_reference") && js_peek(j) == '{') {
+			/* a reply's (or a forward's) pointer: the message it answers, by its id */
+			char k2[16], ref[DC_SNOW];
+			ref[0] = 0;
+			js_obj(j);
+			while (js_key(j, k2, sizeof k2)) {
+				if (!strcmp(k2, "message_id"))
+					js_str(j, ref, sizeof ref);
+				else
+					js_skip(j);
+			}
+			if (!j->bad)
+				dc_copy(x->reply, (int)sizeof x->reply, ref);
+		}
 		else if (!strcmp(key, "author")) {
 			int bot[1] = { 0 };
 			user_obj(j, aname, sizeof aname, x->author, bot);
@@ -207,19 +309,31 @@ int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX
 			if (js_peek(j) == '[') {
 				js_arr(j);
 				while (js_item(j)) {
-					char fn[40];
-					fn[0] = 0;
+					char fn[40], ct[24];
+					int w = 0, h = 0;
+					fn[0] = ct[0] = 0;
 					if (js_peek(j) == '{') {
 						char k2[24];
 						js_obj(j);
 						while (js_key(j, k2, sizeof k2)) {
 							if (!strcmp(k2, "filename"))
 								js_str(j, fn, sizeof fn);
+							else if (!strcmp(k2, "content_type"))
+								js_str(j, ct, sizeof ct);
+							else if (!strcmp(k2, "width"))
+								w = (int)js_num(j, 0);
+							else if (!strcmp(k2, "height"))
+								h = (int)js_num(j, 0);
 							else
 								js_skip(j);
 						}
 					} else
 						js_skip(j);
+					if (!photo_w && w > 0 && h > 0 && dc_is_image(ct, fn)) {
+						photo_w = w;	/* the first picture is the message's photo (the window shows one a message) */
+						photo_h = h;
+						continue;
+					}
 					natt_all++;
 					if (natt < 8)
 						dc_copy(atts[natt++], (int)sizeof atts[0], fn[0] ? fn : "file");
@@ -313,7 +427,8 @@ int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX
 		out_add(&o, "[server notice]");
 	} else {
 		int i;
-		if (saw_ref)
+		/* the quote as a line of text, unless the core shows the quoted message itself (reply_to) and has it */
+		if (saw_ref && !(known && x->reply[0] && known(ku, x->reply)))
 			out_line(&o, quote);
 		if (content[0])
 			out_line(&o, content);
@@ -344,11 +459,18 @@ int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX
 			}
 			out_line(&o, b);
 		}
-		if (!text[0])
+		if (!text[0] && !photo_w)
 			out_add(&o, "[no text: the bot may not read this channel's messages]");
 	}
 	m->text = text;
 	m->kind = ECN_KIND_TEXT;
+	if (photo_w && !(m->flags & ECN_MSG_SERVICE)) {
+		m->kind = ECN_KIND_PHOTO;	/* its text is the caption */
+		m->photo_w = photo_w;
+		m->photo_h = photo_h;
+	}
+	if (x->reply[0] && (x->type == 19 || x->type == 0))
+		dc_copy(m->reply_to, (int)sizeof m->reply_to, x->reply);
 	m->time = dc_time(ts);
 	if (edited[0])
 		m->flags |= ECN_MSG_EDITED;

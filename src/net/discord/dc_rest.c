@@ -22,8 +22,8 @@ static int after(unsigned long now, unsigned long t)
 	return (long)(now - t) >= 0;
 }
 
-static int request(DC_REST *r, unsigned long now, const char *path, const char *post, SBUF *body, long max,
-		   long *wait_ms, char *err, int errlen)
+static int request(DC_REST *r, unsigned long now, const char *path, const char *post, long post_len, const char *ctype,
+		   SBUF *body, long max, long *wait_ms, char *err, int errlen)
 {
 	HTTPREQ q;
 	HTTPRESP rs;
@@ -49,6 +49,8 @@ static int request(DC_REST *r, unsigned long now, const char *path, const char *
 	q.auth_host = r->host;
 	q.timeout_ms = 20000;
 	q.post = post;
+	q.post_len = post_len;		/* (0 for a text: its length, as http.c has it) */
+	q.ctype = ctype;
 	snprintf(http_user_agent, sizeof http_user_agent, "%s", DC_UA);
 	if (!http_request(&q, body, max, &rs, err, errlen))
 		return 0;
@@ -81,11 +83,33 @@ static int request(DC_REST *r, unsigned long now, const char *path, const char *
 int dc_rest_get(DC_REST *r, unsigned long now, const char *path, SBUF *body, long max, long *wait_ms,
 		char *err, int errlen)
 {
-	return request(r, now, path, 0, body, max, wait_ms, err, errlen);
+	return request(r, now, path, 0, 0, 0, body, max, wait_ms, err, errlen);
 }
 
 int dc_rest_post(DC_REST *r, unsigned long now, const char *path, const char *json, SBUF *body, long max,
 		 long *wait_ms, char *err, int errlen)
 {
-	return request(r, now, path, json, body, max, wait_ms, err, errlen);
+	return request(r, now, path, json, 0, 0, body, max, wait_ms, err, errlen);
+}
+
+int dc_rest_post_bin(DC_REST *r, unsigned long now, const char *path, const char *data, long len, const char *ctype,
+		     SBUF *body, long max, long *wait_ms, char *err, int errlen)
+{
+	return request(r, now, path, data, len, ctype, body, max, wait_ms, err, errlen);
+}
+
+int dc_rest_fetch(DC_REST *r, const char *url, SBUF *body, long max, char *err, int errlen)
+{
+	HTTPREQ q;
+	HTTPRESP rs;
+	(void)r;
+	memset(&q, 0, sizeof q);
+	q.url = url;
+	q.flags = HTTP_ANY;
+	q.auth = 0;			/* the token goes to the API only, never to a CDN */
+	q.timeout_ms = 30000;
+	snprintf(http_user_agent, sizeof http_user_agent, "%s", DC_UA);
+	if (!http_request(&q, body, max, &rs, err, errlen))
+		return 0;
+	return rs.status;
 }

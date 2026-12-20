@@ -6,7 +6,7 @@
  * stand-in's fake token). tests/discord/run.py starts the stand-in with the options a scenario needs and
  * checks its log afterwards.
  *   usage: dclive PORT SCENARIO
- *   SCENARIO: basic push resume badtoken kept big pad limit noack send hebrew toolong send403 send429
+ *   SCENARIO: (add -plain: no zlib-stream) basic push zlib zlibresume zlibbig zlibbad resume badtoken kept big pad limit noack send hebrew toolong send403 send429
  * Prints "ok   ..." and "FAIL ..." lines; the exit status is the number of failures.
  */
 #include <arpa/inet.h>
@@ -92,17 +92,53 @@ static void h_log(const char *line)
 		logbuf[loglen] = 0;
 	}
 }
-static const char *h_setting(const char *name) { return !strcmp(name, "server") ? server : ""; }
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, 0, 0 };
+static int plain;	/* the scenario's name ends in -plain: no zlib-stream */
+static const char *h_setting(const char *name)
+{
+	if (!strcmp(name, "compress"))
+		return plain ? "0" : "1";
+	return !strcmp(name, "server") ? server : "";
+}
+/* the files a photo is sent from: the real file, except "big.jpg" which says it is 9 MB */
+static long h_fsize(const char *path)
+{
+	FILE *f;
+	long n;
+	if (!strcmp(path, "big.jpg"))
+		return 9L * 1024 * 1024;
+	f = fopen(path, "rb");
+	if (!f)
+		return -1;
+	fseek(f, 0, SEEK_END);
+	n = ftell(f);
+	fclose(f);
+	return n;
+}
+static long h_fread(const char *path, long off, void *buf, long n)
+{
+	FILE *f = fopen(path, "rb");
+	long got;
+	if (!f)
+		return -1;
+	fseek(f, off, SEEK_SET);
+	got = (long)fread(buf, 1, (size_t)n, f);
+	fclose(f);
+	return got;
+}
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_fsize, h_fread };
 
 /* ---- the events seen ---- */
 typedef struct {
 	int type, ask, code, seconds;
 	char hint[64], text[160];
 	ECN_CHAT chat;
-	char mchat[48], mid[48], msender[64], mtext[512];
+	char mchat[48], mid[48], mreply[48], msender[64], mtext[512];
 	int64_t mtime;
 	unsigned mflags;
+	int mkind, mw, mh;
+	long plen;			/* ECN_EV_PHOTO: its bytes (the first 4096 kept) */
+	unsigned char pdata[4096];
+	int pcode;
 } REC;
 #define NREC 1024
 static REC rec[NREC];
@@ -126,11 +162,25 @@ static void drain(void)
 		r->chat = ev.chat;
 		snprintf(r->mchat, sizeof r->mchat, "%s", ev.msg.chat);
 		snprintf(r->mid, sizeof r->mid, "%s", ev.msg.id);
+		snprintf(r->mreply, sizeof r->mreply, "%s", ev.msg.reply_to);
 		snprintf(r->msender, sizeof r->msender, "%s", ev.msg.sender);
 		if (ev.type == ECN_EV_MESSAGE && ev.msg.text)
 			snprintf(r->mtext, sizeof r->mtext, "%s", ev.msg.text);
 		r->mtime = ev.msg.time;
 		r->mflags = ev.msg.flags;
+		r->mkind = ev.msg.kind, r->mw = ev.msg.photo_w, r->mh = ev.msg.photo_h;
+		if (ev.type == ECN_EV_PHOTO) {
+			r->pcode = ev.code;
+			r->plen = ev.data ? ev.len : -1;
+			if (ev.data)
+				memcpy(r->pdata, ev.data, (size_t)(ev.len < 4096 ? ev.len : 4096));
+			if (ev.data && ev.code && net->take_data) {	/* the big one: handed over, then freed */
+				void *p = net->take_data(ac, &ev);
+				r->plen = p && !memcmp(p, ev.data, (size_t)ev.len) ? ev.len : -2;
+				if (p && net->free_data)
+					net->free_data(p);
+			}
+		}
 	}
 }
 
@@ -302,8 +352,9 @@ static void basic(void)
 	check(ordered, "oldest first");
 	m = msg_with(mark, "Welcome to the studio");
 	check(m && !strcmp(m->msender, "Falcon Fan") && m->mtime > 1700000000, "sender's name and the time");
-	m = msg_with(mark, "[re ");
-	check(m && strstr(m->mtext, "Anyone running") && strstr(m->mtext, "rock solid"), "a reply: its quote line, then its text");
+	m = msg_with(mark, "rock solid");
+	check(m && !strcmp(m->mreply, "600000000000000002") && !strstr(m->mtext, "[re "),
+	      "a reply: reply_to is the message it answers, and no quote line (the page has that message: the core shows it)");
 	m = msg_with(mark, "Great, thanks");
 	check(m && strstr(m->mtext, "[\xf0\x9f\x91\x8d 2]"), "a reaction chip as text");
 	i = 0;
@@ -320,7 +371,21 @@ static void basic(void)
 	net->open(ac, HARDWARE, "", 40);
 	pump(5000, p_page, mark);
 	m = msg_with(mark, "Board photo");
-	check(m && strstr(m->mtext, "[board.png]"), "an attachment as a [name] line");
+	check(m && m->mkind == ECN_KIND_PHOTO && m->mw == 640 && m->mh == 480 && !strcmp(m->mtext, "Board photo attached."),
+	      "an image attachment: a photo message of its size, its text the caption");
+	m = msg_with(mark, "Datasheet");
+	check(m && m->mkind == ECN_KIND_TEXT && strstr(m->mtext, "[notes.pdf]"), "another kind of file: a [name] line");
+	{	/* a page that has the reply but not its message: reply_to and the line */
+		int k = nrec;
+		net->open(ac, HARDWARE, "", 40);
+		pump(5000, p_page, k);
+		k = nrec;
+		net->open(ac, GENERAL, "600000000000000004", 1);
+		pump(5000, p_page, k);
+		m = msg_with(k, "rock solid");
+		check(m && !strcmp(m->mreply, "600000000000000002") && strstr(m->mtext, "[re ST Tinkerer: Anyone running"),
+		      "the quoted message not delivered: reply_to, and the line as the fallback");
+	}
 	check(net->list(ac, 0, 50) == ECN_OK && net->list(ac, 1, 50) == ECN_E_END, "list: the rows again, then the end");
 	net->destroy(ac);
 	check_log();
@@ -465,6 +530,179 @@ static void pad(void)
 	check_log();
 }
 
+/* the zlib stream can't go on (a packed event too big for its buffer, a damaged frame): the adapter connects again
+   without it and ends up online with its rows */
+static void zfallback(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(15000, p_rows2, 0), "online with the channels after falling back to the plain gateway");
+	check(strstr(logbuf, "link lost") != 0, "the lost stream was logged");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert for it");
+	net->destroy(ac);
+	check_log();
+}
+
+/* the link goes down (hostplat_drop) with a message posted meanwhile: a refused RESUME means a new session, and the
+   open chat's messages are asked for again so the one that came meanwhile is not lost */
+static void invalid(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0) && pump(3000, p_rows2, 0), "online, with its rows");
+	net->open(ac, GENERAL, "", 40);
+	check(pump(5000, p_page, 0), "history");
+	mark = nrec;
+	hostplat_drop();
+	pump(300, 0, 0);
+	post_msg(GENERAL, "while away", 1);
+	check(pump(20000, p_away, mark), "after INVALID_SESSION and a new IDENTIFY, the message posted while away comes (the history asked again)");
+	check(find_status(mark, "Reconnecting") >= 0, "the status said Reconnecting");
+	check(strstr(logbuf, "invalid session, resumable 0") != 0, "the invalid session was logged");
+	check(count_type(mark, ECN_EV_SIGNIN) == 0 && count_type(mark, ECN_EV_ERROR) == 0, "no sign-in question, no alert");
+	{
+		int i, n = 0;
+		for (i = mark; i < nrec; i++)
+			n += rec[i].type == ECN_EV_MESSAGE && strstr(rec[i].mtext, "while away");
+		pump(500, 0, 0);
+		check(n == 1, "once");
+	}
+	net->destroy(ac);
+	check_log();
+}
+
+/* INVALID_SESSION with d true: the RESUME is sent again, and works */
+static void invalid_true(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0) && pump(3000, p_rows2, 0), "online, with its rows");
+	net->open(ac, GENERAL, "", 40);
+	pump(5000, p_page, 0);
+	mark = nrec;
+	hostplat_drop();
+	pump(300, 0, 0);
+	post_msg(GENERAL, "while away", 1);
+	check(pump(20000, p_away, mark), "a resumable INVALID_SESSION: resumed in the end, the message comes");
+	check(strstr(logbuf, "invalid session, resumable 1") != 0, "logged");
+	net->destroy(ac);
+	check_log();
+}
+
+/* the stand-in closes the socket (--close-after S:CODE) or sends RECONNECT (--op7-after): back online once more */
+static int p_online2(int from)
+{
+	int i, n = 0;
+	for (i = from; i < nrec; i++)
+		n += rec[i].type == ECN_EV_STATUS && !strncmp(rec[i].text, "Online", 6);
+	return n >= 2;
+}
+
+static void reconn(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(16000, p_online2, 0), "online, closed or told to reconnect, online again");
+	check(find_status(0, "Reconnecting") >= 0, "the status said Reconnecting");
+	check(count_type(0, ECN_EV_ERROR) == 0 && count_type(0, ECN_EV_SIGNIN) == 1 + 1, "no alert; the token asked for once, then signed in");
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_error(int from) { return count_type(from, ECN_EV_ERROR) > 0; }
+
+/* close code 4014 (disallowed intents): one alert that says what to turn on, no reconnecting */
+static void fatal(void)
+{
+	int i, found = 0;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(8000, p_error, 0), "close code 4014: an alert");
+	for (i = 0; i < nrec; i++)
+		found |= rec[i].type == ECN_EV_ERROR && strstr(rec[i].text, "Message Content") != 0;
+	check(found, "it names the Message Content intent");
+	pump(2500, 0, 0);
+	check(count_type(0, ECN_EV_ERROR) == 1, "once, and no reconnecting");
+	net->destroy(ac);
+	check_log();
+}
+
+static int count_status(int from, const char *s);
+/* ---- permissions: read-only rows from the roles and overwrites, before any 403 ---- */
+#define RULES "700000000000000004"
+#define STAFF "700000000000000005"
+static int p_rows4(int from) { return count_type(from, ECN_EV_CHAT) >= 4; }
+static int ro(const char *title)
+{
+	REC *r = chat_row(0, title);
+	return r && (r->chat.flags & ECN_CHAT_READONLY) != 0;
+}
+static int p_hw_ro(int from) { (void)from; return ro("#hardware"); }
+static int p_gen_ro(int from) { (void)from; return ro("#general") && ro("#hardware"); }
+static int p_rules_ro(int from) { (void)from; return ro("#rules"); }
+
+static void perms(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(8000, p_rows4, 0), "four rows");
+	check(!ro("#general") && !ro("#hardware"), "no overwrites: writable");
+	check(ro("#rules"), "#rules (@everyone's overwrite denies sending): read only at once");
+	check(!ro("#staff"), "#staff (the bot's role may send though @everyone may not): writable");
+	check(strstr(logbuf, "guild permissions known") != 0, "the permissions were known from the event");
+	mark = nrec;
+	check(net->send_text(ac, RULES, "", "hello") == ECN_E_NOTSUP, "sending to the read only channel is refused at once");
+	pump(300, 0, 0);
+	check(count_status(mark, "Discord: the bot may not post") == 1 && count_type(mark, ECN_EV_ERROR) == 0, "with one status line, no alert");
+	check(net->send_text(ac, STAFF, "", "hello staff") == ECN_OK, "sending to #staff goes");
+	pump(1500, 0, 0);
+	check(count_type(mark, ECN_EV_ERROR) == 0 && !ro("#staff"), "and works (no 403)");
+	net->destroy(ac);
+	check_log();
+}
+
+/* CHANNEL_UPDATE changes #hardware's overwrites: its row turns read only */
+static void permchan(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_rows2, 0) && !ro("#hardware"), "#hardware writable at first");
+	check(pump(8000, p_hw_ro, 0), "CHANNEL_UPDATE with a deny: its row turns read only");
+	check(!ro("#general"), "#general stays writable");
+	net->destroy(ac);
+	check_log();
+}
+
+/* GUILD_ROLE_UPDATE takes @everyone's SEND_MESSAGES away: the permissions are fetched again, rows turn read only (#staff
+   keeps its role's allow) */
+static void permrole(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(8000, p_rows4, 0) && !ro("#general"), "writable at first");
+	check(pump(12000, p_gen_ro, 0), "after the role update and the refresh: #general and #hardware read only");
+	pump(500, 0, 0);
+	check(strstr(logbuf, "permissions fetched again") != 0, "the permissions were fetched again");
+	net->destroy(ac);
+	check_log();
+}
+
+/* the event has no member of the bot's: its permissions are fetched (member, roles, channels), then the rows say */
+static void nomember(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(8000, p_rows4, 0), "four rows");
+	check(pump(8000, p_rules_ro, 0), "after the fetch #rules is read only");
+	check(strstr(logbuf, "guild permissions not known") != 0 && strstr(logbuf, "permissions fetched again") != 0, "not known at first, then fetched");
+	check(!ro("#general") && !ro("#staff"), "the others writable");
+	net->destroy(ac);
+	check_log();
+}
+
 static int p_wait(int from) { return count_type(from, ECN_EV_WAIT) > 0; }
 
 static void limit(void)
@@ -567,7 +805,8 @@ static void send_ok(void)
 	check(net->send_text(ac, GENERAL, "600000000000000002", "a reply from echat") == ECN_OK, "a reply to a message");
 	check(pump(5000, p_reply, mark), "it comes back");
 	m = msg_with(mark, "a reply from echat");
-	check(m && strstr(m->mtext, "[re ") && strstr(m->mtext, "Anyone running"), "as a reply: the quoted message in its first line");
+	check(m && !strcmp(m->mreply, "600000000000000002") && !strcmp(m->mtext, "a reply from echat"),
+	      "as a reply: reply_to is the message answered (it is in the open chat's history, so no quote line)");
 	pump(1000, 0, 0);
 	check(count_type(mark, ECN_EV_ERROR) == 0, "no alert");
 	net->destroy(ac);
@@ -656,6 +895,150 @@ static void send429(void)
 	check_log();
 }
 
+/* ---- photos ---- */
+static int p_photo(int from) { return count_type(from, ECN_EV_PHOTO) > 0; }
+static int p_photo2(int from) { return count_type(from, ECN_EV_PHOTO) > 1; }
+static REC *photo_ev(int from, int nth)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_PHOTO && nth-- == 0)
+			return &rec[i];
+	return 0;
+}
+#define PHOTO_MSG "600000000000000011"
+#define PDF_MSG "600000000000000013"
+
+static void open_hardware(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0) && pump(3000, p_rows2, 0), "online, with its rows");
+	mark = nrec;
+	net->open(ac, HARDWARE, "", 40);
+	check(pump(5000, p_page, mark), "#hardware open");
+}
+
+static void photo(void)
+{
+	int mark;
+	REC *p;
+	open_hardware();
+	mark = nrec;
+	check(net->get_photo(ac, HARDWARE, PHOTO_MSG, 0) == ECN_OK, "get_photo accepted");
+	check(net->get_photo(ac, HARDWARE, PHOTO_MSG, 0) == ECN_OK, "asked again: the same wish");
+	check(pump(6000, p_photo, mark), "the photo's bytes come (ECN_EV_PHOTO)");
+	pump(500, 0, 0);
+	p = photo_ev(mark, 0);
+	check(p && count_type(mark, ECN_EV_PHOTO) == 1 && !strcmp(p->mchat, HARDWARE) && !strcmp(p->mid, PHOTO_MSG) && p->pcode == 0, "for that message, once");
+	check(p && p->plen == 802 && p->pdata[0] == 0xff && p->pdata[1] == 0xd8 && p->pdata[2] == 0xff, "a JPEG (the media proxy's, ?format=jpeg)");
+	mark = nrec;
+	check(net->get_photo(ac, HARDWARE, PHOTO_MSG, 1) == ECN_OK && pump(6000, p_photo, mark), "the big one");
+	p = photo_ev(mark, 0);
+	check(p && p->pcode == 1 && p->plen == 802, "code 1, and handed over by take_data (then free_data)");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
+static void photo_fallback(void)
+{
+	int mark;
+	REC *p;
+	open_hardware();
+	mark = nrec;
+	net->get_photo(ac, HARDWARE, PHOTO_MSG, 0);
+	check(pump(8000, p_photo, mark), "the proxy refuses (404): the original comes");
+	p = photo_ev(mark, 0);
+	check(p && p->plen > 100 && !memcmp(p->pdata, "\x89PNG", 4), "a PNG, as it was uploaded");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
+static void photo_fail(void)
+{
+	int mark;
+	REC *p;
+	open_hardware();
+	mark = nrec;
+	net->get_photo(ac, HARDWARE, PDF_MSG, 0);
+	net->get_photo(ac, HARDWARE, "600000000000000099", 0);
+	check(net->get_photo(ac, "x/y", PDF_MSG, 0) == ECN_E_STATE, "a bad chat id is refused");
+	check(pump(8000, p_photo2, mark), "two answers");
+	p = photo_ev(mark, 0);
+	check(p && p->plen == -1 && strstr(p->text, "no picture"), "a message without a picture: no data, and why");
+	p = photo_ev(mark, 1);
+	check(p && p->plen == -1 && strstr(p->text, "could not be fetched"), "an unknown message: no data, and why");
+	check(count_type(mark, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_photo_msg(int from)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_MESSAGE && rec[i].mkind == ECN_KIND_PHOTO && (rec[i].mflags & ECN_MSG_OUT))
+			return 1;
+	return 0;
+}
+
+static void sendphoto(void)
+{
+	int mark, i;
+	const char *jpg = getenv("DCLIVE_JPEG");
+	static unsigned char want[4096];
+	long wn = 0;
+	REC *m = 0, *p;
+	FILE *f;
+	if (!jpg) {
+		check(0, "DCLIVE_JPEG (a JPEG file) is set");
+		return;
+	}
+	f = fopen(jpg, "rb");
+	if (f) {
+		wn = (long)fread(want, 1, sizeof want, f);
+		fclose(f);
+	}
+	mark = ready_open();
+	check(net->send_photo(ac, GENERAL, "/nonexistent/photo.jpg", "") == ECN_E_STATE, "a file that can't be read: refused");
+	check(net->send_photo(ac, GENERAL, "big.jpg", "") == ECN_E_NOTSUP, "9 MB: refused, with its words");
+	mark = nrec;
+	check(net->send_photo(ac, RULES, jpg, "no") == ECN_E_NOTSUP, "a read only channel: refused at once");
+	{
+		static char big[2100];
+		memset(big, 'x', 2001);
+		check(net->send_photo(ac, GENERAL, jpg, big) == ECN_E_NOTSUP, "a caption of 2001 characters: refused");
+	}
+	pump(300, 0, 0);
+	check(count_status(mark, "Too big for EChat") == 1 && count_status(mark, "Discord: the bot may not post") == 1 &&
+	      count_status(mark, "Too long for Discord") == 1, "each with a status line");
+	mark = nrec;
+	check(net->send_photo(ac, GENERAL, jpg, HEB) == ECN_OK, "a photo with a Hebrew caption accepted");
+	check(net->send_photo(ac, GENERAL, jpg, "again") == ECN_E_NOTYET, "a second at once waits");
+	check(pump(8000, p_photo_msg, mark), "the sent photo comes back as a photo message");
+	for (i = mark; i < nrec; i++)
+		if (rec[i].type == ECN_EV_MESSAGE && rec[i].mkind == ECN_KIND_PHOTO)
+			m = &rec[i];
+	check(m && m->mw == 64 && m->mh == 48 && !strcmp(m->mtext, HEB) && (m->mflags & ECN_MSG_OUT), "its size and its caption (Hebrew intact), marked out");
+	pump(800, 0, 0);
+	check(count_type(mark, ECN_EV_MESSAGE) == 1, "once (the gateway's echo adds nothing)");
+	if (m) {
+		char mid[48];
+		snprintf(mid, sizeof mid, "%s", m->mid);
+		mark = nrec;
+		net->get_photo(ac, GENERAL, mid, 0);
+		check(pump(6000, p_photo, mark), "get_photo of the sent photo");
+		p = photo_ev(mark, 0);
+		check(p && wn > 0 && p->plen == wn && !memcmp(p->pdata, want, (size_t)wn), "the bytes uploaded come back byte for byte");
+	}
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
 int main(int argc, char **argv)
 {
 	const char *sc;
@@ -665,6 +1048,15 @@ int main(int argc, char **argv)
 	}
 	port = (unsigned short)atoi(argv[1]);
 	sc = argv[2];
+	{
+		size_t k = strlen(sc);
+		if (k > 6 && !strcmp(sc + k - 6, "-plain")) {
+			static char b[32];
+			snprintf(b, sizeof b, "%.*s", (int)(k - 6), sc);
+			sc = b;
+			plain = 1;
+		}
+	}
 	snprintf(server, sizeof server, "127.0.0.1:%u", port);
 	net = ecn_find("discord");
 	if (!net) {
@@ -672,8 +1064,21 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	if (!strcmp(sc, "basic")) basic();
-	else if (!strcmp(sc, "push")) push();
-	else if (!strcmp(sc, "resume")) resume();
+	else if (!strcmp(sc, "push") || !strcmp(sc, "zlib")) push();
+	else if (!strcmp(sc, "resume") || !strcmp(sc, "zlibresume")) resume();
+	else if (!strcmp(sc, "invalid")) invalid();
+	else if (!strcmp(sc, "invalidtrue")) invalid_true();
+	else if (!strcmp(sc, "fatal")) fatal();
+	else if (!strcmp(sc, "photo")) photo();
+	else if (!strcmp(sc, "photofallback")) photo_fallback();
+	else if (!strcmp(sc, "photofail")) photo_fail();
+	else if (!strcmp(sc, "sendphoto")) sendphoto();
+	else if (!strcmp(sc, "perms")) perms();
+	else if (!strcmp(sc, "permchan")) permchan();
+	else if (!strcmp(sc, "permrole")) permrole();
+	else if (!strcmp(sc, "nomember")) nomember();
+	else if (!strncmp(sc, "reconn", 6)) reconn();
+	else if (!strcmp(sc, "zlibbig") || !strcmp(sc, "zlibbad")) zfallback();
 	else if (!strcmp(sc, "badtoken")) badtoken();
 	else if (!strcmp(sc, "kept")) kept_run();
 	else if (!strcmp(sc, "big")) big();

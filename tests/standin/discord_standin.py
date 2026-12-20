@@ -7,6 +7,7 @@ be tested without an account, a token or any contact with Discord. Python
 stdlib only; fixed fake data only (guild "Studio Atari", #general, #hardware).
 
 REST (header "Authorization: Bot fake-bot-token", else 401):
+  GET  /api/v10/guilds/{id}/roles, /guilds/{id}/members/{user}   what the bot's permissions are made of
   GET  /api/v10/users/@me                      the bot
   GET  /api/v10/users/@me/guilds               the guild (partial)
   GET  /api/v10/users/@me/channels             [] (a bot has no DMs)
@@ -25,13 +26,27 @@ Logs (stderr, or --log FILE) carry no message text, no names and no token: only 
 method, the route's shape, the status and opcode numbers.
 
 usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
-                          [--heartbeat-ms N] [--pad-guild BYTES] [--limit429 N] [--post403]
+                          [--heartbeat-ms N] [--pad-guild BYTES] [--pad-random] [--break-zlib N] [--limit429 N] [--post403]
                           [--post429 N] [--no-ack] [--world]
+                          [--close-after S:CODE] [--op7-after S] [--resume-invalid N] [--resume-invalid-true N]
   --pad-guild BYTES  GUILD_CREATE carries a description that long (a big server: the
                      adapter's buffer skips what it can't hold)
+  --pad-random       with --pad-guild: the padding is random hex, which packs to about half its size
+  --break-zlib N     the Nth frame of the first zlib-stream connection is a damaged one (the adapter must fall
+                     back to the plain gateway)
   --limit429 N       the first N message-list requests are answered 429 (retry_after 0.4)
   --post403          the bot's POSTs to a channel are answered 403 (Missing Permissions, code 50013)
   --post429 N        the first N of the bot's POSTs are answered 429 (retry_after 0.4)
+  --close-after S:CODE   the first session's socket is closed S seconds after its IDENTIFY with that close code
+                     (4000: resumable; 4007, 4009, 1000: a new session; 4004, 4014: fatal), once
+  --op7-after S      the same with a RECONNECT (op 7) instead of a close
+  --resume-invalid N the first N RESUMEs are answered INVALID_SESSION with d false (a new IDENTIFY follows)
+  --resume-invalid-true N  the first N RESUMEs are answered INVALID_SESSION with d true (resumable: asked again)
+  --perms            two more channels: #rules (@everyone may not send: read only) and #staff (the bot's role may)
+  --no-member        GUILD_CREATE does not carry the bot's own member (the adapter asks for it)
+  --channel-update-after S   S seconds after a session starts: CHANNEL_UPDATE, #hardware now denies @everyone sending
+  --role-update-after S      the same with GUILD_ROLE_UPDATE: @everyone loses SEND_MESSAGES everywhere
+  --no-proxy         the media proxy (proxy_url) answers 404: the adapter must fall back to the original (url)
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
   --world            more to show a window (DESIGN 15's tree): a second category (Announcements, #news)
                      in the guild, a second guild "Retro Lab" (category Bench, #bench) and a direct
@@ -55,6 +70,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 TOKEN = "fake-bot-token"
+HOST = "127.0.0.1"          # "host:port" the attachments' urls name: set when the server listens (the urls say @@HOST@@)
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 BOT_ID = "900000000000000001"
@@ -69,6 +86,11 @@ GUILD2_ID = "800000000000000002"
 CAT_BENCH = "700000000000000031"
 CH_BENCH = "700000000000000032"
 CH_DM = "700000000000000099"
+CH_RULES = "700000000000000004"     # --perms: @everyone may not send here: read only for the bot
+CH_STAFF = "700000000000000005"     # --perms: @everyone may not send, the bot's role may: writable
+ROLE_BOT = "600000000000000501"     # the bot's role (it has no permissions of its own)
+SEND = 2048
+VIEW = 1024
 
 USERS = {
     "100000000000000001": {"id": "100000000000000001", "username": "falcon_fan", "discriminator": "0",
@@ -85,6 +107,39 @@ GUILD = {"id": GUILD_ID, "name": "Studio Atari", "icon": None, "owner": False,
          "permissions": "1024", "features": []}
 GUILD2 = {"id": GUILD2_ID, "name": "Retro Lab", "icon": None, "owner": False,
           "permissions": "1024", "features": []}
+
+
+# a 64x48 JPEG (what the media proxy gives for ?format=jpeg) and PNG (the attachment as it was uploaded)
+JPEG = bytes.fromhex("ffd8ffe000104a46494600010100000100010000ffdb004300100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c3933383740485c4e404457453738506d51575f626768673e4d71797064785c656763ffdb0043011112121815182f1a1a2f634238426363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363ffc00011080030004003012200021101031101ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f0100030101010101010101010000000000000102030405060708090a0bffc400b51100020102040403040705040400010277000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffda000c03010002110311003f00e1d62a9962a9d62a9562a498a9d52058aa658aa758aa658aa933b69d52058aa658aa658aa658aad33ba9d52058aa658aa758aa658aa933ba9d530d62a9962a9d62a9962ae34cf85a7548162a9562a9d62a9962aa4ceda7548162a9962a9d62a9562ab4ceea7548562a9562a9d62a9962aa4ceea754c458aa558aa758aa658ab8d33e169d52058aa658aa758aa558aa933b69d52058aa658aa758aa658aad33ba9d52058aa658aa658aa658aa933ba9d53fffd9")
+
+
+def make_png(w=64, h=48):
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    raw = b"".join(b"\x00" + b"".join(bytes((x * 4, y * 5, (x + y) * 2)) for x in range(w)) for y in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+PNG = make_png()
+
+
+def img_size(data):
+    """(width, height) of a PNG or JPEG, else (0, 0)"""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", data[16:24])
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xff:
+                break
+            mk, ln = data[i + 1], struct.unpack(">H", data[i + 2:i + 4])[0]
+            if mk in (0xc0, 0xc1, 0xc2):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                return (w, h)
+            i += 2 + ln
+    return (0, 0)
 
 
 def snowflake_ts(ms):
@@ -109,7 +164,7 @@ class State:
     def __init__(self):
         self.lock = threading.Lock()
         self.next_id = 600000000000000100
-        self.messages = {CH_GENERAL: [], CH_HARDWARE: []}
+        self.messages = {CH_GENERAL: [], CH_HARDWARE: [], CH_RULES: [], CH_STAFF: []}
         g = self.messages[CH_GENERAL]
         g.append(mk(600000000000000001, CH_GENERAL, "100000000000000001", "Welcome to the studio, ST fans.", 0))
         g.append(mk(600000000000000002, CH_GENERAL, "100000000000000002", "Anyone running a Falcon with a CT60?", 1))
@@ -125,16 +180,26 @@ class State:
         h = self.messages[CH_HARDWARE]
         h.append(mk(600000000000000011, CH_HARDWARE, "100000000000000002", "Board photo attached.", 4,
                     attachments=[{"id": "500000000000000001", "filename": "board.png", "size": 12345,
-                                  "url": "http://127.0.0.1/attachments/board.png",
-                                  "proxy_url": "http://127.0.0.1/attachments/board.png",
+                                  "url": "http://@@HOST@@/attachments/board.png",
+                                  "proxy_url": "http://@@HOST@@/proxy/attachments/board.png",
                                   "content_type": "image/png", "width": 640, "height": 480}]))
         h.append(mk(600000000000000012, CH_HARDWARE, "100000000000000003", "Nice, is that the new revision?", 5))
         if getattr(OPTS, "world", False):
             self.messages[CH_NEWS] = [mk(600000000000000021, CH_NEWS, "100000000000000001", "The studio opens on Monday.", 6)]
             self.messages[CH_BENCH] = [mk(600000000000000031, CH_BENCH, "100000000000000003", "Soldering iron is hot.", 7)]
             self.messages[CH_DM] = []
+        h.append(mk(600000000000000013, CH_HARDWARE, "100000000000000002", "Datasheet attached.", 6,
+                    attachments=[{"id": "500000000000000002", "filename": "notes.pdf", "size": 2048,
+                                  "url": "http://@@HOST@@/attachments/notes.pdf", "content_type": "application/pdf"}]))
+        self.files = {}         # uploaded: message id -> (filename, bytes)
         self.limit_left = getattr(OPTS, "limit429", 0) or 0
         self.post429_left = getattr(OPTS, "post429", 0) or 0
+        self.resume_invalid = getattr(OPTS, "resume_invalid", 0) or 0
+        self.resume_invalid_true = getattr(OPTS, "resume_invalid_true", 0) or 0
+        self.scripted = True    # --close-after and --op7-after act once, on the first session
+        self.everyone = 1071698660929     # @everyone's permissions: view, send, and the usual rest
+        self.hw_deny = False
+        self.breaks_left = 1    # --break-zlib damages one connection's frame only
         self.sessions = {}      # session_id -> Session (kept after the socket closes, for RESUME)
         self.live = set()       # Sessions with a socket
         self.nsess = 0
@@ -145,6 +210,9 @@ class State:
     def guilds(self):
         return [GUILD, GUILD2] if self.world() else [GUILD]
 
+    def ow(self, rid, allow=0, deny=0, typ=0):
+        return {"id": rid, "type": typ, "allow": str(allow), "deny": str(deny)}
+
     def channels(self, gid=GUILD_ID):
         if gid == GUILD2_ID:
             return [
@@ -154,16 +222,8 @@ class State:
                  "parent_id": CAT_BENCH, "topic": "Tools", "nsfw": False,
                  "last_message_id": "600000000000000031", "permission_overwrites": []},
             ]
-        extra = []
-        if self.world():
-            extra = [
-                {"id": CAT_ANN, "type": 4, "guild_id": GUILD_ID, "name": "Announcements", "position": 1,
-                 "parent_id": None, "permission_overwrites": []},
-                {"id": CH_NEWS, "type": 0, "guild_id": GUILD_ID, "name": "news", "position": 0,
-                 "parent_id": CAT_ANN, "topic": "News", "nsfw": False,
-                 "last_message_id": "600000000000000021", "permission_overwrites": []},
-            ]
-        return [
+        hw_ow = [self.ow(GUILD_ID, 0, SEND)] if self.hw_deny else []
+        ch = [
             {"id": CAT_ID, "type": 4, "guild_id": GUILD_ID, "name": "Text", "position": 0,
              "parent_id": None, "permission_overwrites": []},
             {"id": CH_GENERAL, "type": 0, "guild_id": GUILD_ID, "name": "general", "position": 0,
@@ -171,15 +231,48 @@ class State:
              "permission_overwrites": []},
             {"id": CH_HARDWARE, "type": 0, "guild_id": GUILD_ID, "name": "hardware", "position": 1,
              "parent_id": CAT_ID, "topic": "Boards and repairs", "nsfw": False,
-             "last_message_id": "600000000000000012", "permission_overwrites": []},
-        ] + extra
+             "last_message_id": "600000000000000013", "permission_overwrites": hw_ow},
+        ]
+        if getattr(OPTS, "perms", False):
+            ch += [
+                {"id": CH_RULES, "type": 0, "guild_id": GUILD_ID, "name": "rules", "position": 2,
+                 "parent_id": CAT_ID, "topic": "Read only", "nsfw": False, "last_message_id": None,
+                 "permission_overwrites": [self.ow(GUILD_ID, 0, SEND)]},
+                {"id": CH_STAFF, "type": 0, "guild_id": GUILD_ID, "name": "staff", "position": 3,
+                 "parent_id": CAT_ID, "topic": "Bots allowed", "nsfw": False, "last_message_id": None,
+                 "permission_overwrites": [self.ow(GUILD_ID, 0, SEND), self.ow(ROLE_BOT, SEND, 0)]},
+            ]
+        if self.world():
+            ch += [
+                {"id": CAT_ANN, "type": 4, "guild_id": GUILD_ID, "name": "Announcements", "position": 1,
+                 "parent_id": None, "permission_overwrites": []},
+                {"id": CH_NEWS, "type": 0, "guild_id": GUILD_ID, "name": "news", "position": 0,
+                 "parent_id": CAT_ANN, "topic": "News", "nsfw": False,
+                 "last_message_id": "600000000000000021", "permission_overwrites": []},
+            ]
+        return ch
+
+    def roles(self):
+        return [{"id": GUILD_ID, "name": "@everyone", "permissions": str(self.everyone), "position": 0},
+                {"id": ROLE_BOT, "name": "echat-standin", "permissions": "0", "position": 1, "managed": True},
+                {"id": "600000000000000502", "name": "Admins", "permissions": "8", "position": 2}]
+
+    def members(self):
+        return [{"user": USERS["100000000000000001"], "roles": ["600000000000000502"], "joined_at": snowflake_ts(T0)},
+                {"user": BOT, "roles": [ROLE_BOT], "joined_at": snowflake_ts(T0)}]
 
     def guild_create(self, gid=GUILD_ID):
         name = "Retro Lab" if gid == GUILD2_ID else "Studio Atari"
+        if gid == GUILD2_ID:
+            roles = [{"id": GUILD2_ID, "name": "@everyone", "permissions": str(self.everyone), "position": 0}]
+            members = [{"user": BOT, "roles": [], "joined_at": snowflake_ts(T0)}]
+        else:
+            roles, members = self.roles(), self.members()
         return {"id": gid, "name": name, "icon": None, "owner_id": USERS["100000000000000001"]["id"],
                 "member_count": 4, "large": False, "unavailable": False, "channels": self.channels(gid),
-                "members": [], "roles": [], "presences": [], "threads": [],
-                "description": "x" * (getattr(OPTS, "pad_guild", 0) or 0)}
+                "members": [] if getattr(OPTS, "no_member", False) else members, "roles": roles,
+                "presences": [], "threads": [],
+                "description": self.pad()}
 
     def dm(self, content, uid="100000000000000001"):
         """a direct message to the bot, pushed to the gateway (no guild_id): its first makes the adapter's row"""
@@ -191,7 +284,17 @@ class State:
         self.dispatch("MESSAGE_CREATE", dict(m))
         return m
 
-    def post(self, ch, content, uid=None, ref=None):
+    def pad(self):
+        """the guild's padding: 'x' (packs to nothing), or with --pad-random fixed pseudo-random hex (packs to
+        about half its size: a packed message that does not fit the adapter's buffer)"""
+        n = getattr(OPTS, "pad_guild", 0) or 0
+        if not getattr(OPTS, "pad_random", False):
+            return "x" * n
+        import random
+        r = random.Random(1234)
+        return "".join("%02x" % r.randrange(256) for _ in range((n + 1) // 2))[:n]
+
+    def post(self, ch, content, uid=None, ref=None, upload=None):
         """a new message, the bot's own (what a REST POST by the bot makes) or, with uid, a user's
         (the other side of a test: POST with the header X-Standin-Author: a user's id)"""
         with self.lock:
@@ -204,6 +307,15 @@ class State:
                 m["type"] = 19
                 m["message_reference"] = {"message_id": ref, "channel_id": ch, "guild_id": GUILD_ID}
                 m["referenced_message"] = src
+            if upload:
+                fn, data = upload
+                w, h = img_size(data)
+                self.files[str(self.next_id)] = (fn, data)
+                m["attachments"] = [{"id": str(self.next_id + 7000), "filename": fn, "size": len(data),
+                                     "url": "http://@@HOST@@/attachments/up/%d/%s" % (self.next_id, fn),
+                                     "proxy_url": "http://@@HOST@@/proxy/attachments/up/%d/%s" % (self.next_id, fn),
+                                     "content_type": "image/jpeg" if data[:2] == b"\xff\xd8" else "image/png",
+                                     "width": w, "height": h}]
             self.messages[ch].append(m)
         gid = None if ch == CH_DM else GUILD2_ID if ch == CH_BENCH else GUILD_ID
         self.dispatch("MESSAGE_CREATE", dict(m, guild_id=gid) if gid else dict(m))
@@ -244,6 +356,7 @@ class Conn:
         self.z = zlib.compressobj() if zstream else None
         self.wlock = threading.Lock()
         self.closed = False
+        self.nsent = 0
 
     def _frame(self, opcode, payload):
         n = len(payload)
@@ -257,12 +370,16 @@ class Conn:
         return h + payload
 
     def send_json(self, obj):
-        raw = json.dumps(obj, separators=(",", ":")).encode()
+        raw = json.dumps(obj, separators=(",", ":")).replace("@@HOST@@", HOST).encode()
         with self.wlock:
             if self.closed:
                 return
             if self.z:
                 data = self.z.compress(raw) + self.z.flush(zlib.Z_SYNC_FLUSH)
+                self.nsent += 1
+                if getattr(OPTS, "break_zlib", 0) and self.nsent == OPTS.break_zlib and STATE.breaks_left > 0:
+                    STATE.breaks_left -= 1
+                    data = b"\x07\x00\x00\xff\xff"      # a block of the invalid type 3: a damaged stream
                 fr = self._frame(0x2, data)
             else:
                 fr = self._frame(0x1, raw)
@@ -320,6 +437,29 @@ class Conn:
                 return op0, buf
 
 
+def parse_multipart(ctype, body):
+    """(payload_json as a dict, (filename, bytes) of files[0]); ValueError when it is not what Discord takes"""
+    mt = re.search(r'boundary="?([^";]+)"?', ctype)
+    if not mt:
+        raise ValueError
+    d, up = None, None
+    for part in body.split(b"--" + mt.group(1).encode())[1:]:
+        if part.startswith(b"--"):
+            break
+        head, _, data = part.partition(b"\r\n\r\n")
+        if data.endswith(b"\r\n"):
+            data = data[:-2]
+        name = re.search(rb'name="([^"]*)"', head)
+        fn = re.search(rb'filename="([^"]*)"', head)
+        if name and name.group(1) == b"payload_json":
+            d = json.loads(data.decode("utf-8"))
+        elif name and name.group(1) == b"files[0]" and fn:
+            up = (fn.group(1).decode("ascii", "replace"), data)
+    if d is None or up is None:
+        raise ValueError
+    return d, up
+
+
 def log(msg):
     out = LOGF or sys.stderr
     out.write("discord-standin: " + msg + "\n")
@@ -339,7 +479,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def _json(self, code, obj):
-        body = json.dumps(obj).encode()
+        body = json.dumps(obj).replace("@@HOST@@", HOST).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -357,7 +497,39 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if self.headers.get("Upgrade", "").lower() == "websocket":
             return self.gateway(parse_qs(u.query))
+        if u.path.startswith("/attachments/") or u.path.startswith("/proxy/attachments/"):
+            return self.cdn(u)
         self.route("GET", u)
+
+    def cdn(self, u):
+        """the CDN and its media proxy: no Authorization wanted (and one sent is logged as a fault of the client)"""
+        q = parse_qs(u.query)
+        proxy = u.path.startswith("/proxy/")
+        name = u.path.rsplit("/", 1)[-1]
+        data, ctype, code = PNG, "image/png", 200
+        up = re.match(r"(?:/proxy)?/attachments/up/(\d+)/", u.path)
+        if up:
+            f = STATE.files.get(up.group(1))
+            if f:
+                data = f[1]
+                ctype = "image/jpeg" if data[:2] == b"\xff\xd8" else "image/png"
+            else:
+                code = 404
+        elif name != "board.png":
+            code = 404
+        if proxy and getattr(OPTS, "no_proxy", False):
+            code = 404
+        if code == 200 and proxy and q.get("format", [""])[0] == "jpeg" and data[:2] != b"\xff\xd8":
+            data, ctype = JPEG, "image/jpeg"
+        log("GET %s%s -> %d%s" % ("proxy " if proxy else "cdn ", "attachment" if code == 200 else "missing", code,
+                                  " (Authorization sent!)" if self.headers.get("Authorization") else ""))
+        if code != 200:
+            return self._json(code, {"message": "404: Not Found", "code": 0})
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         self.route("POST", urlparse(self.path))
@@ -383,12 +555,23 @@ class H(BaseHTTPRequestHandler):
             code, obj, shape = 200, STATE.guilds(), "users/@me/guilds"
         elif method == "GET" and p == "/users/@me/channels":
             code, obj, shape = 200, [], "users/@me/channels"
+        elif method == "GET" and (m := re.fullmatch(r"/guilds/(\d+)/roles", p)):
+            shape = "guilds/:id/roles"
+            code, obj = (200, STATE.roles()) if m.group(1) == GUILD_ID else (404, {"message": "Unknown Guild", "code": 10004})
+        elif method == "GET" and (m := re.fullmatch(r"/guilds/(\d+)/members/(\d+)", p)):
+            shape = "guilds/:id/members/:id"
+            mem = next((x for x in STATE.members() if x["user"]["id"] == m.group(2)), None)
+            code, obj = (200, mem) if mem and m.group(1) == GUILD_ID else (404, {"message": "Unknown Member", "code": 10007})
         elif method == "GET" and (m := re.fullmatch(r"/guilds/(\d+)/channels", p)):
             shape = "guilds/:id/channels"
             if m.group(1) in (GUILD_ID, GUILD2_ID) and (m.group(1) == GUILD_ID or STATE.world()):
                 code, obj = 200, STATE.channels(m.group(1))
             else:
                 obj = {"message": "Unknown Guild", "code": 10004}
+        elif method == "GET" and (m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)", p)):
+            shape = "channels/:id/messages/:id"
+            one = next((x for x in STATE.messages.get(m.group(1), []) if x["id"] == m.group(2)), None)
+            code, obj = (200, one) if one else (404, {"message": "Unknown Message", "code": 10008})
         elif m := re.fullmatch(r"/channels/(\d+)/messages", p):
             ch = m.group(1)
             shape = "channels/:id/messages"
@@ -420,9 +603,16 @@ class H(BaseHTTPRequestHandler):
                     code, obj = 429, {"message": "You are being rate limited.", "retry_after": 0.4, "global": False}
                 else:
                     try:
-                        d = json.loads(body.decode("utf-8") or "{}")
+                        upload = None
+                        if self.headers.get("Content-Type", "").startswith("multipart/form-data"):
+                            d, upload = parse_multipart(self.headers["Content-Type"], body)
+                            shape = "channels/:id/messages (multipart)"
+                        else:
+                            d = json.loads(body.decode("utf-8") or "{}")
                         c = d.get("content")
-                        if not isinstance(c, str) or not c.strip():
+                        if upload and not isinstance(c, str):
+                            c = ""
+                        elif not isinstance(c, str) or not c.strip():
                             raise ValueError
                         ref = d.get("message_reference")
                         ref = ref.get("message_id") if isinstance(ref, dict) else None
@@ -435,7 +625,7 @@ class H(BaseHTTPRequestHandler):
                     except ValueError:
                         code, obj = 400, {"message": "Cannot send an empty message", "code": 50006}
                     else:
-                        code, obj = 200, STATE.post(ch, c, self.headers.get("X-Standin-Author"), ref)
+                        code, obj = 200, STATE.post(ch, c, self.headers.get("X-Standin-Author"), ref, upload)
         log("%s %s -> %d" % (method, shape, code))
         self._json(code, obj)
 
@@ -484,6 +674,14 @@ class H(BaseHTTPRequestHandler):
                     sess = self.start_session(c, d)
                 elif code == 6:
                     d = msg.get("d") or {}
+                    if STATE.resume_invalid_true > 0:
+                        STATE.resume_invalid_true -= 1
+                        c.send_json({"op": 9, "d": True})
+                        continue
+                    if STATE.resume_invalid > 0:
+                        STATE.resume_invalid -= 1
+                        c.send_json({"op": 9, "d": False})
+                        continue
                     sess = self.resume(c, d)
                     if not sess:
                         c.send_json({"op": 9, "d": False})
@@ -514,6 +712,23 @@ class H(BaseHTTPRequestHandler):
             s.event("GUILD_CREATE", STATE.guild_create(g["id"]))
         if STATE.world():
             threading.Timer(1.0, lambda: STATE.dm("Hello in a direct message.")).start()
+        if getattr(OPTS, "channel_update_after", None) is not None:
+            def chan_update():
+                STATE.hw_deny = True        # #hardware now denies @everyone the right to send
+                STATE.dispatch("CHANNEL_UPDATE", next(x for x in STATE.channels() if x["id"] == CH_HARDWARE))
+            threading.Timer(OPTS.channel_update_after, chan_update).start()
+        if getattr(OPTS, "role_update_after", None) is not None:
+            def role_update():
+                STATE.everyone = VIEW       # @everyone loses the right to send, everywhere
+                STATE.dispatch("GUILD_ROLE_UPDATE", {"guild_id": GUILD_ID, "role": STATE.roles()[0]})
+            threading.Timer(OPTS.role_update_after, role_update).start()
+        if STATE.scripted and (getattr(OPTS, "close_after", None) or getattr(OPTS, "op7_after", None) is not None):
+            STATE.scripted = False
+            if getattr(OPTS, "op7_after", None) is not None:
+                threading.Timer(OPTS.op7_after, lambda: c.send_json({"op": 7, "d": None})).start()
+            else:
+                secs, code = OPTS.close_after.split(":")
+                threading.Timer(float(secs), lambda: c.send_close(int(code))).start()
         if OPTS.push_after is not None:
             threading.Timer(OPTS.push_after, lambda: STATE.post(CH_GENERAL, "Pushed hello from the stand-in.", "100000000000000002")).start()
         return s
@@ -548,6 +763,8 @@ def make_server(port=0, heartbeat_ms=41250, push_after=None, logfile=None, **mor
     STATE = State()
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     srv.daemon_threads = True
+    global HOST
+    HOST = "127.0.0.1:%d" % srv.server_address[1]
     return srv, srv.server_address[1]
 
 
@@ -559,11 +776,22 @@ def main():
     ap.add_argument("--push-after", type=float, default=None)
     ap.add_argument("--heartbeat-ms", type=int, default=41250)
     ap.add_argument("--pad-guild", type=int, default=0)
+    ap.add_argument("--pad-random", action="store_true")
+    ap.add_argument("--break-zlib", type=int, default=0)
     ap.add_argument("--limit429", type=int, default=0)
     ap.add_argument("--post403", action="store_true")
     ap.add_argument("--post429", type=int, default=0)
     ap.add_argument("--no-ack", action="store_true")
     ap.add_argument("--world", action="store_true")
+    ap.add_argument("--no-proxy", action="store_true")
+    ap.add_argument("--perms", action="store_true")
+    ap.add_argument("--no-member", action="store_true")
+    ap.add_argument("--channel-update-after", type=float)
+    ap.add_argument("--role-update-after", type=float)
+    ap.add_argument("--close-after")
+    ap.add_argument("--op7-after", type=float)
+    ap.add_argument("--resume-invalid", type=int, default=0)
+    ap.add_argument("--resume-invalid-true", type=int, default=0)
     ap.add_argument("--tls", action="store_true", help="reserved: not implemented")
     OPTS = ap.parse_args()
     if OPTS.tls:
@@ -573,6 +801,8 @@ def main():
     STATE = State()
     srv = ThreadingHTTPServer(("127.0.0.1", OPTS.port), H)
     srv.daemon_threads = True
+    global HOST
+    HOST = "127.0.0.1:%d" % srv.server_address[1]
     print("discord-standin http %d" % srv.server_address[1], flush=True)
     try:
         srv.serve_forever()

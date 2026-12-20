@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * dc_net.c - Discord as one of EChat's networks (src/net/net.h), with a bot account (DESIGN decision 15; read
- * only for now: the chat list, the history, the new messages).
+ * dc_net.c - Discord as one of EChat's networks (src/net/net.h), with a bot account (DESIGN decision 15): the chat
+ * list (with what the bot may write in, dc_perm.c), the history, new messages, replies, sending text and photos,
+ * photos shown. The gateway's packed form (compress=zlib-stream) is dc_zlib.c's.
  *
  * The Gateway (a WebSocket, common's ws.c over conn.c, TLS through TLS.OVL) carries the events; REST (dc_rest.c,
  * on http.c) fetches a channel's history. In slices from step(): HELLO, the heartbeat (the first after the
@@ -10,8 +11,8 @@
  * GUILDS, GUILD_MESSAGES, DIRECT_MESSAGES and MESSAGE_CONTENT, READY, GUILD_CREATE (its channels become chat rows),
  * MESSAGE_CREATE (the open chat's, else an unread count), and on a lost link RESUME with the session kept, a
  * back-off of 1 s doubling to 1 minute, and an IDENTIFY never within 5 s of the last. A gateway message is read
- * into one fixed 128 KB buffer; a bigger one (a large server's GUILD_CREATE) is skipped (ws.c's WS_SKIP_BIG) and
- * counted. What blocks, as common's conn.c and http.c do (their waits give the machine its turn): opening the
+ * (unpacked, when compressed) into one fixed 128 KB buffer; a bigger one (a large server's GUILD_CREATE) is skipped
+ * and counted. What blocks, as common's conn.c and http.c do (their waits give the machine its turn): opening the
  * connection with its TLS handshake, and a REST call.
  *
  * Ids stay text (snowflakes). Nothing is logged but counts, codes and states: never a message, a name, a token or
@@ -25,6 +26,7 @@
 #include "ws.h"
 
 #define GWBUF (128 * 1024L)
+#define ZIN (32 * 1024L)	/* the compressed message buffer: a 128 KB event packs to 10-30 KB */
 #define MAXCH 256		/* channels kept (text channels and direct messages) */
 #define MAXGD 24
 #define MAXCAT 96
@@ -35,12 +37,17 @@
 #define DM 255			/* a channel's guild: none */
 #define TOKFILE "DCTOKEN"
 #define MSG_CHARS 2000		/* Discord's limit for a bot's message, in characters (not bytes) */
+#define SEEN_N 96		/* ids of the messages given to the core in the open chat, to know which quotes it can show itself */
 #define SENT_N 8		/* ids of our own sent messages, to drop the gateway's echo of them */
+#define PW_N 4			/* photos wanted and waiting (the newest wishes are kept) */
+#define PHOTO_MAX (2 * 1024 * 1024L)	/* the most of a picture fetched (the media proxy's JPEG is some 50-300 KB) */
+#define SEND_MAX (8 * 1024 * 1024L)	/* the most of a photo sent: it is held whole for the upload */
+#define SEND_CHUNK (32 * 1024L)	/* read from the file a turn */
 #define SEND_TRIES 5		/* a send answered 429 is asked again this many times */
 
 enum { S_IDLE, S_NEEDTOKEN, S_WAIT, S_CONNECT, S_HS, S_LIVE, S_FAILED };
 
-typedef struct { char id[DC_SNOW]; char name[40]; } GUILD;
+typedef struct { char id[DC_SNOW]; char name[40]; DC_GP gp; unsigned char refresh; } GUILD;
 typedef struct { char id[DC_SNOW]; char name[32]; unsigned char guild; } CAT;
 typedef struct {
 	char id[DC_SNOW];
@@ -52,6 +59,7 @@ typedef struct {
 	unsigned char guild;	/* GUILD index, DM */
 	unsigned char used, dirty, gone;
 	unsigned char nowrite;	/* a 403 on a send: the bot may not post here (the row turns read only) */
+	unsigned char noperm;	/* the guild's roles and the channel's overwrites say it may not (dc_perm.c) */
 } CHAN;
 typedef struct { ECN_EVENT ev; char text[DC_TEXT]; } QE;
 
@@ -66,12 +74,20 @@ struct ECN {
 	CONN *c;
 	WS ws;
 	char *gwbuf;
+	/* compress=zlib-stream: the packed messages (ws reads into zin), the stream's decoder, and whether it is used
+	   (zoff: not any more, after a message it could not take) */
+	unsigned char *zin;
+	long zlen;
+	DCZ *z;
+	int zon, zoff;
 	/* the session */
 	char session[64], my_id[DC_SNOW];
 	long seq;
 	int have_seq, can_resume, ready_seen, got_hello, ident_kind;
 	unsigned long hb_ms, hb_due, retry_at, ident_at, last_ident, backoff;
 	int hb_ack, have_ident;
+	int resume_fail;	/* RESUMEs in a row the gateway refused as resumable (INVALID_SESSION true) */
+	int refill;		/* a session began anew: the open chat's newest messages are asked for again */
 	unsigned long rnd;
 	unsigned long skipped, nevents;
 	/* what the core sees */
@@ -90,13 +106,56 @@ struct ECN {
 	int hn, hnext, hdir, hcount;
 	char hchat[DC_SNOW];
 	QE out;			/* the event poll() last gave: its text lives here */
+	/* a guild's permissions fetched again (a role or the bot's own roles changed): which guild, which call */
+	struct { int on, gi, phase; } pr;
+	DC_GP pgp;		/* what the refresh builds */
 	/* a message to send (one at a time), and the ids of the last ones sent */
-	struct { int on, tries; char chat[DC_SNOW], reply[DC_SNOW]; char *json; } snd;
+	struct {
+		int on, tries;
+		char chat[DC_SNOW], reply[DC_SNOW];
+		char *json;		/* the body (a text's JSON, or a photo's multipart) */
+		long len;		/* its length once whole */
+		char ctype[72];		/* "" : JSON */
+		/* a photo: read from the file into the body a chunk a turn */
+		char path[200];
+		long hl, fsize, fpos;
+	} snd;
+	/* photos asked for (get_photo), and the one fetched, held until the core has had it */
+	struct { int n, phase; struct { char chat[DC_SNOW], msg[DC_SNOW]; int big; } w[PW_N]; } ph;
+	DC_PHOTO pinfo;
+	SBUF pbody;
+	int pfree;
 	char sent[SENT_N][DC_SNOW];
 	int sent_i;
+	char seen[SEEN_N][DC_SNOW];
+	int seen_i, seen_n;
 };
 
+static int seen_has(void *u, const char *id)
+{
+	ECN *n = u;
+	int i;
+	for (i = 0; i < n->seen_n; i++)
+		if (!strcmp(n->seen[i], id))
+			return 1;
+	return 0;
+}
+
+static void seen_add(ECN *n, const char *id)
+{
+	if (!id[0] || seen_has(n, id))
+		return;
+	dc_copy(n->seen[n->seen_i], DC_SNOW, id);
+	n->seen_i = (n->seen_i + 1) % SEEN_N;
+	if (n->seen_n < SEEN_N)
+		n->seen_n++;
+}
+
 static void snd_free(ECN *n);
+static void pbody_free(ECN *n);
+static void photo_run(ECN *n);
+static void pbody_free(ECN *n);
+static void photo_run(ECN *n);
 static void send_run(ECN *n);
 
 static void dlog(ECN *n, const char *fmt, ...)
@@ -224,12 +283,24 @@ static int64_t snow_time(const char *id)
 static void take_channel(ECN *n, JS *j, int guild)
 {
 	char key[24], id[DC_SNOW], name[48], parent[DC_SNOW], last[DC_SNOW], gid[DC_SNOW];
-	int type = -1;
+	int type = -1, ow_known = 0, can = 1;
 	CHAN *c;
 	id[0] = name[0] = parent[0] = last[0] = gid[0] = 0;
 	if (js_peek(j) != '{') {
 		js_skip(j);
 		return;
+	}
+	if (guild < 0) {		/* (a channel event: its guild first, as the overwrites need its roles) */
+		JS pre = *j;
+		js_obj(&pre);
+		while (js_key(&pre, key, sizeof key)) {
+			if (!strcmp(key, "guild_id")) {
+				js_str(&pre, gid, sizeof gid);
+				break;
+			}
+			js_skip(&pre);
+		}
+		guild = gid[0] ? find_gd(n, gid) : -1;
 	}
 	js_obj(j);
 	while (js_key(j, key, sizeof key)) {
@@ -245,7 +316,10 @@ static void take_channel(ECN *n, JS *j, int guild)
 			js_str(j, last, sizeof last);
 		else if (!strcmp(key, "guild_id"))
 			js_str(j, gid, sizeof gid);
-		else
+		else if (!strcmp(key, "permission_overwrites") && guild >= 0 && n->gd[guild].gp.known) {
+			can = dc_can_send(&n->gd[guild].gp, dc_overwrites(j, &n->gd[guild].gp, n->my_id));
+			ow_known = 1;
+		} else
 			js_skip(j);
 	}
 	if (j->bad || !id[0])
@@ -282,6 +356,15 @@ static void take_channel(ECN *n, JS *j, int guild)
 	c->guild = (unsigned char)guild;
 	if (!c->time)
 		c->time = snow_time(last);
+	if (guild >= 0 && n->gd[guild].gp.known) {
+		/* the roles and the overwrites say (a channel without overwrites: the guild's base alone); a 403 learned
+		   before is forgotten when they say yes now */
+		if (!ow_known)
+			can = dc_can_send(&n->gd[guild].gp, n->gd[guild].gp.base);
+		c->noperm = !can;
+		if (can)
+			c->nowrite = 0;
+	}
 	c->dirty = 1;
 }
 
@@ -315,6 +398,11 @@ static void guild_create(ECN *n, JS *d)
 	}
 	dc_copy(n->gd[g].name, (int)sizeof n->gd[g].name, name);
 	dc_cut8(n->gd[g].name, sizeof n->gd[g].name);
+	dc_guild_perms(d, n->my_id, &n->gd[g].gp);	/* (before the channels: their overwrites need it) */
+	n->gd[g].refresh = 0;
+	dlog(n, "guild permissions %s", n->gd[g].gp.known ? (n->gd[g].gp.all ? "known, all" : "known") : "not known");
+	if (!n->gd[g].gp.known && n->gd[g].gp.gid[0])
+		n->gd[g].refresh = 1;	/* (the event did not carry the bot's member: asked for) */
 	/* its channels (second pass: the order of a guild's keys is not promised) */
 	j = *d;
 	js_obj(&j);
@@ -339,8 +427,9 @@ static void make_row(ECN *n, CHAN *c, ECN_CHAT *r)
 	r->time = c->time;
 	r->unread = c->unread;
 	dc_copy(r->preview, (int)sizeof r->preview, c->preview);
-	/* writable until Discord says 403 for it (no input line then) */
-	r->flags = c->nowrite ? ECN_CHAT_READONLY : 0;
+	/* writable unless the guild's roles and the channel's overwrites say no, or Discord said 403 for it (no
+	   input line then) */
+	r->flags = c->nowrite || c->noperm ? ECN_CHAT_READONLY : 0;
 	if (c->guild == DM) {
 		dc_copy(r->title, (int)sizeof r->title, c->name[0] ? c->name : "Direct message");
 	} else {
@@ -373,6 +462,9 @@ static void gw_drop(ECN *n)
 	}
 	n->got_hello = 0;
 	n->ident_kind = 0;
+	dcz_free(n->z);
+	n->z = 0;
+	n->zlen = 0;
 }
 
 /* the link is lost: back off, then connect again (resume where the session allows) */
@@ -391,7 +483,7 @@ static void reconnect(ECN *n, int resume, const char *why)
 
 static void open_gateway(ECN *n)
 {
-	char err[160], host[80], path[48];
+	char err[160], host[80], path[64];
 	CONN *c;
 	if (n->can_resume && n->session[0]) {
 		/* resume_gateway_url: as READY gave it (set in gw_host) */
@@ -410,12 +502,16 @@ static void open_gateway(ECN *n)
 	}
 	c->timeout_ms = 20000;
 	n->c = c;
-	ws_init(&n->ws, n->gwbuf, GWBUF, WS_SKIP_BIG);
+	if (n->zon && !n->zoff && n->zin && (n->z = dcz_new()) != 0)
+		ws_init(&n->ws, (char *)n->zin, ZIN, WS_SKIP_BIG);
+	else
+		ws_init(&n->ws, n->gwbuf, GWBUF, WS_SKIP_BIG);
+	n->zlen = 0;
 	if (n->gw_port && !((n->gw_tls && n->gw_port == 443) || (!n->gw_tls && n->gw_port == 80)))
 		snprintf(host, sizeof host, "%s:%u", n->gw_host, n->gw_port);
 	else
 		dc_copy(host, (int)sizeof host, n->gw_host);
-	snprintf(path, sizeof path, "/?v=10&encoding=json");
+	snprintf(path, sizeof path, n->z ? "/?v=10&encoding=json&compress=zlib-stream" : "/?v=10&encoding=json");
 	if (!ws_start(&n->ws, c, host, path, 0)) {
 		dlog(n, "gateway upgrade failed");
 		reconnect(n, n->can_resume, "upgrade");
@@ -475,7 +571,7 @@ static void on_message_create(ECN *n, JS *d, int update, int from_rest)
 	CHAN *c;
 	char *text = n->tmp;
 	QE *e;
-	if (!dc_message(d, &m, text, DC_TEXT, n->my_id, &x))
+	if (!dc_message_q(d, &m, text, DC_TEXT, n->my_id, &x, seen_has, n))
 		return;
 	if (update && !(m.flags & ECN_MSG_EDITED))
 		return;			/* (an embed resolved, a pin: nothing to show) */
@@ -515,6 +611,7 @@ static void on_message_create(ECN *n, JS *d, int update, int from_rest)
 		e = qpush(n);
 		if (!e)
 			return;
+		seen_add(n, m.id);
 		e->ev.type = ECN_EV_MESSAGE;
 		e->ev.msg = m;
 		memcpy(e->text, text, strlen(text) + 1);
@@ -597,6 +694,9 @@ static void on_ready(ECN *n, JS *d)
 		n->gw_tls = n->gw_def_tls;
 	}
 	n->can_resume = n->session[0] != 0;
+	n->resume_fail = 0;
+	if (n->ready_seen && n->open_chat[0])
+		n->refill = 1;		/* a session anew after one lost: what came meanwhile is asked for again */
 	if (!n->ready_seen) {
 		n->ready_seen = 1;
 		if ((e = qpush(n)) != 0) {
@@ -608,12 +708,74 @@ static void on_ready(ECN *n, JS *d)
 	dlog(n, "ready");
 }
 
+/* a role of a guild changed (GUILD_ROLE_UPDATE's role, GUILD_ROLE_DELETE's role_id): if it is @everyone's or one of
+   the bot's, the guild's permissions are fetched again */
+static void role_event(ECN *n, JS *d)
+{
+	char key[16], gid[DC_SNOW], rid[DC_SNOW];
+	int g, i, mine = 0;
+	gid[0] = rid[0] = 0;
+	if (js_peek(d) != '{')
+		return;
+	js_obj(d);
+	while (js_key(d, key, sizeof key)) {
+		if (!strcmp(key, "guild_id"))
+			js_str(d, gid, sizeof gid);
+		else if (!strcmp(key, "role_id"))
+			js_str(d, rid, sizeof rid);
+		else if (!strcmp(key, "role") && js_peek(d) == '{') {
+			char k2[8];
+			js_obj(d);
+			while (js_key(d, k2, sizeof k2)) {
+				if (!strcmp(k2, "id"))
+					js_str(d, rid, sizeof rid);
+				else
+					js_skip(d);
+			}
+		} else
+			js_skip(d);
+	}
+	if ((g = find_gd(n, gid)) < 0 || !rid[0])
+		return;
+	if (!n->gd[g].gp.known || !strcmp(rid, gid))
+		mine = 1;
+	for (i = 0; i < n->gd[g].gp.nroles; i++)
+		mine |= n->gd[g].gp.role[i] == dc_low32(rid);
+	if (mine)
+		n->gd[g].refresh = 1;
+}
+
+/* the bot's own member changed (its roles): the permissions are fetched again */
+static void member_event(ECN *n, JS *d)
+{
+	char key[16], gid[DC_SNOW];
+	JS j = *d;
+	DC_GP tmp;
+	int g;
+	gid[0] = 0;
+	memset(&tmp, 0, sizeof tmp);
+	if (js_peek(&j) != '{' || !dc_member_roles(&j, n->my_id, &tmp))
+		return;
+	j = *d;
+	js_obj(&j);
+	while (js_key(&j, key, sizeof key)) {
+		if (!strcmp(key, "guild_id"))
+			js_str(&j, gid, sizeof gid);
+		else
+			js_skip(&j);
+	}
+	if ((g = find_gd(n, gid)) >= 0)
+		n->gd[g].refresh = 1;
+}
+
 static void dispatch(ECN *n, const char *t, JS *d)
 {
 	if (!strcmp(t, "READY"))
 		on_ready(n, d);
-	else if (!strcmp(t, "RESUMED"))
+	else if (!strcmp(t, "RESUMED")) {
+		n->resume_fail = 0;
 		emit_online(n);
+	}
 	else if (!strcmp(t, "GUILD_CREATE"))
 		guild_create(n, d);
 	else if (!strcmp(t, "CHANNEL_CREATE") || !strcmp(t, "CHANNEL_UPDATE")) {
@@ -652,7 +814,11 @@ static void dispatch(ECN *n, const char *t, JS *d)
 		for (i = 0; g >= 0 && i < MAXCH; i++)
 			if (n->ch[i].used && n->ch[i].guild == g)
 				n->ch[i].gone = 1;
-	} else if (!strcmp(t, "MESSAGE_CREATE"))
+	} else if (!strcmp(t, "GUILD_ROLE_UPDATE") || !strcmp(t, "GUILD_ROLE_DELETE"))
+		role_event(n, d);
+	else if (!strcmp(t, "GUILD_MEMBER_UPDATE"))
+		member_event(n, d);
+	else if (!strcmp(t, "MESSAGE_CREATE"))
 		on_message_create(n, d, 0, 0);
 	else if (!strcmp(t, "MESSAGE_UPDATE"))
 		on_message_create(n, d, 1, 0);
@@ -660,8 +826,8 @@ static void dispatch(ECN *n, const char *t, JS *d)
 		on_message_delete(n, d);
 }
 
-/* one gateway message in n->ws.buf */
-static void gw_message(ECN *n)
+/* one gateway message (JSON) at buf */
+static void gw_message(ECN *n, char *buf, long blen)
 {
 	JS j, d;
 	char key[24], t[40];
@@ -669,7 +835,7 @@ static void gw_message(ECN *n)
 	long s = -1;
 	const char *ds = 0;
 	t[0] = 0;
-	js_init(&j, n->ws.buf, n->ws.len);
+	js_init(&j, buf, blen);
 	if (js_peek(&j) != '{')
 		return;
 	js_obj(&j);
@@ -693,7 +859,7 @@ static void gw_message(ECN *n)
 	if (j.bad)
 		return;
 	if (ds)
-		js_init(&d, ds, n->ws.buf + n->ws.len - ds);
+		js_init(&d, ds, buf + blen - ds);
 	else
 		js_init(&d, "null", 4);
 	switch (op) {
@@ -713,9 +879,18 @@ static void gw_message(ECN *n)
 		break;
 	case 9: {		/* INVALID_SESSION: d says whether it can be resumed */
 		int r = js_bool(&d);
-		n->can_resume = r && n->session[0];
+		if (r && n->session[0] && n->have_seq && ++n->resume_fail < 3)
+			n->can_resume = 1;
+		else {			/* not resumable (or refused as resumable three times in a row): a new session */
+			n->can_resume = 0;
+			n->session[0] = 0;
+			n->have_seq = 0;
+			n->resume_fail = 0;
+		}
 		n->ident_kind = n->can_resume ? 2 : 1;
 		n->ident_at = n->h->ms() + 1000 + rnd(n) % 4000;	/* Discord: wait 1 to 5 s */
+		if (n->ident_kind == 1 && n->have_ident && !after(n->ident_at, n->last_ident + 5000))
+			n->ident_at = n->last_ident + 5000;	/* and an IDENTIFY not within 5 s of the last */
 		dlog(n, "invalid session, resumable %d", n->can_resume);
 		break;
 	}
@@ -773,9 +948,65 @@ static void gw_closed(ECN *n, int code)
 	case 4007: case 4009:	/* a bad sequence, a timed-out session: a new one */
 		reconnect(n, 0, "session lost");
 		return;
-	default:
+	case 4002: case 4003: case 4005:	/* our mistake (a payload, an order of calls): start the session over */
+	case 1000: case 1001:	/* Discord closes a session it ends with these: it can't be resumed */
+		reconnect(n, 0, "closed for good");
+		return;
+	case 4008:		/* rate limited: slower */
+		reconnect(n, 1, "rate limited");
+		if (n->backoff < 5000)
+			n->backoff = 5000, n->retry_at = n->h->ms() + 5000;
+		return;
+	default:		/* 4000, 4001, and a link that just dropped (1006): resume */
 		reconnect(n, 1, "closed");
 	}
+}
+
+/* the packed stream is of no use any more: connect again without compression (a lost event that nobody knows
+   the sequence number of can't be resumed past: resume 0 starts a session anew) */
+static void z_fail(ECN *n, int resume, const char *why)
+{
+	n->zoff = 1;
+	ws_close(&n->ws, 4000, "zlib");
+	reconnect(n, resume, why);
+}
+
+/* a message of the zlib stream in the ws buffer: whole when it ends in 00 00 ff ff, else the next message of
+   the socket is read after it (it goes on in the same buffer). 1: the link was dropped */
+static int z_message(ECN *n)
+{
+	long len = n->zlen + n->ws.len, total = 0;
+	int r;
+	if (n->ws.type != WS_BINARY) {
+		z_fail(n, 1, "not a packed message");
+		return 1;
+	}
+	if (len < 4 || memcmp(n->zin + len - 4, "\0\0\xff\xff", 4)) {
+		n->zlen = len;
+		n->ws.buf = (char *)n->zin + len;
+		n->ws.cap = ZIN - len;
+		if (n->ws.cap < 2) {
+			z_fail(n, 0, "a packed message too big for its buffer");
+			return 1;
+		}
+		return 0;
+	}
+	n->zlen = 0;
+	n->ws.buf = (char *)n->zin;
+	n->ws.cap = ZIN;
+	r = dcz_inflate(n->z, n->zin, len, n->gwbuf, GWBUF - 1, &total);
+	if (r == DCZ_BAD) {
+		z_fail(n, 1, "damaged zlib stream");
+		return 1;
+	}
+	if (r == DCZ_BIG) {
+		n->skipped++;
+		dlog(n, "an event too big for the buffer skipped (%ld bytes)", total);
+		return 0;
+	}
+	n->gwbuf[total] = 0;
+	gw_message(n, n->gwbuf, total);
+	return 0;
 }
 
 static void pump(ECN *n, unsigned ms)
@@ -791,8 +1022,18 @@ static void pump(ECN *n, unsigned ms)
 		if (r == WS_OPENED) {
 			n->state = S_LIVE;
 		} else if (r == WS_MESSAGE) {
-			gw_message(n);
+			if (n->z) {
+				if (z_message(n))
+					return;
+			} else
+				gw_message(n, n->ws.buf, n->ws.len);
+			if (!n->c)	/* (RECONNECT: the link was dropped by the message) */
+				return;
 		} else if (r == WS_SKIPPED) {
+			if (n->z) {	/* a packed message lost: the stream can't go on */
+				z_fail(n, 0, "a packed message too big for its buffer");
+				return;
+			}
 			n->skipped++;
 			dlog(n, "an event too big for the buffer skipped (%lu bytes)", n->ws.skipped);
 		} else if (r == WS_CLOSED) {
@@ -909,6 +1150,78 @@ static int hist_run(ECN *n)
 	return 1;
 }
 
+/* ---- a guild's permissions fetched again: the bot's member, the roles, the channels (one call a turn) ---- */
+
+static void perm_run(ECN *n)
+{
+	char path[96], err[160];
+	long wait = 0;
+	int st;
+	SBUF b;
+	GUILD *g;
+	JS j;
+	if (!n->pr.on) {
+		int i;
+		for (i = 0; i < n->ngd && !n->gd[i].refresh; i++)
+			;
+		if (i == n->ngd)
+			return;
+		n->pr.on = 1;
+		n->pr.gi = i;
+		n->pr.phase = 0;
+		n->pgp = n->gd[i].gp;
+		n->pgp.nroles = n->pgp.have_member = n->pgp.have_roles = n->pgp.known = n->pgp.all = 0;
+		if (n->pgp.owner)
+			n->pgp.have_member = n->pgp.have_roles = 1, n->pgp.base = 0xffffffffu;
+	}
+	g = &n->gd[n->pr.gi];
+	if (n->pr.phase == 0 && n->pgp.owner)
+		n->pr.phase = 2;
+	snprintf(path, sizeof path, n->pr.phase == 0 ? "/guilds/%s/members/%s" : n->pr.phase == 1 ? "/guilds/%s/roles" : "/guilds/%s/channels",
+		 g->id, n->my_id);
+	sb_init(&b);
+	err[0] = 0;
+	st = dc_rest_get(&n->rest, n->h->ms(), path, &b, HIST_BODY, &wait, err, sizeof err);
+	if (st == DC_REST_DEFER || st == 429) {
+		sb_free(&b);
+		return;			/* (asked again next turn: the rate limit holds it) */
+	}
+	js_init(&j, b.s ? b.s : "", b.len);
+	if (st != 200) {
+		dlog(n, "permissions: answer %d", st);
+		g->refresh = 0;
+		n->pr.on = 0;
+	} else if (n->pr.phase == 0) {
+		if (!dc_member_roles(&j, n->my_id, &n->pgp)) {
+			dlog(n, "permissions: no member answer");
+			g->refresh = 0;
+			n->pr.on = 0;
+		} else
+			n->pr.phase = 1;
+	} else if (n->pr.phase == 1) {
+		dc_roles_base(&j, &n->pgp);
+		dc_guild_done(&n->pgp);
+		if (!n->pgp.known) {
+			dlog(n, "permissions: no roles answer");
+			g->refresh = 0;
+			n->pr.on = 0;
+		} else
+			n->pr.phase = 2;
+	} else {
+		dc_guild_done(&n->pgp);
+		g->gp = n->pgp;
+		if (js_peek(&j) == '[') {
+			js_arr(&j);
+			while (js_item(&j))
+				take_channel(n, &j, n->pr.gi);
+		}
+		dlog(n, "permissions fetched again: %s", g->gp.all ? "all" : "known");
+		g->refresh = 0;
+		n->pr.on = 0;
+	}
+	sb_free(&b);
+}
+
 /* ---- the calls ---- */
 
 static ECN *dc_create(const ECN_HOST *host)
@@ -921,6 +1234,7 @@ static ECN *dc_create(const ECN_HOST *host)
 		free(n);
 		return 0;
 	}
+	n->zin = malloc((size_t)ZIN);	/* (no memory for it: no compression) */
 	n->h = host;
 	n->rnd = host->ms() * 2654435761UL + 12345;
 	if (!n->rnd)
@@ -935,10 +1249,12 @@ static void dc_destroy(ECN *n)
 		return;
 	gw_drop(n);
 	snd_free(n);
+	pbody_free(n);
 	sb_free(&n->hbody);
 	memset(n->token, 0, sizeof n->token);
 	memset(n->rest.auth, 0, sizeof n->rest.auth);
 	free(n->gwbuf);
+	free(n->zin);
 	free(n);
 }
 
@@ -979,6 +1295,10 @@ static void configure(ECN *n)
 		n->gw_def_tls = 1;
 	}
 	n->gw_tls = n->gw_def_tls;
+	{
+		const char *z = n->h->setting ? n->h->setting("compress") : 0;
+		n->zon = !(z && z[0] == '0');	/* on, unless the setting says 0 */
+	}
 }
 
 static int dc_start(ECN *n)
@@ -1027,21 +1347,38 @@ static void dc_step(ECN *n, unsigned ms)
 	default:
 		break;
 	}
+	if (n->refill && n->state == S_LIVE && n->open_chat[0] && !n->hist.on && !n->hn && !n->hbody.s) {
+		n->refill = 0;
+		n->hist.on = 1;		/* the open chat's newest page again: the core takes a message it has as a change */
+		dc_copy(n->hist.chat, (int)sizeof n->hist.chat, n->open_chat);
+		n->hist.before[0] = 0;
+		n->hist.count = 30;
+		n->hist.dir = ECN_PAGE_NEWEST;
+		dlog(n, "a new session: the open chat's messages asked for again");
+	}
 	if (n->snd.on && n->token[0] && n->qn < QN - 2)
 		send_run(n);
 	else if (n->hist.on && n->token[0] && n->qn < QN - 1)
 		hist_run(n);
+	else if (n->state == S_LIVE && n->token[0] && n->ph.n && !n->pbody.s)
+		photo_run(n);
+	else if (n->state == S_LIVE && n->token[0] && n->my_id[0])
+		perm_run(n);
 }
 
 static int dc_poll(ECN *n, ECN_EVENT *ev)
 {
 	int i;
+	if (n->pfree)			/* the photo given last time is the core's no more */
+		pbody_free(n);
 	if (n->qn) {
 		n->out = n->q[n->qhead];
 		n->qhead = (n->qhead + 1) % QN;
 		n->qn--;
 		if (n->out.ev.type == ECN_EV_MESSAGE)
 			n->out.ev.msg.text = n->out.text;
+		if (n->out.ev.type == ECN_EV_PHOTO && n->out.ev.data)
+			n->pfree = 1;
 		*ev = n->out.ev;
 		return 1;
 	}
@@ -1053,7 +1390,8 @@ static int dc_poll(ECN *n, ECN_EVENT *ev)
 			ECN_MSG *m = &ev->msg;
 			long off = n->hoff[n->hnext--];
 			js_init(&j, n->hbody.s + off, n->hbody.len - off);
-			if (dc_message(&j, m, n->out.text, DC_TEXT, n->my_id, 0) && !strcmp(m->chat, n->hchat)) {
+			if (dc_message_q(&j, m, n->out.text, DC_TEXT, n->my_id, 0, seen_has, n) && !strcmp(m->chat, n->hchat)) {
+				seen_add(n, m->id);
 				ev->type = ECN_EV_MESSAGE;
 				return 1;
 			}
@@ -1163,7 +1501,10 @@ static int dc_open(ECN *n, const char *chat, const char *before, int count)
 		return ECN_E_STATE;
 	if (strlen(chat) >= DC_SNOW || (before && strlen(before) >= DC_SNOW))
 		return ECN_E_STATE;
+	if (!before || !before[0])		/* a chat opened (its newest page): the core starts over with it */
+		n->seen_n = n->seen_i = 0;
 	if (strcmp(n->open_chat, chat)) {		/* another chat: what was on its way out is dropped */
+		n->seen_n = n->seen_i = 0;
 		sb_free(&n->hbody);
 		memset(&n->hbody, 0, sizeof n->hbody);
 		n->hn = 0;
@@ -1211,6 +1552,13 @@ static void snd_free(ECN *n)
 	memset(&n->snd, 0, sizeof n->snd);
 }
 
+static void pbody_free(ECN *n)
+{
+	sb_free(&n->pbody);
+	memset(&n->pbody, 0, sizeof n->pbody);
+	n->pfree = 0;
+}
+
 /* the send waits for step(): the POST is made there, with the rate limits */
 static int dc_send_text(ECN *n, const char *chat, const char *reply_to, const char *utf8)
 {
@@ -1227,7 +1575,7 @@ static int dc_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 	c = find_ch(n, chat);
 	if (!c || !all_digits(chat) || !utf8)
 		return ECN_E_STATE;
-	if (c->nowrite) {
+	if (c->nowrite || c->noperm) {
 		status(n, "Discord: the bot may not post in this channel");
 		return ECN_E_NOTSUP;
 	}
@@ -1265,6 +1613,9 @@ static int dc_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 	js[k++] = '}';
 	js[k] = 0;
 	n->snd.json = js;
+	n->snd.len = k;
+	n->snd.ctype[0] = 0;
+	n->snd.fsize = n->snd.fpos = 0;
 	n->snd.on = 1;
 	n->snd.tries = 0;
 	dc_copy(n->snd.chat, (int)sizeof n->snd.chat, chat);
@@ -1278,10 +1629,30 @@ static void send_run(ECN *n)
 	int st;
 	SBUF b;
 	CHAN *c;
+	if (n->snd.fpos < n->snd.fsize) {	/* a photo: the next chunk of its file into the body */
+		long want = n->snd.fsize - n->snd.fpos, got;
+		if (want > SEND_CHUNK)
+			want = SEND_CHUNK;
+		got = n->h->file_read(n->snd.path, n->snd.fpos, n->snd.json + n->snd.hl + n->snd.fpos, want);
+		if (got <= 0) {
+			dlog(n, "photo: the file could not be read");
+			status(n, "Discord: the photo could not be read from the disk");
+			snd_free(n);
+			return;
+		}
+		n->snd.fpos += got;
+		if (n->snd.fpos == n->snd.fsize) {	/* whole: the multipart's end after it */
+			const char *end = n->snd.ctype + strlen("multipart/form-data; boundary=");
+			n->snd.len = n->snd.hl + n->snd.fsize +
+				     snprintf(n->snd.json + n->snd.hl + n->snd.fsize, 80, "\r\n--%s--\r\n", end);
+		}
+		return;
+	}
 	sb_init(&b);
 	err[0] = 0;
 	snprintf(path, sizeof path, "/channels/%s/messages", n->snd.chat);
-	st = dc_rest_post(&n->rest, n->h->ms(), path, n->snd.json, &b, HIST_BODY, &wait, err, sizeof err);
+	st = dc_rest_post_bin(&n->rest, n->h->ms(), path, n->snd.json, n->snd.len, n->snd.ctype[0] ? n->snd.ctype : 0, &b, HIST_BODY,
+			      &wait, err, sizeof err);
 	if (st == DC_REST_DEFER) {
 		sb_free(&b);
 		return;
@@ -1320,6 +1691,9 @@ static void send_run(ECN *n)
 			c->dirty = 1;
 		}
 		status(n, "Discord: the bot may not post in this channel");
+	} else if (st == 413) {
+		dlog(n, "send refused: 413");
+		status(n, "Discord: that is too big to send");
 	} else {
 		dlog(n, "send refused: %d", st);
 		snprintf(m, sizeof m, "Discord answered %d: the message was not sent", st);
@@ -1329,31 +1703,336 @@ static void send_run(ECN *n)
 	snd_free(n);
 }
 
-static int dc_get_photo(ECN *n, const char *chat, const char *msg, int big)
+/* ---- photos: fetched through the media proxy as a small JPEG, else as they are; sent as a multipart upload ---- */
+
+static int digits_ok(const char *s)
 {
-	(void)n; (void)chat; (void)msg; (void)big;
-	return ECN_E_NOTSUP;
+	return s && all_digits(s);
 }
 
+/* a url the adapter may fetch without a token: Discord's CDN and media proxy, or (a stand-in) the stand-in itself */
+static int url_ok(ECN *n, const char *u)
+{
+	static const char *const ok[] = { "discordapp.com", "discordapp.net", "discord.com", "discordapp.com", 0 };
+	const char *h, *e;
+	size_t hl;
+	int i;
+	if (!n->rest.tls) {
+		size_t k = strlen(n->rest.host);
+		return !strncmp(u, "http://", 7) && !strncmp(u + 7, n->rest.host, k) && (u[7 + k] == ':' || u[7 + k] == '/');
+	}
+	if (strncmp(u, "https://", 8))
+		return 0;
+	h = u + 8;
+	for (e = h; *e && *e != '/' && *e != ':' && *e != '?' && *e != '@'; e++)
+		;
+	if (*e == '@' || e == h)
+		return 0;
+	hl = (size_t)(e - h);
+	for (i = 0; ok[i]; i++) {
+		size_t k = strlen(ok[i]);
+		if (hl == k && !strncmp(h, ok[i], k))
+			return 1;
+		if (hl > k + 1 && h[hl - k - 1] == '.' && !strncmp(h + hl - k, ok[i], k))
+			return 1;
+	}
+	return 0;
+}
+
+static int is_image_bytes(const char *s, long n)
+{
+	const unsigned char *u = (const unsigned char *)s;
+	if (n < 12 || !s)
+		return 0;
+	return (u[0] == 0xff && u[1] == 0xd8 && u[2] == 0xff) || !memcmp(u, "\x89PNG", 4) || !memcmp(u, "GIF8", 4) ||
+	       (!memcmp(u, "RIFF", 4) && !memcmp(u + 8, "WEBP", 4));
+}
+
+static void photo_done(ECN *n, const char *why)
+{
+	QE *e = qpush(n);
+	if (e) {
+		e->ev.type = ECN_EV_PHOTO;
+		dc_copy(e->ev.msg.chat, (int)sizeof e->ev.msg.chat, n->ph.w[0].chat);
+		dc_copy(e->ev.msg.id, (int)sizeof e->ev.msg.id, n->ph.w[0].msg);
+		e->ev.code = n->ph.w[0].big;
+		if (why) {
+			dc_copy(e->ev.text, (int)sizeof e->ev.text, why);
+		} else {
+			e->ev.msg.photo_w = n->pinfo.w;
+			e->ev.msg.photo_h = n->pinfo.h;
+			e->ev.data = (const unsigned char *)n->pbody.s;
+			e->ev.len = n->pbody.len;
+		}
+	}
+	if (why || !e)
+		pbody_free(n);
+	memmove(&n->ph.w[0], &n->ph.w[1], (size_t)(PW_N - 1) * sizeof n->ph.w[0]);
+	n->ph.n--;
+	n->ph.phase = 0;
+}
+
+/* one call a turn: the message (for a fresh url: Discord's expire), then the picture */
+static void photo_run(ECN *n)
+{
+	char url[640], err[160];
+	long wait = 0;
+	int st;
+	if (!n->ph.n || n->pbody.s || n->qn > QN - 2)
+		return;
+	if (n->ph.phase == 0) {
+		char path[96];
+		SBUF b;
+		JS j;
+		sb_init(&b);
+		err[0] = 0;
+		snprintf(path, sizeof path, "/channels/%s/messages/%s", n->ph.w[0].chat, n->ph.w[0].msg);
+		st = dc_rest_get(&n->rest, n->h->ms(), path, &b, 64 * 1024L, &wait, err, sizeof err);
+		if (st == DC_REST_DEFER || st == 429) {
+			sb_free(&b);
+			return;
+		}
+		js_init(&j, b.s ? b.s : "", b.len);
+		if (st != 200 || !dc_photo(&j, &n->pinfo) || !n->pinfo.found) {
+			dlog(n, "photo: the message gave %d%s", st, st == 200 ? ", no picture" : "");
+			sb_free(&b);
+			photo_done(n, st == 200 ? "That message has no picture" : "The photo's message could not be fetched");
+			return;
+		}
+		sb_free(&b);
+		n->ph.phase = 1;
+		return;
+	}
+	/* phase 1: the media proxy's JPEG at the size shown; phase 2: the original, if it is a picture the window shows
+	   and not too big */
+	{
+		DC_PHOTO *p = &n->pinfo;
+		int phase = n->ph.phase, big = n->ph.w[0].big;
+		const char *src = phase == 1 ? p->proxy : p->url;
+		long mw = big ? 1600 : 640, mh = big ? 1200 : 480, tw = p->w, th = p->h;
+		if (phase == 1 && (!p->proxy[0] || !url_ok(n, p->proxy)))
+			src = 0;
+		if (phase == 2 && (!url_ok(n, p->url) || p->size > PHOTO_MAX || !dc_is_image(p->type, "x.jpg") ||
+				   strstr(p->type, "webp")))
+			src = 0;
+		if (!src) {
+			if (phase == 1) {
+				n->ph.phase = 2;
+				return;
+			}
+			photo_done(n, p->size > PHOTO_MAX ? "The photo is too big to fetch" : "The photo could not be fetched");
+			return;
+		}
+		if (phase == 1) {
+			long k;
+			if (tw > mw)
+				th = th * mw / tw, tw = mw;
+			if (th > mh)
+				tw = tw * mh / th, th = mh;
+			if (tw < 1)
+				tw = 1;
+			if (th < 1)
+				th = 1;
+			k = snprintf(url, sizeof url, "%s", src);
+			if (k > 0 && k < (long)sizeof url - 60) {
+				if (!strchr(url, '?'))
+					url[k++] = '?';
+				else if (url[k - 1] != '&')
+					url[k++] = '&';
+				snprintf(url + k, sizeof url - (size_t)k, "format=jpeg&width=%ld&height=%ld", tw, th);
+			} else
+				url[0] = 0;
+		} else
+			snprintf(url, sizeof url, "%s", src);
+		if (!url[0]) {
+			n->ph.phase = phase == 1 ? 2 : 3;
+			if (phase == 2)
+				photo_done(n, "The photo could not be fetched");
+			return;
+		}
+		pbody_free(n);
+		sb_init(&n->pbody);
+		err[0] = 0;
+		st = dc_rest_fetch(&n->rest, url, &n->pbody, PHOTO_MAX, err, sizeof err);
+		memset(url, 0, sizeof url);
+		if (st == 200 && is_image_bytes(n->pbody.s, n->pbody.len)) {
+			dlog(n, "photo: %ld bytes, %s", n->pbody.len, phase == 1 ? "from the proxy" : "as it was");
+			photo_done(n, 0);
+			return;
+		}
+		dlog(n, "photo: %s gave %d", phase == 1 ? "the proxy" : "the original", st);
+		pbody_free(n);
+		if (phase == 1)
+			n->ph.phase = 2;
+		else
+			photo_done(n, "The photo could not be fetched");
+	}
+}
+
+static int dc_get_photo(ECN *n, const char *chat, const char *msg, int big)
+{
+	int i;
+	if (n->state != S_LIVE || !n->token[0])
+		return ECN_E_STATE;
+	if (!digits_ok(chat) || !digits_ok(msg))
+		return ECN_E_STATE;
+	for (i = 0; i < n->ph.n; i++)
+		if (!strcmp(n->ph.w[i].msg, msg) && n->ph.w[i].big == (big != 0))
+			return ECN_OK;		/* (asked already) */
+	if (n->ph.n == PW_N) {			/* the newest wishes are kept */
+		memmove(&n->ph.w[0], &n->ph.w[1], (size_t)(PW_N - 1) * sizeof n->ph.w[0]);
+		n->ph.n--;
+		n->ph.phase = 0;
+	}
+	dc_copy(n->ph.w[n->ph.n].chat, DC_SNOW, chat);
+	dc_copy(n->ph.w[n->ph.n].msg, DC_SNOW, msg);
+	n->ph.w[n->ph.n].big = big != 0;
+	n->ph.n++;
+	return ECN_OK;
+}
+
+static void *dc_take_data(ECN *n, const ECN_EVENT *ev)
+{
+	if (!ev || ev->type != ECN_EV_PHOTO || !ev->data || ev->data != (const unsigned char *)n->pbody.s)
+		return 0;
+	n->pfree = 0;
+	return sb_steal(&n->pbody);		/* (malloc's: free_data frees it) */
+}
+
+static void dc_free_data(void *data)
+{
+	free(data);
+}
+
+/* a file name for a multipart header: its last part, in characters that need no quoting */
+static void upload_name(const char *path, char *out, int n)
+{
+	const char *b = path, *p;
+	int k = 0;
+	for (p = path; *p; p++)
+		if (*p == '\\' || *p == '/' || *p == ':')
+			b = p + 1;
+	for (; *b && k < n - 1 && k < 60; b++)
+		out[k++] = (*b >= '0' && *b <= '9') || (*b >= 'a' && *b <= 'z') || (*b >= 'A' && *b <= 'Z') || *b == '.' || *b == '-' ||
+			   *b == '_' ? *b : '_';
+	out[k] = 0;
+	if (!k)
+		snprintf(out, (size_t)n, "photo");
+}
+
+/* name ends in ext (lower case), whatever the case of its letters */
+static int ext_is(const char *name, const char *ext)
+{
+	size_t a = strlen(name), b = strlen(ext), i;
+	if (a < b)
+		return 0;
+	for (i = 0; i < b; i++)
+		if ((name[a - b + i] | 0x20) != ext[i])
+			return 0;
+	return 1;
+}
+
+static const char *upload_mime(const char *name)
+{
+	if (ext_is(name, ".png"))
+		return "image/png";
+	if (ext_is(name, ".jpg") || ext_is(name, ".jpeg"))
+		return "image/jpeg";
+	if (ext_is(name, ".gif"))
+		return "image/gif";
+	if (ext_is(name, ".webp"))
+		return "image/webp";
+	return "application/octet-stream";
+}
+
+/* a photo from a file with a caption: the multipart body is made whole in memory (its file read a chunk a turn by
+   step), then one POST */
 static int dc_send_photo(ECN *n, const char *chat, const char *path, const char *caption)
 {
-	(void)n; (void)chat; (void)path; (void)caption;
-	return ECN_E_NOTSUP;
+	static const char *const boundary = "EChat7d1c0f3a9b";
+	char name[64], head1[160];
+	const char *p;
+	char *body;
+	long size, chars = 0, cap, k;
+	CHAN *c;
+	if (n->state != S_LIVE || !n->token[0])
+		return ECN_E_STATE;
+	if (n->snd.on)
+		return ECN_E_NOTYET;
+	c = find_ch(n, chat);
+	if (!c || !all_digits(chat) || !path || !n->h->file_size || !n->h->file_read)
+		return ECN_E_STATE;
+	if (c->nowrite || c->noperm) {
+		status(n, "Discord: the bot may not post in this channel");
+		return ECN_E_NOTSUP;
+	}
+	if (!caption)
+		caption = "";
+	for (p = caption; *p; p++)
+		chars += ((unsigned char)*p & 0xC0) != 0x80;
+	if (chars > MSG_CHARS) {
+		char m[96];
+		snprintf(m, sizeof m, "Too long for Discord: %ld characters, 2000 at most", chars);
+		status(n, m);
+		return ECN_E_NOTSUP;
+	}
+	size = n->h->file_size(path);
+	if (size <= 0) {
+		status(n, "Discord: the photo could not be read from the disk");
+		return ECN_E_STATE;
+	}
+	if (size > SEND_MAX) {
+		char m[96];
+		snprintf(m, sizeof m, "Too big for EChat's Discord: %ld KB, %ld KB at most", (size + 1023) / 1024, SEND_MAX / 1024);
+		status(n, m);
+		return ECN_E_NOTSUP;
+	}
+	upload_name(path, name, (int)sizeof name);
+	cap = (long)strlen(caption) * 6 + 700 + size + 100;
+	body = malloc((size_t)cap);
+	if (!body)
+		return ECN_E_MEMORY;
+	snprintf(head1, sizeof head1, "--%s\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n",
+		 boundary);
+	k = (long)strlen(head1);
+	memcpy(body, head1, (size_t)k);
+	k += snprintf(body + k, (size_t)(cap - k), "{\"allowed_mentions\":{\"parse\":[]},\"attachments\":[{\"id\":0,\"filename\":\"%s\"}],\"content\":", name);
+	k = js_put8(body, (int)k, (int)(cap - 400), caption);
+	if (k < 0) {
+		free(body);
+		return ECN_E_MEMORY;
+	}
+	k += snprintf(body + k, (size_t)(cap - k),
+		      "}\r\n--%s\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"%s\"\r\nContent-Type: %s\r\n\r\n",
+		      boundary, name, upload_mime(name));
+	snd_free(n);
+	n->snd.json = body;
+	n->snd.hl = k;
+	n->snd.fsize = size;
+	n->snd.fpos = 0;
+	n->snd.len = 0;
+	snprintf(n->snd.ctype, sizeof n->snd.ctype, "multipart/form-data; boundary=%s", boundary);
+	dc_copy(n->snd.path, (int)sizeof n->snd.path, path);
+	dc_copy(n->snd.chat, (int)sizeof n->snd.chat, chat);
+	n->snd.on = 1;
+	n->snd.tries = 0;
+	return ECN_OK;
 }
 
 static void dc_stop(ECN *n)
 {
 	n->hist.on = 0;
+	n->ph.n = n->ph.phase = 0;
 }
 
 const ECN_NET ecn_discord = {
 	"discord", "Discord",
 	"An unofficial client that uses Discord's bot API.",
-	ECN_CAP_DIRECT | ECN_CAP_GROUPS,
+	ECN_CAP_DIRECT | ECN_CAP_GROUPS | ECN_CAP_PHOTOS | ECN_CAP_SEND_PHOTOS | ECN_CAP_REPLY,
 	dc_create, dc_destroy, dc_start, dc_step, dc_poll, dc_sign_in, dc_sign_out,
 	dc_list, dc_open, dc_mark_read, dc_send_text, dc_get_photo, dc_send_photo, dc_stop,
 	0,			/* set_chat */
 	0,			/* key_file: the token is the one secret, asked as ECN_ASK_TOKEN */
-	0, 0,			/* take_data, free_data */
+	dc_take_data, dc_free_data,
 	0, 0, 0, 0, 0, 0, 0	/* open_newer, ad, leave, delete_chat, resolve, join, search */
 };

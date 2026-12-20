@@ -27,6 +27,174 @@ static int msg(const char *json, ECN_MSG *m, char *text, int cap, DC_MX *x)
 	return dc_message(&j, m, text, cap, "900000000000000001", x);
 }
 
+
+/* a guild object as GUILD_CREATE gives it: owner 5, @everyone (the guild's id 800) with `every`, role 801 with
+   `brole` and role 802 with 8 (administrator, held by nobody here); the bot (900) has the roles in `mroles` */
+static void guild(DC_GP *g, const char *owner, const char *every, const char *brole, const char *mroles, int member)
+{
+	static char js[1024];
+	JS j;
+	snprintf(js, sizeof js,
+		 "{\"id\":\"800\",\"owner_id\":\"%s\",\"members\":[{\"user\":{\"id\":\"1\"},\"roles\":[\"802\"]}%s%s%s],"
+		 "\"roles\":[{\"id\":\"800\",\"permissions\":\"%s\"},{\"id\":\"801\",\"permissions\":\"%s\"},{\"id\":\"802\",\"permissions\":\"8\"}]}",
+		 owner, member ? ",{\"user\":{\"id\":\"900\"},\"roles\":[" : "", member ? mroles : "", member ? "]}" : "", every, brole);
+	js_init(&j, js, (long)strlen(js));
+	dc_guild_perms(&j, "900", g);
+}
+
+static int send_in(const DC_GP *g, const char *ow)
+{
+	JS j;
+	js_init(&j, ow, (long)strlen(ow));
+	return dc_can_send(g, dc_overwrites(&j, g, "900"));
+}
+
+static void perm_tests(void)
+{
+	DC_GP g;
+	const char *view_send = "3072", *view = "1024";
+	/* the guild's side */
+	guild(&g, "5", "1071698660929", "0", "", 1);
+	check(g.known && !g.all && g.nroles == 0 && g.base == (uint32_t)1071698660929ULL, "@everyone's permissions are the base");
+	check(send_in(&g, "[]"), "no overwrites: may send (an @everyone with send)");
+	guild(&g, "5", view, "0", "", 1);
+	check(g.known && !send_in(&g, "[]"), "@everyone with view only: read only");
+	guild(&g, "5", view, "2048", "\"801\"", 1);
+	check(send_in(&g, "[]"), "a role of the bot's with SEND_MESSAGES adds to @everyone's view");
+	guild(&g, "5", view, "2048", "\"802\",\"801\"", 1);
+	check(g.all && send_in(&g, "[{\"id\":\"800\",\"type\":0,\"allow\":\"0\",\"deny\":\"3072\"}]"), "an administrator role: everything, whatever the overwrites");
+	guild(&g, "900", view, "0", "", 1);
+	check(g.all && g.owner, "the owner: everything");
+	guild(&g, "5", view_send, "0", "", 1);
+	check(!g.all && send_in(&g, "[]"), "view and send");
+	check(!send_in(&g, "[{\"id\":\"800\",\"type\":0,\"allow\":\"0\",\"deny\":\"2048\"}]"), "@everyone's overwrite denies SEND: read only");
+	check(!send_in(&g, "[{\"id\":\"800\",\"type\":0,\"allow\":\"0\",\"deny\":\"1024\"}]"), "VIEW_CHANNEL denied: the bot can't use it");
+	check(send_in(&g, "[{\"id\":\"800\",\"type\":0,\"allow\":\"0\",\"deny\":\"64\"}]"), "an overwrite of other bits changes nothing");
+	check(send_in(&g, "[{\"id\":\"1\",\"type\":1,\"allow\":\"0\",\"deny\":\"2048\"},{\"id\":\"77\",\"type\":0,\"allow\":\"0\",\"deny\":\"2048\"}]"),
+	      "overwrites for another member and a role it doesn't have");
+	/* the role overwrite beats @everyone's, the member's beats the roles' */
+	guild(&g, "5", view_send, "0", "\"801\"", 1);
+	check(send_in(&g, "[{\"id\":\"800\",\"type\":0,\"allow\":\"0\",\"deny\":\"2048\"},{\"id\":\"801\",\"type\":0,\"allow\":\"2048\",\"deny\":\"0\"}]"),
+	      "a role's allow beats @everyone's deny");
+	check(!send_in(&g, "[{\"id\":\"801\",\"type\":0,\"allow\":\"2048\",\"deny\":\"0\"},{\"id\":\"900\",\"type\":1,\"allow\":\"0\",\"deny\":\"2048\"}]"),
+	      "the bot's own deny beats its role's allow");
+	check(send_in(&g, "[{\"id\":\"800\",\"type\":0,\"allow\":\"0\",\"deny\":\"2048\"},{\"id\":\"900\",\"type\":1,\"allow\":\"2048\",\"deny\":\"0\"}]"),
+	      "the bot's own allow beats @everyone's deny");
+	/* big permission values and what is not known */
+	guild(&g, "5", "9223372036854775807", "0", "", 1);
+	check(g.known && g.base == 0xffffffffu && g.all, "a 63-bit value keeps its low 32 bits (all set: administrator too)");
+	guild(&g, "5", view_send, "0", "", 0);
+	check(!g.known, "the bot's own member not in the event: not known (the row stays writable until a 403)");
+	{
+		JS j;
+		const char *bad = "{\"id\":\"800\",\"members\":[";
+		js_init(&j, bad, (long)strlen(bad));
+		dc_guild_perms(&j, "900", &g);
+		check(!g.known, "damaged JSON: not known");
+	}
+	/* the answers of the refresh calls */
+	{
+		JS j;
+		const char *mem = "{\"user\":{\"id\":\"900\"},\"roles\":[\"801\"],\"joined_at\":\"x\"}", *other = "{\"user\":{\"id\":\"1\"},\"roles\":[\"801\"]}";
+		const char *roles = "[{\"id\":\"800\",\"permissions\":\"1024\"},{\"id\":\"801\",\"permissions\":\"2048\"},{\"id\":\"803\",\"permissions\":\"8\"}]";
+		memset(&g, 0, sizeof g);
+		snprintf(g.gid, sizeof g.gid, "800");
+		js_init(&j, other, (long)strlen(other));
+		check(!dc_member_roles(&j, "900", &g) && !g.have_member, "a member that is not the bot's is ignored");
+		js_init(&j, mem, (long)strlen(mem));
+		check(dc_member_roles(&j, "900", &g) && g.nroles == 1 && g.have_member, "the bot's member: its roles");
+		js_init(&j, roles, (long)strlen(roles));
+		dc_roles_base(&j, &g);
+		dc_guild_done(&g);
+		check(g.known && !g.all && g.base == 3072, "roles answer: @everyone and the bot's role added (the one it doesn't have not)");
+	}
+}
+
+static int known_only_a(void *u, const char *id) { (void)u; return !strcmp(id, "600000000000000002"); }
+
+static void reply_tests(void)
+{
+	static const char *const reply =
+		"{\"id\":\"600000000000000003\",\"channel_id\":\"7\",\"type\":19,\"content\":\"Yes, it is rock solid.\","
+		"\"author\":{\"id\":\"3\",\"username\":\"b\",\"global_name\":\"Blitter Bob\"},\"timestamp\":\"2026-01-01T00:02:00+00:00\","
+		"\"message_reference\":{\"message_id\":\"600000000000000002\",\"channel_id\":\"7\"},"
+		"\"referenced_message\":{\"id\":\"600000000000000002\",\"content\":\"Anyone running a Falcon with a CT60?\","
+		"\"author\":{\"id\":\"2\",\"username\":\"s\",\"global_name\":\"ST Tinkerer\"}}}";
+	ECN_MSG m;
+	DC_MX x;
+	char t[DC_TEXT];
+	JS j;
+	js_init(&j, reply, (long)strlen(reply));
+	check(dc_message(&j, &m, t, sizeof t, "900", &x) && !strcmp(m.reply_to, "600000000000000002") && !strcmp(x.reply, m.reply_to),
+	      "a reply: reply_to is the id of the message it answers");
+	check(!strncmp(t, "[re ST Tinkerer: Anyone running", 30) && strstr(t, "\nYes, it is rock solid."), "without a known quote: the line, then the text");
+	js_init(&j, reply, (long)strlen(reply));
+	check(dc_message_q(&j, &m, t, sizeof t, "900", &x, known_only_a, 0) && !strcmp(t, "Yes, it is rock solid.") && !strcmp(m.reply_to, "600000000000000002"),
+	      "the core has the quoted message: reply_to alone, no line");
+	{
+		static const char *const gone =
+			"{\"id\":\"4\",\"channel_id\":\"7\",\"type\":19,\"content\":\"re gone\",\"author\":{\"id\":\"3\",\"username\":\"b\"},"
+			"\"message_reference\":{\"message_id\":\"600000000000000009\"},\"referenced_message\":null}";
+		js_init(&j, gone, (long)strlen(gone));
+		check(dc_message_q(&j, &m, t, sizeof t, "900", &x, known_only_a, 0) && !strcmp(m.reply_to, "600000000000000009") && !strncmp(t, "[re a message]", 14),
+		      "a quoted message that is gone: reply_to, and the line says so");
+	}
+	{
+		static const char *const empty =
+			"{\"id\":\"5\",\"channel_id\":\"7\",\"type\":19,\"content\":\"\",\"author\":{\"id\":\"3\",\"username\":\"b\"},"
+			"\"message_reference\":{\"message_id\":\"600000000000000002\"}}";
+		js_init(&j, empty, (long)strlen(empty));
+		check(dc_message_q(&j, &m, t, sizeof t, "900", &x, known_only_a, 0) && strstr(t, "[no text"), "a reply with nothing else and its quote shown by the core: the empty-message hint");
+	}
+	{
+		static const char *const fwd = "{\"id\":\"6\",\"channel_id\":\"7\",\"type\":0,\"content\":\"plain\",\"author\":{\"id\":\"3\",\"username\":\"b\"}}";
+		js_init(&j, fwd, (long)strlen(fwd));
+		check(dc_message(&j, &m, t, sizeof t, "900", &x) && !m.reply_to[0] && !strcmp(t, "plain"), "no reference: no reply_to");
+	}
+}
+
+static void photo_tests(void)
+{
+	static const char *const pic =
+		"{\"id\":\"11\",\"channel_id\":\"7\",\"type\":0,\"content\":\"Board photo attached.\",\"author\":{\"id\":\"2\",\"username\":\"s\"},"
+		"\"attachments\":[{\"id\":\"1\",\"filename\":\"board.png\",\"size\":12345,\"url\":\"https://cdn.discordapp.com/attachments/1/2/board.png?ex=1&is=2&hm=3&\","
+		"\"proxy_url\":\"https://media.discordapp.net/attachments/1/2/board.png?ex=1&is=2&hm=3&\",\"content_type\":\"image/png\",\"width\":640,\"height\":480},"
+		"{\"id\":\"2\",\"filename\":\"notes.pdf\",\"size\":9,\"url\":\"https://cdn.discordapp.com/x\",\"content_type\":\"application/pdf\"},"
+		"{\"id\":\"3\",\"filename\":\"second.jpg\",\"size\":9,\"url\":\"https://cdn.discordapp.com/y\",\"content_type\":\"image/jpeg\",\"width\":10,\"height\":10}]}";
+	ECN_MSG m;
+	char t[DC_TEXT];
+	JS j;
+	DC_PHOTO p;
+	js_init(&j, pic, (long)strlen(pic));
+	check(dc_message(&j, &m, t, sizeof t, "900", 0) && m.kind == ECN_KIND_PHOTO && m.photo_w == 640 && m.photo_h == 480, "an image attachment: a photo message with its size");
+	check(!strcmp(t, "Board photo attached.\n[notes.pdf]\n[second.jpg]"), "its text is the caption, the other attachments stay lines (one photo a message)");
+	js_init(&j, pic, (long)strlen(pic));
+	check(dc_photo(&j, &p) && p.found && p.w == 640 && p.size == 12345 && !strcmp(p.type, "image/png") &&
+	      !strncmp(p.url, "https://cdn.discordapp.com/attachments/1/2/board.png?ex=1", 56) && !strncmp(p.proxy, "https://media.discordapp.net/", 29),
+	      "dc_photo: the first picture's urls, size and type");
+	{
+		static const char *const nop = "{\"id\":\"12\",\"channel_id\":\"7\",\"content\":\"\",\"author\":{\"id\":\"2\"},"
+			"\"attachments\":[{\"id\":\"2\",\"filename\":\"a.pdf\",\"url\":\"u\",\"content_type\":\"application/pdf\"}]}";
+		js_init(&j, nop, (long)strlen(nop));
+		check(dc_message(&j, &m, t, sizeof t, "900", 0) && m.kind == ECN_KIND_TEXT && !strcmp(t, "[a.pdf]"), "a file that is not a picture: a line");
+		js_init(&j, nop, (long)strlen(nop));
+		check(dc_photo(&j, &p) && !p.found, "dc_photo: none");
+	}
+	{
+		static const char *const bare = "{\"id\":\"13\",\"channel_id\":\"7\",\"content\":\"\",\"author\":{\"id\":\"2\"},"
+			"\"attachments\":[{\"id\":\"2\",\"filename\":\"a.JPG\",\"url\":\"u\",\"width\":4,\"height\":3}]}";
+		js_init(&j, bare, (long)strlen(bare));
+		check(dc_message(&j, &m, t, sizeof t, "900", 0) && m.kind == ECN_KIND_PHOTO && t[0] == 0, "no content type: the file name says, a photo with no caption has no text");
+		check(dc_is_image("image/gif", "") && dc_is_image("", "x.WebP") && !dc_is_image("image/svg+xml", "x.svg") && !dc_is_image("", "x.txt"), "dc_is_image");
+	}
+	{
+		static const char *const nodim = "{\"id\":\"14\",\"channel_id\":\"7\",\"content\":\"c\",\"author\":{\"id\":\"2\"},"
+			"\"attachments\":[{\"id\":\"2\",\"filename\":\"a.png\",\"url\":\"u\",\"content_type\":\"image/png\"}]}";
+		js_init(&j, nodim, (long)strlen(nodim));
+		check(dc_message(&j, &m, t, sizeof t, "900", 0) && m.kind == ECN_KIND_TEXT && strstr(t, "[a.png]"), "a picture without a size: a file line (the box needs one)");
+	}
+}
+
 int main(void)
 {
 	ECN_MSG m;
@@ -145,6 +313,14 @@ int main(void)
 	v = js_put8(out, 0, sizeof out, "a\"b\\c\nd\xc3\xa9");
 	check(v > 0 && !strcmp(out, "\"a\\\"b\\\\c\\nd\xc3\xa9\""), "js_put8 escapes, keeps UTF-8");
 	check(js_put8(out, 0, 6, "too long for it") < 0, "js_put8 refuses what won't fit");
+
+	/* permissions: decimal strings modulo 2^32, then the overwrite rules */
+	check(dc_low32("0") == 0 && dc_low32("2048") == 2048 && dc_low32("4294967297") == 1, "dc_low32 small");
+	check(dc_low32("18446744073709551615") == 0xffffffffu && dc_low32("1099511627776") == 0, "dc_low32 past 32 bits");
+	check(dc_low32("1071698660929") == (uint32_t)1071698660929ULL, "dc_low32 of a usual @everyone");
+	perm_tests();
+	reply_tests();
+	photo_tests();
 
 	printf("test_dc: %d checks, %d failures\n", checks, fails);
 	return fails != 0;

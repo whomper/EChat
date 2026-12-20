@@ -164,7 +164,7 @@ itest: $(B)/itest_live $(B)/dclive
 
 # ---- Discord: the adapter on the build machine, common's conn.c, http.c and ws.c over plain sockets (no TLS) ----
 DC = src/net/discord
-DC_SRC = $(DC)/dc_net.c $(DC)/dc_msg.c $(DC)/dc_rest.c host/discord/hostplat.c \
+DC_SRC = $(DC)/dc_net.c $(DC)/dc_msg.c $(DC)/dc_rest.c $(DC)/dc_zlib.c $(DC)/dc_perm.c host/discord/hostplat.c \
          $(COMMON)/src/ws.c $(COMMON)/src/conn.c $(COMMON)/src/tls_none.c $(COMMON)/src/http.c $(COMMON)/src/json.c \
          $(COMMON)/src/charset.c
 DC_INC = -I$(COMMON)/tests/connslice/stub -I$(DC)
@@ -175,11 +175,17 @@ $(B)/dclive: host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC
 	$(CC) $(SAN) -Wno-unused-parameter $(HOSTINC) $(DC_INC) -o $@ host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 # the message reader and the rest of what needs no network
-$(B)/test_dc: tests/discord/test_dc.c $(DC)/dc_msg.c $(COMMON)/src/json.c $(COMMON)/src/charset.c $(COMMON)/src/util.c $(DC_HDR) | $(B)
-	$(CC) $(SAN) $(HOSTINC) $(DC_INC) -o $@ tests/discord/test_dc.c $(DC)/dc_msg.c $(COMMON)/src/json.c $(COMMON)/src/charset.c $(COMMON)/src/util.c
+$(B)/test_dc: tests/discord/test_dc.c $(DC)/dc_msg.c $(DC)/dc_perm.c $(COMMON)/src/json.c $(COMMON)/src/charset.c $(COMMON)/src/util.c $(DC_HDR) | $(B)
+	$(CC) $(SAN) $(HOSTINC) $(DC_INC) -o $@ tests/discord/test_dc.c $(DC)/dc_msg.c $(DC)/dc_perm.c $(COMMON)/src/json.c $(COMMON)/src/charset.c $(COMMON)/src/util.c
 
-test-dc: $(B)/test_dc
+test-dc: $(B)/test_dc $(B)/test_dz
 	$(B)/test_dc
+	python3 -I tests/discord/zvec.py > $(B)/zvec.txt
+	$(B)/test_dz $(B)/zvec.txt
+
+# the Gateway's zlib-stream decoder against zlib's own streams
+$(B)/test_dz: tests/discord/test_dz.c $(DC)/dc_zlib.c $(DC_HDR) | $(B)
+	$(CC) $(SAN) $(HOSTINC) $(DC_INC) -o $@ tests/discord/test_dz.c $(DC)/dc_zlib.c
 
 # ---- the networks' interface ----
 $(B)/test_net: tests/net/test_net.c src/net/net.h src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(DC_HDR) $(B)/libbear.a | $(B)
