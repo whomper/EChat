@@ -592,7 +592,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   colours chosen by its id (the chosen row's white with a blue letter); the list is that much wider. The list's
   heading "Chats" and the chat's name over the chat are white on the family's blue. The window's title bar is the
   AES's own (G 5.1: never drawn by hand) and the status bar common's statbar.c, so both stay as the family draws
-  them; a blue status bar with white words waits on common (statbar_colours).
+  them; it draws blue with white words in 16 and 256 colours (common's statbar_colours, accepted 20 Dec 2026) and plain on mono.
 - **The chat (right).** Their messages are on the left and mine on the right, each in a rounded speech bubble
   (decided 15 Dec 2026), at most about 78% of the pane wide, with 4 px of padding at the top and bottom and 8 px at
   the sides. In colour both sides are filled in a pale grey with no edge line (decided 16 Dec 2026): with 16 colours
