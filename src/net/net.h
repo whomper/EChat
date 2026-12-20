@@ -50,7 +50,10 @@ enum {
 					   in place of the phone number */
 	ECN_ASK_USER,			/* a user name and a password, together */
 	ECN_ASK_SERVER,			/* a server address (networks with many servers) */
-	ECN_ASK_NAME			/* a new account's name: "First Last" (Telegram's sign-up) */
+	ECN_ASK_NAME,			/* a new account's name: "First Last" (Telegram's sign-up) */
+	ECN_ASK_TOKEN			/* a bot token (Discord's), masked, one field; hint: a word of
+					   guidance or why the last one was refused. Kept encrypted by
+					   the host, never logged */
 };
 
 /* ---------------- what the program lends an adapter ---------------- */
@@ -129,6 +132,12 @@ typedef struct {
 	int64_t time;			/* of the last message, Unix */
 	int unread;
 	unsigned flags;			/* ECN_CHAT_... */
+	/* where a network with servers files the row (Discord's guild and
+	   category; DESIGN 15, layout A): "" for a row that has none (Telegram's
+	   all, Discord's direct messages, which come first). Rows of one guild
+	   and category come in the order the network shows them */
+	char guild[ECN_NAME];
+	char category[ECN_NAME];
 } ECN_CHAT;
 /* CHANNEL: a broadcast channel (its posts have no sender of their own);
    READONLY: the account can't write in it (a channel it doesn't run) */
