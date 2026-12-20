@@ -1,0 +1,26 @@
+diff --git a/common/src/http.c b/common/src/http.c
+index 4293df94b..7540da594 100644
+--- a/common/src/http.c
++++ b/common/src/http.c
+@@ -28,7 +28,7 @@
+ #include "inflate.h"
+ #include "http.h"
+ 
+-char http_user_agent[48] = "AERA";
++char http_user_agent[64] = "AERA";
+ void (*http_progress)(long got, long total);
+ char http_gate[64];
+ unsigned short http_gate_port = 8680;
+diff --git a/common/src/http.h b/common/src/http.h
+index 4b8eb8c8e..4379545d3 100644
+--- a/common/src/http.h
++++ b/common/src/http.h
+@@ -107,7 +107,7 @@ extern unsigned short http_gate_port;
+ 
+ /* how the app names itself to servers ("EPlay/1.72 (Atari)"; GitHub
+    wants one); its name, up to the '/', is the app's in what err says */
+-extern char http_user_agent[48];
++extern char http_user_agent[64];
+ /* told as the body comes: bytes so far, and how many there will be (-1
+    when the server didn't say); or 0 */
+ extern void (*http_progress)(long got, long total);
