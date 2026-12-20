@@ -17,7 +17,7 @@ STANDIN = os.path.join(HERE, "..", "standin", "discord_standin.py")
 # scenario: (name, stand-in options, checks on its log: (substring, minimum count, maximum count)[, dclive options])
 # The adapter asks for the Gateway's zlib-stream compression unless the scenario ends in "-plain"
 SCENARIOS = [
-    ("basic", ["--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("GET channels/:id/messages -> 200", 3, 3)]),
+    ("basic", ["--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("GET channels/:id/messages -> 200", 5, 5)]),
     ("push", ["--push-after", "1.0", "--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("gateway op 1", 3, 999)]),
     ("resume", ["--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("gateway op 6", 1, 9), ("gateway open", 2, 9)]),
     ("badtoken", ["--heartbeat-ms", "400"], [("gateway op 2", 2, 2)]),

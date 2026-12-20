@@ -110,6 +110,49 @@ static void perm_tests(void)
 	}
 }
 
+static int known_only_a(void *u, const char *id) { (void)u; return !strcmp(id, "600000000000000002"); }
+
+static void reply_tests(void)
+{
+	static const char *const reply =
+		"{\"id\":\"600000000000000003\",\"channel_id\":\"7\",\"type\":19,\"content\":\"Yes, it is rock solid.\","
+		"\"author\":{\"id\":\"3\",\"username\":\"b\",\"global_name\":\"Blitter Bob\"},\"timestamp\":\"2026-01-01T00:02:00+00:00\","
+		"\"message_reference\":{\"message_id\":\"600000000000000002\",\"channel_id\":\"7\"},"
+		"\"referenced_message\":{\"id\":\"600000000000000002\",\"content\":\"Anyone running a Falcon with a CT60?\","
+		"\"author\":{\"id\":\"2\",\"username\":\"s\",\"global_name\":\"ST Tinkerer\"}}}";
+	ECN_MSG m;
+	DC_MX x;
+	char t[DC_TEXT];
+	JS j;
+	js_init(&j, reply, (long)strlen(reply));
+	check(dc_message(&j, &m, t, sizeof t, "900", &x) && !strcmp(m.reply_to, "600000000000000002") && !strcmp(x.reply, m.reply_to),
+	      "a reply: reply_to is the id of the message it answers");
+	check(!strncmp(t, "[re ST Tinkerer: Anyone running", 30) && strstr(t, "\nYes, it is rock solid."), "without a known quote: the line, then the text");
+	js_init(&j, reply, (long)strlen(reply));
+	check(dc_message_q(&j, &m, t, sizeof t, "900", &x, known_only_a, 0) && !strcmp(t, "Yes, it is rock solid.") && !strcmp(m.reply_to, "600000000000000002"),
+	      "the core has the quoted message: reply_to alone, no line");
+	{
+		static const char *const gone =
+			"{\"id\":\"4\",\"channel_id\":\"7\",\"type\":19,\"content\":\"re gone\",\"author\":{\"id\":\"3\",\"username\":\"b\"},"
+			"\"message_reference\":{\"message_id\":\"600000000000000009\"},\"referenced_message\":null}";
+		js_init(&j, gone, (long)strlen(gone));
+		check(dc_message_q(&j, &m, t, sizeof t, "900", &x, known_only_a, 0) && !strcmp(m.reply_to, "600000000000000009") && !strncmp(t, "[re a message]", 14),
+		      "a quoted message that is gone: reply_to, and the line says so");
+	}
+	{
+		static const char *const empty =
+			"{\"id\":\"5\",\"channel_id\":\"7\",\"type\":19,\"content\":\"\",\"author\":{\"id\":\"3\",\"username\":\"b\"},"
+			"\"message_reference\":{\"message_id\":\"600000000000000002\"}}";
+		js_init(&j, empty, (long)strlen(empty));
+		check(dc_message_q(&j, &m, t, sizeof t, "900", &x, known_only_a, 0) && strstr(t, "[no text"), "a reply with nothing else and its quote shown by the core: the empty-message hint");
+	}
+	{
+		static const char *const fwd = "{\"id\":\"6\",\"channel_id\":\"7\",\"type\":0,\"content\":\"plain\",\"author\":{\"id\":\"3\",\"username\":\"b\"}}";
+		js_init(&j, fwd, (long)strlen(fwd));
+		check(dc_message(&j, &m, t, sizeof t, "900", &x) && !m.reply_to[0] && !strcmp(t, "plain"), "no reference: no reply_to");
+	}
+}
+
 int main(void)
 {
 	ECN_MSG m;
@@ -234,6 +277,7 @@ int main(void)
 	check(dc_low32("18446744073709551615") == 0xffffffffu && dc_low32("1099511627776") == 0, "dc_low32 past 32 bits");
 	check(dc_low32("1071698660929") == (uint32_t)1071698660929ULL, "dc_low32 of a usual @everyone");
 	perm_tests();
+	reply_tests();
 
 	printf("test_dc: %d checks, %d failures\n", checks, fails);
 	return fails != 0;
