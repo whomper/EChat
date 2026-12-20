@@ -25,6 +25,7 @@
 #include "ws.h"
 
 #define GWBUF (128 * 1024L)
+#define ZIN (32 * 1024L)	/* the compressed message buffer: a 128 KB event packs to 10-30 KB */
 #define MAXCH 256		/* channels kept (text channels and direct messages) */
 #define MAXGD 24
 #define MAXCAT 96
@@ -66,6 +67,12 @@ struct ECN {
 	CONN *c;
 	WS ws;
 	char *gwbuf;
+	/* compress=zlib-stream: the packed messages (ws reads into zin), the stream's decoder, and whether it is used
+	   (zoff: not any more, after a message it could not take) */
+	unsigned char *zin;
+	long zlen;
+	DCZ *z;
+	int zon, zoff;
 	/* the session */
 	char session[64], my_id[DC_SNOW];
 	long seq;
@@ -373,6 +380,9 @@ static void gw_drop(ECN *n)
 	}
 	n->got_hello = 0;
 	n->ident_kind = 0;
+	dcz_free(n->z);
+	n->z = 0;
+	n->zlen = 0;
 }
 
 /* the link is lost: back off, then connect again (resume where the session allows) */
@@ -391,7 +401,7 @@ static void reconnect(ECN *n, int resume, const char *why)
 
 static void open_gateway(ECN *n)
 {
-	char err[160], host[80], path[48];
+	char err[160], host[80], path[64];
 	CONN *c;
 	if (n->can_resume && n->session[0]) {
 		/* resume_gateway_url: as READY gave it (set in gw_host) */
@@ -410,12 +420,16 @@ static void open_gateway(ECN *n)
 	}
 	c->timeout_ms = 20000;
 	n->c = c;
-	ws_init(&n->ws, n->gwbuf, GWBUF, WS_SKIP_BIG);
+	if (n->zon && !n->zoff && n->zin && (n->z = dcz_new()) != 0)
+		ws_init(&n->ws, (char *)n->zin, ZIN, WS_SKIP_BIG);
+	else
+		ws_init(&n->ws, n->gwbuf, GWBUF, WS_SKIP_BIG);
+	n->zlen = 0;
 	if (n->gw_port && !((n->gw_tls && n->gw_port == 443) || (!n->gw_tls && n->gw_port == 80)))
 		snprintf(host, sizeof host, "%s:%u", n->gw_host, n->gw_port);
 	else
 		dc_copy(host, (int)sizeof host, n->gw_host);
-	snprintf(path, sizeof path, "/?v=10&encoding=json");
+	snprintf(path, sizeof path, n->z ? "/?v=10&encoding=json&compress=zlib-stream" : "/?v=10&encoding=json");
 	if (!ws_start(&n->ws, c, host, path, 0)) {
 		dlog(n, "gateway upgrade failed");
 		reconnect(n, n->can_resume, "upgrade");
@@ -660,8 +674,8 @@ static void dispatch(ECN *n, const char *t, JS *d)
 		on_message_delete(n, d);
 }
 
-/* one gateway message in n->ws.buf */
-static void gw_message(ECN *n)
+/* one gateway message (JSON) at buf */
+static void gw_message(ECN *n, char *buf, long blen)
 {
 	JS j, d;
 	char key[24], t[40];
@@ -669,7 +683,7 @@ static void gw_message(ECN *n)
 	long s = -1;
 	const char *ds = 0;
 	t[0] = 0;
-	js_init(&j, n->ws.buf, n->ws.len);
+	js_init(&j, buf, blen);
 	if (js_peek(&j) != '{')
 		return;
 	js_obj(&j);
@@ -693,7 +707,7 @@ static void gw_message(ECN *n)
 	if (j.bad)
 		return;
 	if (ds)
-		js_init(&d, ds, n->ws.buf + n->ws.len - ds);
+		js_init(&d, ds, buf + blen - ds);
 	else
 		js_init(&d, "null", 4);
 	switch (op) {
@@ -778,6 +792,53 @@ static void gw_closed(ECN *n, int code)
 	}
 }
 
+/* the packed stream is of no use any more: connect again without compression (a lost event that nobody knows
+   the sequence number of can't be resumed past: resume 0 starts a session anew) */
+static void z_fail(ECN *n, int resume, const char *why)
+{
+	n->zoff = 1;
+	ws_close(&n->ws, 4000, "zlib");
+	reconnect(n, resume, why);
+}
+
+/* a message of the zlib stream in the ws buffer: whole when it ends in 00 00 ff ff, else the next message of
+   the socket is read after it (it goes on in the same buffer). 1: the link was dropped */
+static int z_message(ECN *n)
+{
+	long len = n->zlen + n->ws.len, total = 0;
+	int r;
+	if (n->ws.type != WS_BINARY) {
+		z_fail(n, 1, "not a packed message");
+		return 1;
+	}
+	if (len < 4 || memcmp(n->zin + len - 4, "\0\0\xff\xff", 4)) {
+		n->zlen = len;
+		n->ws.buf = (char *)n->zin + len;
+		n->ws.cap = ZIN - len;
+		if (n->ws.cap < 2) {
+			z_fail(n, 0, "a packed message too big for its buffer");
+			return 1;
+		}
+		return 0;
+	}
+	n->zlen = 0;
+	n->ws.buf = (char *)n->zin;
+	n->ws.cap = ZIN;
+	r = dcz_inflate(n->z, n->zin, len, n->gwbuf, GWBUF - 1, &total);
+	if (r == DCZ_BAD) {
+		z_fail(n, 1, "damaged zlib stream");
+		return 1;
+	}
+	if (r == DCZ_BIG) {
+		n->skipped++;
+		dlog(n, "an event too big for the buffer skipped (%ld bytes)", total);
+		return 0;
+	}
+	n->gwbuf[total] = 0;
+	gw_message(n, n->gwbuf, total);
+	return 0;
+}
+
 static void pump(ECN *n, unsigned ms)
 {
 	unsigned long t0 = n->h->ms(), now;
@@ -791,8 +852,16 @@ static void pump(ECN *n, unsigned ms)
 		if (r == WS_OPENED) {
 			n->state = S_LIVE;
 		} else if (r == WS_MESSAGE) {
-			gw_message(n);
+			if (n->z) {
+				if (z_message(n))
+					return;
+			} else
+				gw_message(n, n->ws.buf, n->ws.len);
 		} else if (r == WS_SKIPPED) {
+			if (n->z) {	/* a packed message lost: the stream can't go on */
+				z_fail(n, 0, "a packed message too big for its buffer");
+				return;
+			}
 			n->skipped++;
 			dlog(n, "an event too big for the buffer skipped (%lu bytes)", n->ws.skipped);
 		} else if (r == WS_CLOSED) {
@@ -921,6 +990,7 @@ static ECN *dc_create(const ECN_HOST *host)
 		free(n);
 		return 0;
 	}
+	n->zin = malloc((size_t)ZIN);	/* (no memory for it: no compression) */
 	n->h = host;
 	n->rnd = host->ms() * 2654435761UL + 12345;
 	if (!n->rnd)
@@ -939,6 +1009,7 @@ static void dc_destroy(ECN *n)
 	memset(n->token, 0, sizeof n->token);
 	memset(n->rest.auth, 0, sizeof n->rest.auth);
 	free(n->gwbuf);
+	free(n->zin);
 	free(n);
 }
 
@@ -979,6 +1050,10 @@ static void configure(ECN *n)
 		n->gw_def_tls = 1;
 	}
 	n->gw_tls = n->gw_def_tls;
+	{
+		const char *z = n->h->setting ? n->h->setting("compress") : 0;
+		n->zon = !(z && z[0] == '0');	/* on, unless the setting says 0 */
+	}
 }
 
 static int dc_start(ECN *n)

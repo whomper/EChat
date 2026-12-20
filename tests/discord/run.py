@@ -14,7 +14,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 STANDIN = os.path.join(HERE, "..", "standin", "discord_standin.py")
 
-# scenario: (stand-in options, checks on its log: (substring, minimum count, maximum count))
+# scenario: (name, stand-in options, checks on its log: (substring, minimum count, maximum count)[, dclive options])
+# The adapter asks for the Gateway's zlib-stream compression unless the scenario ends in "-plain"
 SCENARIOS = [
     ("basic", ["--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("GET channels/:id/messages -> 200", 3, 3)]),
     ("push", ["--push-after", "1.0", "--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("gateway op 1", 3, 999)]),
@@ -29,6 +30,11 @@ SCENARIOS = [
     ("toolong", [], [("POST channels/:id/messages -> 200", 1, 1), ("-> 400", 0, 0)]),
     ("send403", ["--post403"], [("POST channels/:id/messages -> 403", 1, 1)]),
     ("send429", ["--post429", "1"], [("POST channels/:id/messages -> 429", 1, 1), ("POST channels/:id/messages -> 200", 1, 1)]),
+    ("zlib", ["--push-after", "1.0", "--heartbeat-ms", "400"], [("gateway open zlib=1", 1, 1), ("gateway open zlib=0", 0, 0)]),
+    ("zlibresume", ["--heartbeat-ms", "400"], [("gateway open zlib=1", 2, 9), ("gateway open zlib=0", 0, 0), ("gateway op 6", 1, 9)]),
+    ("zlibbig", ["--pad-guild", "70000", "--pad-random"], [("gateway open zlib=1", 1, 1), ("gateway open zlib=0", 1, 1), ("gateway op 2", 2, 2)]),
+    ("zlibbad", ["--break-zlib", "2"], [("gateway open zlib=1", 1, 1), ("gateway open zlib=0", 1, 1)]),
+    ("basic-plain", ["--heartbeat-ms", "400"], [("gateway open zlib=0", 1, 1), ("gateway open zlib=1", 0, 0)]),
     ("noack", ["--heartbeat-ms", "300", "--no-ack"], [("gateway op 6", 1, 99)]),
 ]
 
