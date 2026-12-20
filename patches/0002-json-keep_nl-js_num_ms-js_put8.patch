@@ -1,0 +1,136 @@
+From e9c6b08fe5ac5c58fe02515411e9bc32951de905 Mon Sep 17 00:00:00 2001
+From: AERA | Erez Yaary <yaary@me.com>
+Date: Sun, 20 Dec 2026 06:17:34 +0000
+Subject: [PATCH] json: keep_nl, js_num_ms and js_put8 (for hub)
+
+Patch for common (for hub): a string's line breaks can be kept (JS.keep_nl, a chat message), a number can be read as thousandths (a rate limit's retry_after of 1.5), and a UTF-8 string can be written as it is (js_put8, a message to send).
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SZeNoErKPfCLr9DGQ5sN96
+---
+ common/src/json.c | 61 ++++++++++++++++++++++++++++++++++++++++++++++-
+ common/src/json.h |  8 +++++++
+ 2 files changed, 68 insertions(+), 1 deletion(-)
+
+diff --git a/common/src/json.c b/common/src/json.c
+index ea3693b73..b7d438a79 100644
+--- a/common/src/json.c
++++ b/common/src/json.c
+@@ -14,6 +14,7 @@ void js_init(JS *j, const char *text, long len)
+ 	j->e = text + (len > 0 ? len : 0);
+ 	j->bad = !text;
+ 	j->first = 0;
++	j->keep_nl = 0;
+ }
+ 
+ static void ws(JS *j)
+@@ -90,7 +91,9 @@ static int string(JS *j, char *out, int n)
+ 					j->p += 6;
+ 				}
+ 				u = (unsigned long)v;
+-			} else if (u == 'n' || u == 't' || u == 'r' || u == 'b' || u == 'f')
++			} else if (u == 'n' && j->keep_nl)
++				u = '\n';
++			else if (u == 'n' || u == 't' || u == 'r' || u == 'b' || u == 'f')
+ 				u = ' ';
+ 			if (!out)
+ 				continue;
+@@ -278,6 +281,34 @@ long js_num(JS *j, int drop)
+ 	return neg ? 0 : v;
+ }
+ 
++long js_num_ms(JS *j)
++{
++	long v = 0;
++	int c = js_peek(j), nd = 0;
++	if (c < '0' || c > '9') {
++		js_skip(j);
++		return 0;
++	}
++	while (j->p < j->e && *j->p >= '0' && *j->p <= '9') {
++		v = v > 214748 ? 214748 : v * 10 + (*j->p - '0');
++		j->p++;
++	}
++	v *= 1000;
++	if (j->p < j->e && *j->p == '.') {
++		long f = 0, m = 100;
++		for (j->p++; j->p < j->e && *j->p >= '0' && *j->p <= '9'; j->p++, nd++)
++			if (nd < 3) {
++				f += (*j->p - '0') * m;
++				m /= 10;
++			}
++		v += f;
++	}
++	while (j->p < j->e && (*j->p == 'e' || *j->p == 'E' || *j->p == '+' || *j->p == '-' ||
++			       (*j->p >= '0' && *j->p <= '9')))
++		j->p++;			/* (an exponent: dropped) */
++	return v;
++}
++
+ int js_bool(JS *j)
+ {
+ 	int t = js_peek(j) == 't';
+@@ -310,3 +341,31 @@ int js_put(char *out, int k, int n, const char *s)
+ 	out[k] = 0;
+ 	return k;
+ }
++
++int js_put8(char *out, int k, int n, const char *s)
++{
++	static const char hex[] = "0123456789abcdef";
++	if (k < 0 || k >= n - 2)
++		return -1;
++	out[k++] = '"';
++	for (; *s; s++) {
++		unsigned char u = (unsigned char)*s;
++		char b[6];
++		int m, i;
++		if (u == '"' || u == '\\')
++			m = (b[0] = '\\', b[1] = (char)u, 2);
++		else if (u == '\n')
++			m = (b[0] = '\\', b[1] = 'n', 2);
++		else if (u < 32)
++			m = (b[0] = '\\', b[1] = 'u', b[2] = '0', b[3] = '0', b[4] = hex[u >> 4], b[5] = hex[u & 15], 6);
++		else
++			m = (b[0] = (char)u, 1);
++		if (k + m >= n - 1)
++			return -1;
++		for (i = 0; i < m; i++)
++			out[k++] = b[i];
++	}
++	out[k++] = '"';
++	out[k] = 0;
++	return k;
++}
+diff --git a/common/src/json.h b/common/src/json.h
+index 4a829cbcc..801403536 100644
+--- a/common/src/json.h
++++ b/common/src/json.h
+@@ -12,6 +12,7 @@
+ typedef struct {
+ 	const char *p, *e;
+ 	int bad, first;
++	int keep_nl;	/* set after js_init: a string's \n stays a line break (a chat message), else a space */
+ } JS;
+ 
+ void js_init(JS *j, const char *text, long len);
+@@ -32,10 +33,17 @@ void js_text(JS *j, char *out, int n);	/* a string as Atari text; "" for null or
+    null or another value, at most 2^31 - 1 */
+ long js_num(JS *j, int drop);
+ int js_bool(JS *j);			/* true, else 0 */
++/* a number as thousandths: 1.5 -> 1500 (a rate limit's retry_after in seconds); 0 for null or another
++   value, at most 2^31 - 1 */
++long js_num_ms(JS *j);
+ 
+ /* s (Atari text) as a JSON string, quoted, onto out at k: the new length, -1 if it won't fit */
+ int js_put(char *out, int k, int n, const char *s);
+ 
++/* s (UTF-8, as it is) as a JSON string, quoted, onto out at k: the new length, -1 if it won't fit
++   (a message to send: the Atari's js_put would turn each byte through the Atari's character set) */
++int js_put8(char *out, int k, int n, const char *s);
++
+ /* UTF-8 p..e as Atari text into out (n bytes) */
+ void js_utf8_atari(const char *p, const char *e, char *out, int n);
+ 
+-- 
+2.43.0
+
