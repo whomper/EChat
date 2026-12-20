@@ -24,6 +24,11 @@ SCENARIOS = [
     ("big", ["--pad-guild", "200000"], [("gateway op 2", 1, 1)]),
     ("pad", ["--pad-guild", "100000"], [("gateway op 2", 1, 1)]),
     ("limit", ["--limit429", "1"], [("-> 429", 1, 1), ("GET channels/:id/messages -> 200", 1, 1)]),
+    ("send", [], [("POST channels/:id/messages -> 200", 2, 2)]),
+    ("hebrew", [], [("POST channels/:id/messages -> 200", 3, 3)]),
+    ("toolong", [], [("POST channels/:id/messages -> 200", 1, 1), ("-> 400", 0, 0)]),
+    ("send403", ["--post403"], [("POST channels/:id/messages -> 403", 1, 1)]),
+    ("send429", ["--post429", "1"], [("POST channels/:id/messages -> 429", 1, 1), ("POST channels/:id/messages -> 200", 1, 1)]),
     ("noack", ["--heartbeat-ms", "300", "--no-ack"], [("gateway op 6", 1, 99)]),
 ]
 

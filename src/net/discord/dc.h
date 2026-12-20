@@ -62,5 +62,9 @@ typedef struct {
    left in its bucket (X-RateLimit-Remaining: 0) holds the next one for a second */
 int dc_rest_get(DC_REST *r, unsigned long now, const char *path, SBUF *body, long max, long *wait_ms,
 		char *err, int errlen);
+/* POST path with a JSON body (the same rules and answers as dc_rest_get; a 429 on a POST is not repeated here:
+   the caller keeps the message and asks again after *wait_ms) */
+int dc_rest_post(DC_REST *r, unsigned long now, const char *path, const char *json, SBUF *body, long max,
+		 long *wait_ms, char *err, int errlen);
 
 #endif

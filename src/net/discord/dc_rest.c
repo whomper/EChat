@@ -12,15 +12,18 @@
 #include "dc.h"
 #include "http.h"
 
-#define DC_UA "DiscordBot (https://aera.yaary.music, 0.1)"	/* http_user_agent holds 47 characters */
+/* The form Discord requires: "DiscordBot (url, version)". It is 50 characters; http_user_agent held 47 until
+   patches/0003 made it 64 (the build stops below if the hub's common/ is not patched yet). */
+#define DC_UA "DiscordBot (https://github.com/whomper/EChat, 0.7)"
+typedef char dc_ua_fits[sizeof DC_UA <= sizeof http_user_agent ? 1 : -1];
 
 static int after(unsigned long now, unsigned long t)
 {
 	return (long)(now - t) >= 0;
 }
 
-int dc_rest_get(DC_REST *r, unsigned long now, const char *path, SBUF *body, long max, long *wait_ms,
-		char *err, int errlen)
+static int request(DC_REST *r, unsigned long now, const char *path, const char *post, SBUF *body, long max,
+		   long *wait_ms, char *err, int errlen)
 {
 	HTTPREQ q;
 	HTTPRESP rs;
@@ -45,7 +48,8 @@ int dc_rest_get(DC_REST *r, unsigned long now, const char *path, SBUF *body, lon
 	q.auth = r->auth;
 	q.auth_host = r->host;
 	q.timeout_ms = 20000;
-	strcpy(http_user_agent, DC_UA);
+	q.post = post;
+	snprintf(http_user_agent, sizeof http_user_agent, "%s", DC_UA);
 	if (!http_request(&q, body, max, &rs, err, errlen))
 		return 0;
 	if (rs.status == 429) {
@@ -72,4 +76,16 @@ int dc_rest_get(DC_REST *r, unsigned long now, const char *path, SBUF *body, lon
 		r->next_ok = now + 1000;
 	}
 	return rs.status;
+}
+
+int dc_rest_get(DC_REST *r, unsigned long now, const char *path, SBUF *body, long max, long *wait_ms,
+		char *err, int errlen)
+{
+	return request(r, now, path, 0, body, max, wait_ms, err, errlen);
+}
+
+int dc_rest_post(DC_REST *r, unsigned long now, const char *path, const char *json, SBUF *body, long max,
+		 long *wait_ms, char *err, int errlen)
+{
+	return request(r, now, path, json, body, max, wait_ms, err, errlen);
 }
