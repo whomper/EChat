@@ -194,10 +194,10 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
      `echat.hyp`, `echat.ref`, the icons); `release.yml` publishes the FireBee zip first, then the standard one,
      and fails unless the API lists the standard zip last (EUpdate up to 2.14). The workflow change is untried
      until a release.
-   - Build: `make firebee`, `tools/mkcf.py`: common's `mkfirebee.py` rules (`-mcpu=5475`; `cpucheck_cf.S`; no
+   - Build: `make firebee`, common's `mkfirebee.py --chdir atari`: its rules (`-mcpu=5475`; `cpucheck_cf.S`; no
      libgcc, `ll64.c` is in the program's objects since the 68060 work; each source's own assembly checked for
-     EMAC and Line-A words: none) over `atari/Makefile`, since mkfirebee wants a flat root Makefile. 86 objects,
-     503 KB; no `(bad)` in the disassembly. (A common `mkfirebee.py --chdir` would make `mkcf.py` unnecessary.)
+     EMAC and Line-A words: none) over `atari/Makefile`, the Makefile being in `atari/`. 86 objects,
+     503 KB; no `(bad)` in the disassembly. (`tools/mkcf.py` is gone: `--chdir` made the same ECHAT.PRG, byte for byte.)
    - TLS: `tlsfb.ovl` as `tls.ovl` (C for GCM and IGE); no `tls060.ovl` in that zip.
    - PIC.OVL: none. `pic_ovl.c` never loads it where `_CF_` is set, and the program links `pic.c` with the DSP
      part guarded at run time (no DSP on a FireBee), so photos use the CPU's own path. Nothing to ask the hub.
