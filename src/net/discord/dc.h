@@ -44,6 +44,19 @@ int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX
 int dc_message_q(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX *x,
 		 int (*known)(void *u, const char *id), void *ku);
 
+/* the first picture of a message (its attachments), for fetching it */
+typedef struct {
+	int found, w, h;
+	long size;		/* bytes of the original */
+	char type[24];		/* its content type */
+	char url[448];		/* the CDN's: the original */
+	char proxy[448];	/* the media proxy's: it resizes and converts (?format=jpeg&width=&height=) */
+} DC_PHOTO;
+/* a message object at j: its first picture */
+int dc_photo(JS *j, DC_PHOTO *p);
+/* a content type or a file name that is a picture the window shows */
+int dc_is_image(const char *content_type, const char *filename);
+
 /* UTF-8 cut at n bytes (with its NUL) at a character boundary */
 void dc_cut8(char *s, int n);
 /* s copied into d (n bytes, always ended), cut at a character boundary */
@@ -113,5 +126,12 @@ int dc_rest_get(DC_REST *r, unsigned long now, const char *path, SBUF *body, lon
    the caller keeps the message and asks again after *wait_ms) */
 int dc_rest_post(DC_REST *r, unsigned long now, const char *path, const char *json, SBUF *body, long max,
 		 long *wait_ms, char *err, int errlen);
+
+/* POST path with a body of len bytes as it is (NULs too) and its content type (a multipart upload: its boundary in it) */
+int dc_rest_post_bin(DC_REST *r, unsigned long now, const char *path, const char *data, long len, const char *ctype,
+		     SBUF *body, long max, long *wait_ms, char *err, int errlen);
+/* GET an absolute url (a CDN's, which Discord's own answers name), with no Authorization: the HTTP status, 0 when
+   none came. Not rate limited, and the caller has checked the address is Discord's */
+int dc_rest_fetch(DC_REST *r, const char *url, SBUF *body, long max, char *err, int errlen);
 
 #endif

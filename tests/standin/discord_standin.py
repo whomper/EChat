@@ -46,6 +46,7 @@ usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
   --no-member        GUILD_CREATE does not carry the bot's own member (the adapter asks for it)
   --channel-update-after S   S seconds after a session starts: CHANNEL_UPDATE, #hardware now denies @everyone sending
   --role-update-after S      the same with GUILD_ROLE_UPDATE: @everyone loses SEND_MESSAGES everywhere
+  --no-proxy         the media proxy (proxy_url) answers 404: the adapter must fall back to the original (url)
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
   prints "discord-standin http PORT" when it listens (PORT 0 = any free port).
   TLS is not done here; run behind a TLS terminator if a client insists (--tls
@@ -66,6 +67,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 TOKEN = "fake-bot-token"
+HOST = "127.0.0.1"          # "host:port" the attachments' urls name: set when the server listens (the urls say @@HOST@@)
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 BOT_ID = "900000000000000001"
@@ -92,6 +95,39 @@ BOT = {"id": BOT_ID, "username": "echat-standin", "discriminator": "0", "global_
 
 GUILD = {"id": GUILD_ID, "name": "Studio Atari", "icon": None, "owner": False,
          "permissions": "1024", "features": []}
+
+
+# a 64x48 JPEG (what the media proxy gives for ?format=jpeg) and PNG (the attachment as it was uploaded)
+JPEG = bytes.fromhex("ffd8ffe000104a46494600010100000100010000ffdb004300100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c3933383740485c4e404457453738506d51575f626768673e4d71797064785c656763ffdb0043011112121815182f1a1a2f634238426363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363ffc00011080030004003012200021101031101ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f0100030101010101010101010000000000000102030405060708090a0bffc400b51100020102040403040705040400010277000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffda000c03010002110311003f00e1d62a9962a9d62a9562a498a9d52058aa658aa758aa658aa933b69d52058aa658aa658aa658aad33ba9d52058aa658aa758aa658aa933ba9d530d62a9962a9d62a9962ae34cf85a7548162a9562a9d62a9962aa4ceda7548162a9962a9d62a9562ab4ceea7548562a9562a9d62a9962aa4ceea754c458aa558aa758aa658ab8d33e169d52058aa658aa758aa558aa933b69d52058aa658aa758aa658aad33ba9d52058aa658aa658aa658aa933ba9d53fffd9")
+
+
+def make_png(w=64, h=48):
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    raw = b"".join(b"\x00" + b"".join(bytes((x * 4, y * 5, (x + y) * 2)) for x in range(w)) for y in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+PNG = make_png()
+
+
+def img_size(data):
+    """(width, height) of a PNG or JPEG, else (0, 0)"""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", data[16:24])
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xff:
+                break
+            mk, ln = data[i + 1], struct.unpack(">H", data[i + 2:i + 4])[0]
+            if mk in (0xc0, 0xc1, 0xc2):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                return (w, h)
+            i += 2 + ln
+    return (0, 0)
 
 
 def snowflake_ts(ms):
@@ -132,10 +168,14 @@ class State:
         h = self.messages[CH_HARDWARE]
         h.append(mk(600000000000000011, CH_HARDWARE, "100000000000000002", "Board photo attached.", 4,
                     attachments=[{"id": "500000000000000001", "filename": "board.png", "size": 12345,
-                                  "url": "http://127.0.0.1/attachments/board.png",
-                                  "proxy_url": "http://127.0.0.1/attachments/board.png",
+                                  "url": "http://@@HOST@@/attachments/board.png",
+                                  "proxy_url": "http://@@HOST@@/proxy/attachments/board.png",
                                   "content_type": "image/png", "width": 640, "height": 480}]))
         h.append(mk(600000000000000012, CH_HARDWARE, "100000000000000003", "Nice, is that the new revision?", 5))
+        h.append(mk(600000000000000013, CH_HARDWARE, "100000000000000002", "Datasheet attached.", 6,
+                    attachments=[{"id": "500000000000000002", "filename": "notes.pdf", "size": 2048,
+                                  "url": "http://@@HOST@@/attachments/notes.pdf", "content_type": "application/pdf"}]))
+        self.files = {}         # uploaded: message id -> (filename, bytes)
         self.limit_left = getattr(OPTS, "limit429", 0) or 0
         self.post429_left = getattr(OPTS, "post429", 0) or 0
         self.resume_invalid = getattr(OPTS, "resume_invalid", 0) or 0
@@ -161,7 +201,7 @@ class State:
              "permission_overwrites": []},
             {"id": CH_HARDWARE, "type": 0, "guild_id": GUILD_ID, "name": "hardware", "position": 1,
              "parent_id": CAT_ID, "topic": "Boards and repairs", "nsfw": False,
-             "last_message_id": "600000000000000012", "permission_overwrites": hw_ow},
+             "last_message_id": "600000000000000013", "permission_overwrites": hw_ow},
         ]
         if getattr(OPTS, "perms", False):
             ch += [
@@ -200,7 +240,7 @@ class State:
         r = random.Random(1234)
         return "".join("%02x" % r.randrange(256) for _ in range((n + 1) // 2))[:n]
 
-    def post(self, ch, content, uid=None, ref=None):
+    def post(self, ch, content, uid=None, ref=None, upload=None):
         """a new message, the bot's own (what a REST POST by the bot makes) or, with uid, a user's
         (the other side of a test: POST with the header X-Standin-Author: a user's id)"""
         with self.lock:
@@ -213,6 +253,15 @@ class State:
                 m["type"] = 19
                 m["message_reference"] = {"message_id": ref, "channel_id": ch, "guild_id": GUILD_ID}
                 m["referenced_message"] = src
+            if upload:
+                fn, data = upload
+                w, h = img_size(data)
+                self.files[str(self.next_id)] = (fn, data)
+                m["attachments"] = [{"id": str(self.next_id + 7000), "filename": fn, "size": len(data),
+                                     "url": "http://@@HOST@@/attachments/up/%d/%s" % (self.next_id, fn),
+                                     "proxy_url": "http://@@HOST@@/proxy/attachments/up/%d/%s" % (self.next_id, fn),
+                                     "content_type": "image/jpeg" if data[:2] == b"\xff\xd8" else "image/png",
+                                     "width": w, "height": h}]
             self.messages[ch].append(m)
         self.dispatch("MESSAGE_CREATE", dict(m, guild_id=GUILD_ID))
         return m
@@ -266,7 +315,7 @@ class Conn:
         return h + payload
 
     def send_json(self, obj):
-        raw = json.dumps(obj, separators=(",", ":")).encode()
+        raw = json.dumps(obj, separators=(",", ":")).replace("@@HOST@@", HOST).encode()
         with self.wlock:
             if self.closed:
                 return
@@ -333,6 +382,29 @@ class Conn:
                 return op0, buf
 
 
+def parse_multipart(ctype, body):
+    """(payload_json as a dict, (filename, bytes) of files[0]); ValueError when it is not what Discord takes"""
+    mt = re.search(r'boundary="?([^";]+)"?', ctype)
+    if not mt:
+        raise ValueError
+    d, up = None, None
+    for part in body.split(b"--" + mt.group(1).encode())[1:]:
+        if part.startswith(b"--"):
+            break
+        head, _, data = part.partition(b"\r\n\r\n")
+        if data.endswith(b"\r\n"):
+            data = data[:-2]
+        name = re.search(rb'name="([^"]*)"', head)
+        fn = re.search(rb'filename="([^"]*)"', head)
+        if name and name.group(1) == b"payload_json":
+            d = json.loads(data.decode("utf-8"))
+        elif name and name.group(1) == b"files[0]" and fn:
+            up = (fn.group(1).decode("ascii", "replace"), data)
+    if d is None or up is None:
+        raise ValueError
+    return d, up
+
+
 def log(msg):
     out = LOGF or sys.stderr
     out.write("discord-standin: " + msg + "\n")
@@ -352,7 +424,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def _json(self, code, obj):
-        body = json.dumps(obj).encode()
+        body = json.dumps(obj).replace("@@HOST@@", HOST).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -370,7 +442,39 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if self.headers.get("Upgrade", "").lower() == "websocket":
             return self.gateway(parse_qs(u.query))
+        if u.path.startswith("/attachments/") or u.path.startswith("/proxy/attachments/"):
+            return self.cdn(u)
         self.route("GET", u)
+
+    def cdn(self, u):
+        """the CDN and its media proxy: no Authorization wanted (and one sent is logged as a fault of the client)"""
+        q = parse_qs(u.query)
+        proxy = u.path.startswith("/proxy/")
+        name = u.path.rsplit("/", 1)[-1]
+        data, ctype, code = PNG, "image/png", 200
+        up = re.match(r"(?:/proxy)?/attachments/up/(\d+)/", u.path)
+        if up:
+            f = STATE.files.get(up.group(1))
+            if f:
+                data = f[1]
+                ctype = "image/jpeg" if data[:2] == b"\xff\xd8" else "image/png"
+            else:
+                code = 404
+        elif name != "board.png":
+            code = 404
+        if proxy and getattr(OPTS, "no_proxy", False):
+            code = 404
+        if code == 200 and proxy and q.get("format", [""])[0] == "jpeg" and data[:2] != b"\xff\xd8":
+            data, ctype = JPEG, "image/jpeg"
+        log("GET %s%s -> %d%s" % ("proxy " if proxy else "cdn ", "attachment" if code == 200 else "missing", code,
+                                  " (Authorization sent!)" if self.headers.get("Authorization") else ""))
+        if code != 200:
+            return self._json(code, {"message": "404: Not Found", "code": 0})
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         self.route("POST", urlparse(self.path))
@@ -409,6 +513,10 @@ class H(BaseHTTPRequestHandler):
                 code, obj = 200, STATE.channels()
             else:
                 obj = {"message": "Unknown Guild", "code": 10004}
+        elif method == "GET" and (m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)", p)):
+            shape = "channels/:id/messages/:id"
+            one = next((x for x in STATE.messages.get(m.group(1), []) if x["id"] == m.group(2)), None)
+            code, obj = (200, one) if one else (404, {"message": "Unknown Message", "code": 10008})
         elif m := re.fullmatch(r"/channels/(\d+)/messages", p):
             ch = m.group(1)
             shape = "channels/:id/messages"
@@ -440,9 +548,16 @@ class H(BaseHTTPRequestHandler):
                     code, obj = 429, {"message": "You are being rate limited.", "retry_after": 0.4, "global": False}
                 else:
                     try:
-                        d = json.loads(body.decode("utf-8") or "{}")
+                        upload = None
+                        if self.headers.get("Content-Type", "").startswith("multipart/form-data"):
+                            d, upload = parse_multipart(self.headers["Content-Type"], body)
+                            shape = "channels/:id/messages (multipart)"
+                        else:
+                            d = json.loads(body.decode("utf-8") or "{}")
                         c = d.get("content")
-                        if not isinstance(c, str) or not c.strip():
+                        if upload and not isinstance(c, str):
+                            c = ""
+                        elif not isinstance(c, str) or not c.strip():
                             raise ValueError
                         ref = d.get("message_reference")
                         ref = ref.get("message_id") if isinstance(ref, dict) else None
@@ -455,7 +570,7 @@ class H(BaseHTTPRequestHandler):
                     except ValueError:
                         code, obj = 400, {"message": "Cannot send an empty message", "code": 50006}
                     else:
-                        code, obj = 200, STATE.post(ch, c, self.headers.get("X-Standin-Author"), ref)
+                        code, obj = 200, STATE.post(ch, c, self.headers.get("X-Standin-Author"), ref, upload)
         log("%s %s -> %d" % (method, shape, code))
         self._json(code, obj)
 
@@ -590,6 +705,8 @@ def make_server(port=0, heartbeat_ms=41250, push_after=None, logfile=None, **mor
     STATE = State()
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     srv.daemon_threads = True
+    global HOST
+    HOST = "127.0.0.1:%d" % srv.server_address[1]
     return srv, srv.server_address[1]
 
 
@@ -607,6 +724,7 @@ def main():
     ap.add_argument("--post403", action="store_true")
     ap.add_argument("--post429", type=int, default=0)
     ap.add_argument("--no-ack", action="store_true")
+    ap.add_argument("--no-proxy", action="store_true")
     ap.add_argument("--perms", action="store_true")
     ap.add_argument("--no-member", action="store_true")
     ap.add_argument("--channel-update-after", type=float)
@@ -624,6 +742,8 @@ def main():
     STATE = State()
     srv = ThreadingHTTPServer(("127.0.0.1", OPTS.port), H)
     srv.daemon_threads = True
+    global HOST
+    HOST = "127.0.0.1:%d" % srv.server_address[1]
     print("discord-standin http %d" % srv.server_address[1], flush=True)
     try:
         srv.serve_forever()

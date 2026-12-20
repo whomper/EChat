@@ -52,8 +52,26 @@ SCENARIOS = [
      [("GET guilds/:id/members/:id -> 200", 1, 1), ("GET guilds/:id/roles -> 200", 1, 1), ("GET guilds/:id/channels -> 200", 1, 1)]),
     ("nomember", ["--perms", "--no-member"],
      [("GET guilds/:id/members/:id -> 200", 1, 1), ("GET guilds/:id/roles -> 200", 1, 1), ("GET guilds/:id/channels -> 200", 1, 1)]),
+    ("photo", [], [("GET channels/:id/messages/:id -> 200", 2, 2), ("GET proxy attachment -> 200", 2, 2),
+                   ("Authorization sent", 0, 0), ("GET cdn", 0, 0)]),
+    ("photofallback", ["--no-proxy"], [("GET proxy missing -> 404", 1, 1), ("GET cdn attachment -> 200", 1, 1), ("Authorization sent", 0, 0)]),
+    ("photofail", [], [("GET channels/:id/messages/:id -> 404", 1, 1), ("GET proxy", 0, 0), ("GET cdn", 0, 0)]),
+    ("sendphoto", ["--perms"], [("POST channels/:id/messages (multipart) -> 200", 1, 1), ("-> 403", 0, 0),
+                                 ("GET proxy attachment -> 200", 1, 1)]),
     ("noack", ["--heartbeat-ms", "300", "--no-ack"], [("gateway op 6", 1, 99)]),
 ]
+
+
+def jpeg_file():
+    """a JPEG for the send scenario: the stand-in's own (its module is imported, not run)"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("discord_standin", STANDIN)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    f = tempfile.NamedTemporaryFile("wb", suffix=".jpg", delete=False)
+    f.write(mod.JPEG)
+    f.close()
+    return f.name
 
 
 def run(dclive, name, opts, expect):
@@ -64,7 +82,8 @@ def run(dclive, name, opts, expect):
         line = p.stdout.readline()
         port = int(line.split()[-1])
         t0 = time.time()
-        r = subprocess.run([dclive, str(port), name], capture_output=True, text=True, timeout=90)
+        env = dict(os.environ, DCLIVE_JPEG=JPEG)
+        r = subprocess.run([dclive, str(port), name], capture_output=True, text=True, timeout=90, env=env)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         bad = r.returncode
@@ -88,12 +107,18 @@ def run(dclive, name, opts, expect):
     return bad
 
 
+JPEG = ""
+
+
 def main():
+    global JPEG
     if len(sys.argv) != 2:
         sys.exit(__doc__)
+    JPEG = jpeg_file()
     bad = 0
     for name, opts, expect in SCENARIOS:
         bad += run(os.path.abspath(sys.argv[1]), name, opts, expect)
+    os.unlink(JPEG)
     print("discord itest: %s" % ("all passed" if not bad else "%d failure(s)" % bad))
     sys.exit(1 if bad else 0)
 

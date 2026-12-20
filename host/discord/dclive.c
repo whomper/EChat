@@ -99,7 +99,33 @@ static const char *h_setting(const char *name)
 		return plain ? "0" : "1";
 	return !strcmp(name, "server") ? server : "";
 }
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, 0, 0 };
+/* the files a photo is sent from: the real file, except "big.jpg" which says it is 9 MB */
+static long h_fsize(const char *path)
+{
+	FILE *f;
+	long n;
+	if (!strcmp(path, "big.jpg"))
+		return 9L * 1024 * 1024;
+	f = fopen(path, "rb");
+	if (!f)
+		return -1;
+	fseek(f, 0, SEEK_END);
+	n = ftell(f);
+	fclose(f);
+	return n;
+}
+static long h_fread(const char *path, long off, void *buf, long n)
+{
+	FILE *f = fopen(path, "rb");
+	long got;
+	if (!f)
+		return -1;
+	fseek(f, off, SEEK_SET);
+	got = (long)fread(buf, 1, (size_t)n, f);
+	fclose(f);
+	return got;
+}
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_fsize, h_fread };
 
 /* ---- the events seen ---- */
 typedef struct {
@@ -109,6 +135,10 @@ typedef struct {
 	char mchat[48], mid[48], mreply[48], msender[64], mtext[512];
 	int64_t mtime;
 	unsigned mflags;
+	int mkind, mw, mh;
+	long plen;			/* ECN_EV_PHOTO: its bytes (the first 4096 kept) */
+	unsigned char pdata[4096];
+	int pcode;
 } REC;
 #define NREC 1024
 static REC rec[NREC];
@@ -138,6 +168,19 @@ static void drain(void)
 			snprintf(r->mtext, sizeof r->mtext, "%s", ev.msg.text);
 		r->mtime = ev.msg.time;
 		r->mflags = ev.msg.flags;
+		r->mkind = ev.msg.kind, r->mw = ev.msg.photo_w, r->mh = ev.msg.photo_h;
+		if (ev.type == ECN_EV_PHOTO) {
+			r->pcode = ev.code;
+			r->plen = ev.data ? ev.len : -1;
+			if (ev.data)
+				memcpy(r->pdata, ev.data, (size_t)(ev.len < 4096 ? ev.len : 4096));
+			if (ev.data && ev.code && net->take_data) {	/* the big one: handed over, then freed */
+				void *p = net->take_data(ac, &ev);
+				r->plen = p && !memcmp(p, ev.data, (size_t)ev.len) ? ev.len : -2;
+				if (p && net->free_data)
+					net->free_data(p);
+			}
+		}
 	}
 }
 
@@ -328,7 +371,10 @@ static void basic(void)
 	net->open(ac, HARDWARE, "", 40);
 	pump(5000, p_page, mark);
 	m = msg_with(mark, "Board photo");
-	check(m && strstr(m->mtext, "[board.png]"), "an attachment as a [name] line");
+	check(m && m->mkind == ECN_KIND_PHOTO && m->mw == 640 && m->mh == 480 && !strcmp(m->mtext, "Board photo attached."),
+	      "an image attachment: a photo message of its size, its text the caption");
+	m = msg_with(mark, "Datasheet");
+	check(m && m->mkind == ECN_KIND_TEXT && strstr(m->mtext, "[notes.pdf]"), "another kind of file: a [name] line");
 	{	/* a page that has the reply but not its message: reply_to and the line */
 		int k = nrec;
 		net->open(ac, HARDWARE, "", 40);
@@ -849,6 +895,150 @@ static void send429(void)
 	check_log();
 }
 
+/* ---- photos ---- */
+static int p_photo(int from) { return count_type(from, ECN_EV_PHOTO) > 0; }
+static int p_photo2(int from) { return count_type(from, ECN_EV_PHOTO) > 1; }
+static REC *photo_ev(int from, int nth)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_PHOTO && nth-- == 0)
+			return &rec[i];
+	return 0;
+}
+#define PHOTO_MSG "600000000000000011"
+#define PDF_MSG "600000000000000013"
+
+static void open_hardware(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0) && pump(3000, p_rows2, 0), "online, with its rows");
+	mark = nrec;
+	net->open(ac, HARDWARE, "", 40);
+	check(pump(5000, p_page, mark), "#hardware open");
+}
+
+static void photo(void)
+{
+	int mark;
+	REC *p;
+	open_hardware();
+	mark = nrec;
+	check(net->get_photo(ac, HARDWARE, PHOTO_MSG, 0) == ECN_OK, "get_photo accepted");
+	check(net->get_photo(ac, HARDWARE, PHOTO_MSG, 0) == ECN_OK, "asked again: the same wish");
+	check(pump(6000, p_photo, mark), "the photo's bytes come (ECN_EV_PHOTO)");
+	pump(500, 0, 0);
+	p = photo_ev(mark, 0);
+	check(p && count_type(mark, ECN_EV_PHOTO) == 1 && !strcmp(p->mchat, HARDWARE) && !strcmp(p->mid, PHOTO_MSG) && p->pcode == 0, "for that message, once");
+	check(p && p->plen == 802 && p->pdata[0] == 0xff && p->pdata[1] == 0xd8 && p->pdata[2] == 0xff, "a JPEG (the media proxy's, ?format=jpeg)");
+	mark = nrec;
+	check(net->get_photo(ac, HARDWARE, PHOTO_MSG, 1) == ECN_OK && pump(6000, p_photo, mark), "the big one");
+	p = photo_ev(mark, 0);
+	check(p && p->pcode == 1 && p->plen == 802, "code 1, and handed over by take_data (then free_data)");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
+static void photo_fallback(void)
+{
+	int mark;
+	REC *p;
+	open_hardware();
+	mark = nrec;
+	net->get_photo(ac, HARDWARE, PHOTO_MSG, 0);
+	check(pump(8000, p_photo, mark), "the proxy refuses (404): the original comes");
+	p = photo_ev(mark, 0);
+	check(p && p->plen > 100 && !memcmp(p->pdata, "\x89PNG", 4), "a PNG, as it was uploaded");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
+static void photo_fail(void)
+{
+	int mark;
+	REC *p;
+	open_hardware();
+	mark = nrec;
+	net->get_photo(ac, HARDWARE, PDF_MSG, 0);
+	net->get_photo(ac, HARDWARE, "600000000000000099", 0);
+	check(net->get_photo(ac, "x/y", PDF_MSG, 0) == ECN_E_STATE, "a bad chat id is refused");
+	check(pump(8000, p_photo2, mark), "two answers");
+	p = photo_ev(mark, 0);
+	check(p && p->plen == -1 && strstr(p->text, "no picture"), "a message without a picture: no data, and why");
+	p = photo_ev(mark, 1);
+	check(p && p->plen == -1 && strstr(p->text, "could not be fetched"), "an unknown message: no data, and why");
+	check(count_type(mark, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_photo_msg(int from)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_MESSAGE && rec[i].mkind == ECN_KIND_PHOTO && (rec[i].mflags & ECN_MSG_OUT))
+			return 1;
+	return 0;
+}
+
+static void sendphoto(void)
+{
+	int mark, i;
+	const char *jpg = getenv("DCLIVE_JPEG");
+	static unsigned char want[4096];
+	long wn = 0;
+	REC *m = 0, *p;
+	FILE *f;
+	if (!jpg) {
+		check(0, "DCLIVE_JPEG (a JPEG file) is set");
+		return;
+	}
+	f = fopen(jpg, "rb");
+	if (f) {
+		wn = (long)fread(want, 1, sizeof want, f);
+		fclose(f);
+	}
+	mark = ready_open();
+	check(net->send_photo(ac, GENERAL, "/nonexistent/photo.jpg", "") == ECN_E_STATE, "a file that can't be read: refused");
+	check(net->send_photo(ac, GENERAL, "big.jpg", "") == ECN_E_NOTSUP, "9 MB: refused, with its words");
+	mark = nrec;
+	check(net->send_photo(ac, RULES, jpg, "no") == ECN_E_NOTSUP, "a read only channel: refused at once");
+	{
+		static char big[2100];
+		memset(big, 'x', 2001);
+		check(net->send_photo(ac, GENERAL, jpg, big) == ECN_E_NOTSUP, "a caption of 2001 characters: refused");
+	}
+	pump(300, 0, 0);
+	check(count_status(mark, "Too big for EChat") == 1 && count_status(mark, "Discord: the bot may not post") == 1 &&
+	      count_status(mark, "Too long for Discord") == 1, "each with a status line");
+	mark = nrec;
+	check(net->send_photo(ac, GENERAL, jpg, HEB) == ECN_OK, "a photo with a Hebrew caption accepted");
+	check(net->send_photo(ac, GENERAL, jpg, "again") == ECN_E_NOTYET, "a second at once waits");
+	check(pump(8000, p_photo_msg, mark), "the sent photo comes back as a photo message");
+	for (i = mark; i < nrec; i++)
+		if (rec[i].type == ECN_EV_MESSAGE && rec[i].mkind == ECN_KIND_PHOTO)
+			m = &rec[i];
+	check(m && m->mw == 64 && m->mh == 48 && !strcmp(m->mtext, HEB) && (m->mflags & ECN_MSG_OUT), "its size and its caption (Hebrew intact), marked out");
+	pump(800, 0, 0);
+	check(count_type(mark, ECN_EV_MESSAGE) == 1, "once (the gateway's echo adds nothing)");
+	if (m) {
+		char mid[48];
+		snprintf(mid, sizeof mid, "%s", m->mid);
+		mark = nrec;
+		net->get_photo(ac, GENERAL, mid, 0);
+		check(pump(6000, p_photo, mark), "get_photo of the sent photo");
+		p = photo_ev(mark, 0);
+		check(p && wn > 0 && p->plen == wn && !memcmp(p->pdata, want, (size_t)wn), "the bytes uploaded come back byte for byte");
+	}
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
 int main(int argc, char **argv)
 {
 	const char *sc;
@@ -879,6 +1069,10 @@ int main(int argc, char **argv)
 	else if (!strcmp(sc, "invalid")) invalid();
 	else if (!strcmp(sc, "invalidtrue")) invalid_true();
 	else if (!strcmp(sc, "fatal")) fatal();
+	else if (!strcmp(sc, "photo")) photo();
+	else if (!strcmp(sc, "photofallback")) photo_fallback();
+	else if (!strcmp(sc, "photofail")) photo_fail();
+	else if (!strcmp(sc, "sendphoto")) sendphoto();
 	else if (!strcmp(sc, "perms")) perms();
 	else if (!strcmp(sc, "permchan")) permchan();
 	else if (!strcmp(sc, "permrole")) permrole();
