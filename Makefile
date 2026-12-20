@@ -178,7 +178,11 @@ test-log:
 	python3 -I tests/log/check_log.py --selftest
 	python3 -I tests/log/check_log.py tests/log/ECHAT.LOG
 
-test: test-net test-tl test-mtp test-log
+# the stand-in Discord (REST + gateway, stdlib only) against its own minimal client
+test-discord-standin:
+	python3 -I tests/standin/test_discord_standin.py
+
+test: test-net test-tl test-mtp test-log test-discord-standin
 
 # the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
 # (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
@@ -196,4 +200,4 @@ clean:
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari firebee itest test test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari firebee itest test test-discord-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
