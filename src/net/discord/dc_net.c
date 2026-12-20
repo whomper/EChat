@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * dc_net.c - Discord as one of EChat's networks (src/net/net.h), with a bot account (DESIGN decision 15; read
- * only for now: the chat list, the history, the new messages).
+ * dc_net.c - Discord as one of EChat's networks (src/net/net.h), with a bot account (DESIGN decision 15): the chat
+ * list (with what the bot may write in, dc_perm.c), the history, new messages, replies, sending text and photos,
+ * photos shown. The gateway's packed form (compress=zlib-stream) is dc_zlib.c's.
  *
  * The Gateway (a WebSocket, common's ws.c over conn.c, TLS through TLS.OVL) carries the events; REST (dc_rest.c,
  * on http.c) fetches a channel's history. In slices from step(): HELLO, the heartbeat (the first after the
@@ -10,8 +11,8 @@
  * GUILDS, GUILD_MESSAGES, DIRECT_MESSAGES and MESSAGE_CONTENT, READY, GUILD_CREATE (its channels become chat rows),
  * MESSAGE_CREATE (the open chat's, else an unread count), and on a lost link RESUME with the session kept, a
  * back-off of 1 s doubling to 1 minute, and an IDENTIFY never within 5 s of the last. A gateway message is read
- * into one fixed 128 KB buffer; a bigger one (a large server's GUILD_CREATE) is skipped (ws.c's WS_SKIP_BIG) and
- * counted. What blocks, as common's conn.c and http.c do (their waits give the machine its turn): opening the
+ * (unpacked, when compressed) into one fixed 128 KB buffer; a bigger one (a large server's GUILD_CREATE) is skipped
+ * and counted. What blocks, as common's conn.c and http.c do (their waits give the machine its turn): opening the
  * connection with its TLS handshake, and a REST call.
  *
  * Ids stay text (snowflakes). Nothing is logged but counts, codes and states: never a message, a name, a token or

@@ -577,6 +577,8 @@ A tick for each service:
 - **Telegram**: an unofficial client that uses Telegram's API.
   Ticked, EChat connects to Telegram and signs in; unticked (and OK),
   EChat closes the connection and its chats leave the list.
+- **Discord**: an unofficial client that uses Discord's bot API. Off until
+  you tick it; EChat then asks for the bot's token ([Discord](#discord)).
 
 ### Telegram
 
@@ -636,6 +638,8 @@ changed. Most of it is set from the menus; a few lines only here:
 | `WINDOW=x,y,w,h` | the window's place and size, kept at the quit |
 | `TZ=Europe/London` | the time zone, for the messages' times and the country guess; empty: the system's TZ, else UTC |
 | `[SERVICES]` | the services, each `NAME=1` (on) or `0` (off): `TELEGRAM=1` (Settings > Services) |
+| `DISCORD=0` | in `[SERVICES]` too: 1 switches Discord on (Settings > Services); its token is kept encrypted, not here |
+| `[DISCORD]` | Discord's own settings: `COMPRESS=0` (the Gateway's compression off) and `SERVER=host:port` (a stand-in, for testing) |
 | `[TELEGRAM]` | Telegram's own settings: |
 | `DSP=1` | the DSP for the key exchange (Settings > Telegram) |
 | `TRANSPORT=http` | MTProto's HTTP transport on port 80; left out, TCP on port 443 |
@@ -648,6 +652,84 @@ file back as it found it: your own `;` notes and the lines it doesn't
 know stay where they are, its own lines get their new values, and a
 setting the file lacks is added, with its note, at the end of its
 section.
+
+## Discord
+
+EChat can show a Discord server's channels beside your Telegram chats, with a **bot account**: a bot is
+the way Discord lets a program like EChat in. It sees only the servers you invite it to, and no one's
+private messages, yours included. It needs a Falcon or better (Discord's connection is encrypted with
+TLS, which the ST can't do), and the service is off until you switch it on.
+
+### Making the bot (once, on a computer with a browser)
+
+1. Open **discord.com/developers/applications**, sign in, and choose **New Application**. Its name
+   becomes the bot's name.
+2. On its **Bot** page, choose **Reset Token** and copy the token it shows. It is shown once: a long
+   line of letters, digits, dots and dashes that is the bot's password. Anyone who has it can act as your
+   bot, so keep it to yourself, and never put it in a file or a message. If it leaks, **Reset Token** again
+   (the old one stops working).
+3. Still on the **Bot** page, under **Privileged Gateway Intents**, switch on **Message Content Intent**
+   and save. Without it Discord sends the bot messages with no words in them, and EChat tells you so
+   ("Discord needs Message Content Intent turned on for this bot"). **Server Members** and **Presence**
+   stay off: EChat doesn't use them.
+4. Invite the bot to your server. On the **OAuth2** page (or **Installation**), pick the scope **bot**
+   and these permissions: **View Channels**, **Send Messages**, **Read Message History** and **Attach
+   Files**. Open the link it makes, choose the server (you need the right to manage it) and
+   **Authorize**. The bot then shows in the server's member list, offline until EChat connects.
+5. The permissions a bot has in each channel are the server's to decide (roles, and each channel's own
+   settings). A channel the bot may not write in shows in EChat as read only.
+
+### Connecting EChat
+
+Tick **Discord** in **Options > Settings... > Services** (it is off until you do) and EChat asks for
+**the bot's token** in a box that shows stars as you type. Enter the token and press Return. EChat keeps
+it encrypted next to the program (the same way it keeps your Telegram API ID and hash), never in
+`ECHAT.INF`, never in the log. When Discord accepts it the status bar says "Online" for Discord, as it
+does for Telegram. **Options > Account...** signs the bot out again and forgets the token.
+
+A token Discord doesn't accept is asked for again with "Discord did not accept that token".
+
+### What you see
+
+- Each channel of each server the bot is in is a chat in the list, titled "Server #channel", with
+  the unread count and the newest message's start. EChat's unread count is EChat's own: a bot has none
+  at Discord. A person's message to the bot in a direct message makes its chat appear when it comes.
+- Text channels and announcement channels. Threads, forum channels and voice channels are not shown yet.
+- A message shows its sender's name and its text. A **reply** shows the message it answers as a quote
+  line above it. A picture attached to a message (JPEG, PNG, GIF or WebP) is shown as a photo, as
+  Telegram's are ([Photos](#photos)); other files, embedded links and stickers are named in square
+  brackets ("[notes.pdf]", "[embed: title]", "[sticker]") and reactions as a line of counts.
+- Messages arrive as they are written; EChat keeps the link up, and connects again by itself when it
+  drops. A message written meanwhile is fetched when it is back.
+
+### Writing
+
+- Type in the reply line as in Telegram; Return sends. The bot writes as itself (its name, not yours).
+- A message is at most **2000 characters** (Hebrew and other scripts count by letters, not bytes). EChat
+  doesn't cut a longer one: it stays in the reply line and the status bar says how long it is.
+- **Reply** to a message works as it does in Telegram.
+- **File > Send photo...** sends a JPEG or PNG file of up to 8 MB, with what is in the reply line as its
+  caption.
+- Typing `@everyone` or `@name` mentions nobody: the bot's messages never ping anyone.
+- Not yet: changing or deleting the messages the bot sent, and a typing sign.
+
+### If something doesn't work
+
+| What it says | What to do |
+|---|---|
+| Discord did not accept that token | copy the token again from the **Bot** page (**Reset Token** for a new one) |
+| Discord needs Message Content Intent turned on for this bot (developer portal, Bot page) | switch it on, see step 3 above, then sign in again |
+| Discord refused this bot's connection | the bot is set up in a way EChat doesn't handle; report it |
+| Discord: the bot may not post in this channel | the server's roles don't let the bot write there: change them in Discord, or write elsewhere |
+| The bot may not read this channel | the same, for reading |
+| Too long for Discord: N characters, 2000 at most | shorten it |
+| Too big for EChat's Discord: N KB, 8192 KB at most | a smaller photo |
+| Discord is rate limiting: the message was not sent | wait a moment and send it again |
+| Can't reach Discord... | the connection is down: check the network; EChat tries again by itself |
+
+In `ECHAT.INF` the `[DISCORD]` section may hold `COMPRESS=0` (the Gateway's compression off: on by
+default, as it makes a big server's start much lighter on the Atari) and `SERVER=host:port` (a stand-in
+for testing EChat).
 
 ## Hebrew
 
@@ -867,6 +949,10 @@ a photo didn't come (see [Photos](#photos)).
 EChat is being built. What it doesn't do yet:
 
 - **Through the Gateway**, and so on an ST or STE: later.
+- **Discord** is a bot account: only the servers it is invited to, and no one's private
+  messages. Threads and forum channels, changing or deleting what the bot sent, and a
+  server tree in the list (the chats are "Server #channel", in the order Discord sends
+  them) are still to come ([Discord](#discord)).
 - **Stickers, voice messages, videos and files** are only named ("[Voice
   message]"): they can't be played, shown or saved. The chat list shows
   "[Attachment]" for them.
