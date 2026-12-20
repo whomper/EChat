@@ -132,7 +132,51 @@ def main():
     check(ms[1]["type"] == 19 and ms[1]["referenced_message"]["id"] == ms[2]["id"], "a reply")
     check(ms[0]["reactions"][0]["count"] == 2, "a reaction")
     st, hm = rest(port, "GET", "/api/v10/channels/%s/messages" % D.CH_HARDWARE)
-    check(st == 200 and hm[1]["attachments"][0]["url"].endswith("board.png"), "an attachment url")
+    att = hm[2]["attachments"][0]
+    check(st == 200 and att["url"].endswith("/attachments/board.png") and att["url"].startswith("http://127.0.0.1:%d/" % port)
+          and att["width"] == 640 and att["content_type"] == "image/png", "an attachment: its url names the stand-in, a size, a type")
+    check(hm[0]["attachments"][0]["content_type"] == "application/pdf", "a non-image attachment")
+    st, one = rest(port, "GET", "/api/v10/channels/%s/messages/%s" % (D.CH_HARDWARE, hm[2]["id"]))
+    check(st == 200 and one["id"] == hm[2]["id"], "GET one message")
+    st, _ = rest(port, "GET", "/api/v10/channels/%s/messages/1" % D.CH_HARDWARE)
+    check(st == 404, "an unknown message -> 404")
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    c.request("GET", "/attachments/board.png")
+    r = c.getresponse()
+    png = r.read()
+    check(r.status == 200 and png[:8] == b"\x89PNG\r\n\x1a\n" and D.img_size(png) == (64, 48), "the CDN gives the PNG, no Authorization needed")
+    c.request("GET", "/proxy/attachments/board.png?ex=1&format=jpeg&width=320&height=240")
+    r = c.getresponse()
+    jpg = r.read()
+    check(r.status == 200 and jpg[:3] == b"\xff\xd8\xff" and D.img_size(jpg) == (64, 48), "the media proxy gives a JPEG for format=jpeg")
+    c.request("GET", "/proxy/attachments/board.png")
+    r = c.getresponse()
+    check(r.status == 200 and r.read()[:4] == b"\x89PNG", "and the PNG without it")
+    c.request("GET", "/attachments/nothing.png")
+    r = c.getresponse()
+    r.read()
+    check(r.status == 404, "an unknown attachment -> 404")
+    # a multipart upload (files[0] and payload_json): an attachment on the new message, its bytes served back
+    bd = "----testboundary"
+    body = (("--%s\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n" % bd).encode() +
+            json.dumps({"content": "a caption", "attachments": [{"id": 0, "filename": "p.jpg"}]}).encode() +
+            ("\r\n--%s\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"p.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n" % bd).encode() +
+            D.JPEG + ("\r\n--%s--\r\n" % bd).encode())
+    c.request("POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL, body,
+              {"Authorization": "Bot " + D.TOKEN, "Content-Type": "multipart/form-data; boundary=" + bd})
+    r = c.getresponse()
+    up = json.loads(r.read())
+    a = up["attachments"][0] if r.status == 200 else {}
+    check(r.status == 200 and up["content"] == "a caption" and a.get("filename") == "p.jpg" and a.get("width") == 64 and
+          a.get("size") == len(D.JPEG), "a multipart POST: a message with its attachment")
+    c.request("GET", a["url"].split(str(port), 1)[1])
+    r = c.getresponse()
+    check(r.status == 200 and r.read() == D.JPEG, "the uploaded bytes come back")
+    c.request("POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL, b"junk",
+              {"Authorization": "Bot " + D.TOKEN, "Content-Type": "multipart/form-data; boundary=" + bd})
+    r = c.getresponse()
+    r.read()
+    check(r.status == 400, "a damaged multipart body -> 400")
     st, ms2 = rest(port, "GET", "/api/v10/channels/%s/messages?limit=2&before=%s" % (D.CH_GENERAL, ms[1]["id"]))
     check(st == 200 and [m["id"] for m in ms2] == [ms[2]["id"], ms[3]["id"]], "limit and before")
     st, _ = rest(port, "GET", "/api/v10/channels/%s/messages?limit=0" % D.CH_GENERAL)

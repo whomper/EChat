@@ -38,6 +38,10 @@
 #define MSG_CHARS 2000		/* Discord's limit for a bot's message, in characters (not bytes) */
 #define SEEN_N 96		/* ids of the messages given to the core in the open chat, to know which quotes it can show itself */
 #define SENT_N 8		/* ids of our own sent messages, to drop the gateway's echo of them */
+#define PW_N 4			/* photos wanted and waiting (the newest wishes are kept) */
+#define PHOTO_MAX (2 * 1024 * 1024L)	/* the most of a picture fetched (the media proxy's JPEG is some 50-300 KB) */
+#define SEND_MAX (8 * 1024 * 1024L)	/* the most of a photo sent: it is held whole for the upload */
+#define SEND_CHUNK (32 * 1024L)	/* read from the file a turn */
 #define SEND_TRIES 5		/* a send answered 429 is asked again this many times */
 
 enum { S_IDLE, S_NEEDTOKEN, S_WAIT, S_CONNECT, S_HS, S_LIVE, S_FAILED };
@@ -105,7 +109,21 @@ struct ECN {
 	struct { int on, gi, phase; } pr;
 	DC_GP pgp;		/* what the refresh builds */
 	/* a message to send (one at a time), and the ids of the last ones sent */
-	struct { int on, tries; char chat[DC_SNOW], reply[DC_SNOW]; char *json; } snd;
+	struct {
+		int on, tries;
+		char chat[DC_SNOW], reply[DC_SNOW];
+		char *json;		/* the body (a text's JSON, or a photo's multipart) */
+		long len;		/* its length once whole */
+		char ctype[72];		/* "" : JSON */
+		/* a photo: read from the file into the body a chunk a turn */
+		char path[200];
+		long hl, fsize, fpos;
+	} snd;
+	/* photos asked for (get_photo), and the one fetched, held until the core has had it */
+	struct { int n, phase; struct { char chat[DC_SNOW], msg[DC_SNOW]; int big; } w[PW_N]; } ph;
+	DC_PHOTO pinfo;
+	SBUF pbody;
+	int pfree;
 	char sent[SENT_N][DC_SNOW];
 	int sent_i;
 	char seen[SEEN_N][DC_SNOW];
@@ -133,6 +151,10 @@ static void seen_add(ECN *n, const char *id)
 }
 
 static void snd_free(ECN *n);
+static void pbody_free(ECN *n);
+static void photo_run(ECN *n);
+static void pbody_free(ECN *n);
+static void photo_run(ECN *n);
 static void send_run(ECN *n);
 
 static void dlog(ECN *n, const char *fmt, ...)
@@ -1226,6 +1248,7 @@ static void dc_destroy(ECN *n)
 		return;
 	gw_drop(n);
 	snd_free(n);
+	pbody_free(n);
 	sb_free(&n->hbody);
 	memset(n->token, 0, sizeof n->token);
 	memset(n->rest.auth, 0, sizeof n->rest.auth);
@@ -1336,6 +1359,8 @@ static void dc_step(ECN *n, unsigned ms)
 		send_run(n);
 	else if (n->hist.on && n->token[0] && n->qn < QN - 1)
 		hist_run(n);
+	else if (n->state == S_LIVE && n->token[0] && n->ph.n && !n->pbody.s)
+		photo_run(n);
 	else if (n->state == S_LIVE && n->token[0] && n->my_id[0])
 		perm_run(n);
 }
@@ -1343,12 +1368,16 @@ static void dc_step(ECN *n, unsigned ms)
 static int dc_poll(ECN *n, ECN_EVENT *ev)
 {
 	int i;
+	if (n->pfree)			/* the photo given last time is the core's no more */
+		pbody_free(n);
 	if (n->qn) {
 		n->out = n->q[n->qhead];
 		n->qhead = (n->qhead + 1) % QN;
 		n->qn--;
 		if (n->out.ev.type == ECN_EV_MESSAGE)
 			n->out.ev.msg.text = n->out.text;
+		if (n->out.ev.type == ECN_EV_PHOTO && n->out.ev.data)
+			n->pfree = 1;
 		*ev = n->out.ev;
 		return 1;
 	}
@@ -1522,6 +1551,13 @@ static void snd_free(ECN *n)
 	memset(&n->snd, 0, sizeof n->snd);
 }
 
+static void pbody_free(ECN *n)
+{
+	sb_free(&n->pbody);
+	memset(&n->pbody, 0, sizeof n->pbody);
+	n->pfree = 0;
+}
+
 /* the send waits for step(): the POST is made there, with the rate limits */
 static int dc_send_text(ECN *n, const char *chat, const char *reply_to, const char *utf8)
 {
@@ -1576,6 +1612,9 @@ static int dc_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 	js[k++] = '}';
 	js[k] = 0;
 	n->snd.json = js;
+	n->snd.len = k;
+	n->snd.ctype[0] = 0;
+	n->snd.fsize = n->snd.fpos = 0;
 	n->snd.on = 1;
 	n->snd.tries = 0;
 	dc_copy(n->snd.chat, (int)sizeof n->snd.chat, chat);
@@ -1589,10 +1628,30 @@ static void send_run(ECN *n)
 	int st;
 	SBUF b;
 	CHAN *c;
+	if (n->snd.fpos < n->snd.fsize) {	/* a photo: the next chunk of its file into the body */
+		long want = n->snd.fsize - n->snd.fpos, got;
+		if (want > SEND_CHUNK)
+			want = SEND_CHUNK;
+		got = n->h->file_read(n->snd.path, n->snd.fpos, n->snd.json + n->snd.hl + n->snd.fpos, want);
+		if (got <= 0) {
+			dlog(n, "photo: the file could not be read");
+			status(n, "Discord: the photo could not be read from the disk");
+			snd_free(n);
+			return;
+		}
+		n->snd.fpos += got;
+		if (n->snd.fpos == n->snd.fsize) {	/* whole: the multipart's end after it */
+			const char *end = n->snd.ctype + strlen("multipart/form-data; boundary=");
+			n->snd.len = n->snd.hl + n->snd.fsize +
+				     snprintf(n->snd.json + n->snd.hl + n->snd.fsize, 80, "\r\n--%s--\r\n", end);
+		}
+		return;
+	}
 	sb_init(&b);
 	err[0] = 0;
 	snprintf(path, sizeof path, "/channels/%s/messages", n->snd.chat);
-	st = dc_rest_post(&n->rest, n->h->ms(), path, n->snd.json, &b, HIST_BODY, &wait, err, sizeof err);
+	st = dc_rest_post_bin(&n->rest, n->h->ms(), path, n->snd.json, n->snd.len, n->snd.ctype[0] ? n->snd.ctype : 0, &b, HIST_BODY,
+			      &wait, err, sizeof err);
 	if (st == DC_REST_DEFER) {
 		sb_free(&b);
 		return;
@@ -1631,6 +1690,9 @@ static void send_run(ECN *n)
 			c->dirty = 1;
 		}
 		status(n, "Discord: the bot may not post in this channel");
+	} else if (st == 413) {
+		dlog(n, "send refused: 413");
+		status(n, "Discord: that is too big to send");
 	} else {
 		dlog(n, "send refused: %d", st);
 		snprintf(m, sizeof m, "Discord answered %d: the message was not sent", st);
@@ -1640,31 +1702,336 @@ static void send_run(ECN *n)
 	snd_free(n);
 }
 
-static int dc_get_photo(ECN *n, const char *chat, const char *msg, int big)
+/* ---- photos: fetched through the media proxy as a small JPEG, else as they are; sent as a multipart upload ---- */
+
+static int digits_ok(const char *s)
 {
-	(void)n; (void)chat; (void)msg; (void)big;
-	return ECN_E_NOTSUP;
+	return s && all_digits(s);
 }
 
+/* a url the adapter may fetch without a token: Discord's CDN and media proxy, or (a stand-in) the stand-in itself */
+static int url_ok(ECN *n, const char *u)
+{
+	static const char *const ok[] = { "discordapp.com", "discordapp.net", "discord.com", "discordapp.com", 0 };
+	const char *h, *e;
+	size_t hl;
+	int i;
+	if (!n->rest.tls) {
+		size_t k = strlen(n->rest.host);
+		return !strncmp(u, "http://", 7) && !strncmp(u + 7, n->rest.host, k) && (u[7 + k] == ':' || u[7 + k] == '/');
+	}
+	if (strncmp(u, "https://", 8))
+		return 0;
+	h = u + 8;
+	for (e = h; *e && *e != '/' && *e != ':' && *e != '?' && *e != '@'; e++)
+		;
+	if (*e == '@' || e == h)
+		return 0;
+	hl = (size_t)(e - h);
+	for (i = 0; ok[i]; i++) {
+		size_t k = strlen(ok[i]);
+		if (hl == k && !strncmp(h, ok[i], k))
+			return 1;
+		if (hl > k + 1 && h[hl - k - 1] == '.' && !strncmp(h + hl - k, ok[i], k))
+			return 1;
+	}
+	return 0;
+}
+
+static int is_image_bytes(const char *s, long n)
+{
+	const unsigned char *u = (const unsigned char *)s;
+	if (n < 12 || !s)
+		return 0;
+	return (u[0] == 0xff && u[1] == 0xd8 && u[2] == 0xff) || !memcmp(u, "\x89PNG", 4) || !memcmp(u, "GIF8", 4) ||
+	       (!memcmp(u, "RIFF", 4) && !memcmp(u + 8, "WEBP", 4));
+}
+
+static void photo_done(ECN *n, const char *why)
+{
+	QE *e = qpush(n);
+	if (e) {
+		e->ev.type = ECN_EV_PHOTO;
+		dc_copy(e->ev.msg.chat, (int)sizeof e->ev.msg.chat, n->ph.w[0].chat);
+		dc_copy(e->ev.msg.id, (int)sizeof e->ev.msg.id, n->ph.w[0].msg);
+		e->ev.code = n->ph.w[0].big;
+		if (why) {
+			dc_copy(e->ev.text, (int)sizeof e->ev.text, why);
+		} else {
+			e->ev.msg.photo_w = n->pinfo.w;
+			e->ev.msg.photo_h = n->pinfo.h;
+			e->ev.data = (const unsigned char *)n->pbody.s;
+			e->ev.len = n->pbody.len;
+		}
+	}
+	if (why || !e)
+		pbody_free(n);
+	memmove(&n->ph.w[0], &n->ph.w[1], (size_t)(PW_N - 1) * sizeof n->ph.w[0]);
+	n->ph.n--;
+	n->ph.phase = 0;
+}
+
+/* one call a turn: the message (for a fresh url: Discord's expire), then the picture */
+static void photo_run(ECN *n)
+{
+	char url[640], err[160];
+	long wait = 0;
+	int st;
+	if (!n->ph.n || n->pbody.s || n->qn > QN - 2)
+		return;
+	if (n->ph.phase == 0) {
+		char path[96];
+		SBUF b;
+		JS j;
+		sb_init(&b);
+		err[0] = 0;
+		snprintf(path, sizeof path, "/channels/%s/messages/%s", n->ph.w[0].chat, n->ph.w[0].msg);
+		st = dc_rest_get(&n->rest, n->h->ms(), path, &b, 64 * 1024L, &wait, err, sizeof err);
+		if (st == DC_REST_DEFER || st == 429) {
+			sb_free(&b);
+			return;
+		}
+		js_init(&j, b.s ? b.s : "", b.len);
+		if (st != 200 || !dc_photo(&j, &n->pinfo) || !n->pinfo.found) {
+			dlog(n, "photo: the message gave %d%s", st, st == 200 ? ", no picture" : "");
+			sb_free(&b);
+			photo_done(n, st == 200 ? "That message has no picture" : "The photo's message could not be fetched");
+			return;
+		}
+		sb_free(&b);
+		n->ph.phase = 1;
+		return;
+	}
+	/* phase 1: the media proxy's JPEG at the size shown; phase 2: the original, if it is a picture the window shows
+	   and not too big */
+	{
+		DC_PHOTO *p = &n->pinfo;
+		int phase = n->ph.phase, big = n->ph.w[0].big;
+		const char *src = phase == 1 ? p->proxy : p->url;
+		long mw = big ? 1600 : 640, mh = big ? 1200 : 480, tw = p->w, th = p->h;
+		if (phase == 1 && (!p->proxy[0] || !url_ok(n, p->proxy)))
+			src = 0;
+		if (phase == 2 && (!url_ok(n, p->url) || p->size > PHOTO_MAX || !dc_is_image(p->type, "x.jpg") ||
+				   strstr(p->type, "webp")))
+			src = 0;
+		if (!src) {
+			if (phase == 1) {
+				n->ph.phase = 2;
+				return;
+			}
+			photo_done(n, p->size > PHOTO_MAX ? "The photo is too big to fetch" : "The photo could not be fetched");
+			return;
+		}
+		if (phase == 1) {
+			long k;
+			if (tw > mw)
+				th = th * mw / tw, tw = mw;
+			if (th > mh)
+				tw = tw * mh / th, th = mh;
+			if (tw < 1)
+				tw = 1;
+			if (th < 1)
+				th = 1;
+			k = snprintf(url, sizeof url, "%s", src);
+			if (k > 0 && k < (long)sizeof url - 60) {
+				if (!strchr(url, '?'))
+					url[k++] = '?';
+				else if (url[k - 1] != '&')
+					url[k++] = '&';
+				snprintf(url + k, sizeof url - (size_t)k, "format=jpeg&width=%ld&height=%ld", tw, th);
+			} else
+				url[0] = 0;
+		} else
+			snprintf(url, sizeof url, "%s", src);
+		if (!url[0]) {
+			n->ph.phase = phase == 1 ? 2 : 3;
+			if (phase == 2)
+				photo_done(n, "The photo could not be fetched");
+			return;
+		}
+		pbody_free(n);
+		sb_init(&n->pbody);
+		err[0] = 0;
+		st = dc_rest_fetch(&n->rest, url, &n->pbody, PHOTO_MAX, err, sizeof err);
+		memset(url, 0, sizeof url);
+		if (st == 200 && is_image_bytes(n->pbody.s, n->pbody.len)) {
+			dlog(n, "photo: %ld bytes, %s", n->pbody.len, phase == 1 ? "from the proxy" : "as it was");
+			photo_done(n, 0);
+			return;
+		}
+		dlog(n, "photo: %s gave %d", phase == 1 ? "the proxy" : "the original", st);
+		pbody_free(n);
+		if (phase == 1)
+			n->ph.phase = 2;
+		else
+			photo_done(n, "The photo could not be fetched");
+	}
+}
+
+static int dc_get_photo(ECN *n, const char *chat, const char *msg, int big)
+{
+	int i;
+	if (n->state != S_LIVE || !n->token[0])
+		return ECN_E_STATE;
+	if (!digits_ok(chat) || !digits_ok(msg))
+		return ECN_E_STATE;
+	for (i = 0; i < n->ph.n; i++)
+		if (!strcmp(n->ph.w[i].msg, msg) && n->ph.w[i].big == (big != 0))
+			return ECN_OK;		/* (asked already) */
+	if (n->ph.n == PW_N) {			/* the newest wishes are kept */
+		memmove(&n->ph.w[0], &n->ph.w[1], (size_t)(PW_N - 1) * sizeof n->ph.w[0]);
+		n->ph.n--;
+		n->ph.phase = 0;
+	}
+	dc_copy(n->ph.w[n->ph.n].chat, DC_SNOW, chat);
+	dc_copy(n->ph.w[n->ph.n].msg, DC_SNOW, msg);
+	n->ph.w[n->ph.n].big = big != 0;
+	n->ph.n++;
+	return ECN_OK;
+}
+
+static void *dc_take_data(ECN *n, const ECN_EVENT *ev)
+{
+	if (!ev || ev->type != ECN_EV_PHOTO || !ev->data || ev->data != (const unsigned char *)n->pbody.s)
+		return 0;
+	n->pfree = 0;
+	return sb_steal(&n->pbody);		/* (malloc's: free_data frees it) */
+}
+
+static void dc_free_data(void *data)
+{
+	free(data);
+}
+
+/* a file name for a multipart header: its last part, in characters that need no quoting */
+static void upload_name(const char *path, char *out, int n)
+{
+	const char *b = path, *p;
+	int k = 0;
+	for (p = path; *p; p++)
+		if (*p == '\\' || *p == '/' || *p == ':')
+			b = p + 1;
+	for (; *b && k < n - 1 && k < 60; b++)
+		out[k++] = (*b >= '0' && *b <= '9') || (*b >= 'a' && *b <= 'z') || (*b >= 'A' && *b <= 'Z') || *b == '.' || *b == '-' ||
+			   *b == '_' ? *b : '_';
+	out[k] = 0;
+	if (!k)
+		snprintf(out, (size_t)n, "photo");
+}
+
+/* name ends in ext (lower case), whatever the case of its letters */
+static int ext_is(const char *name, const char *ext)
+{
+	size_t a = strlen(name), b = strlen(ext), i;
+	if (a < b)
+		return 0;
+	for (i = 0; i < b; i++)
+		if ((name[a - b + i] | 0x20) != ext[i])
+			return 0;
+	return 1;
+}
+
+static const char *upload_mime(const char *name)
+{
+	if (ext_is(name, ".png"))
+		return "image/png";
+	if (ext_is(name, ".jpg") || ext_is(name, ".jpeg"))
+		return "image/jpeg";
+	if (ext_is(name, ".gif"))
+		return "image/gif";
+	if (ext_is(name, ".webp"))
+		return "image/webp";
+	return "application/octet-stream";
+}
+
+/* a photo from a file with a caption: the multipart body is made whole in memory (its file read a chunk a turn by
+   step), then one POST */
 static int dc_send_photo(ECN *n, const char *chat, const char *path, const char *caption)
 {
-	(void)n; (void)chat; (void)path; (void)caption;
-	return ECN_E_NOTSUP;
+	static const char *const boundary = "EChat7d1c0f3a9b";
+	char name[64], head1[160];
+	const char *p;
+	char *body;
+	long size, chars = 0, cap, k;
+	CHAN *c;
+	if (n->state != S_LIVE || !n->token[0])
+		return ECN_E_STATE;
+	if (n->snd.on)
+		return ECN_E_NOTYET;
+	c = find_ch(n, chat);
+	if (!c || !all_digits(chat) || !path || !n->h->file_size || !n->h->file_read)
+		return ECN_E_STATE;
+	if (c->nowrite || c->noperm) {
+		status(n, "Discord: the bot may not post in this channel");
+		return ECN_E_NOTSUP;
+	}
+	if (!caption)
+		caption = "";
+	for (p = caption; *p; p++)
+		chars += ((unsigned char)*p & 0xC0) != 0x80;
+	if (chars > MSG_CHARS) {
+		char m[96];
+		snprintf(m, sizeof m, "Too long for Discord: %ld characters, 2000 at most", chars);
+		status(n, m);
+		return ECN_E_NOTSUP;
+	}
+	size = n->h->file_size(path);
+	if (size <= 0) {
+		status(n, "Discord: the photo could not be read from the disk");
+		return ECN_E_STATE;
+	}
+	if (size > SEND_MAX) {
+		char m[96];
+		snprintf(m, sizeof m, "Too big for EChat's Discord: %ld KB, %ld KB at most", (size + 1023) / 1024, SEND_MAX / 1024);
+		status(n, m);
+		return ECN_E_NOTSUP;
+	}
+	upload_name(path, name, (int)sizeof name);
+	cap = (long)strlen(caption) * 6 + 700 + size + 100;
+	body = malloc((size_t)cap);
+	if (!body)
+		return ECN_E_MEMORY;
+	snprintf(head1, sizeof head1, "--%s\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n",
+		 boundary);
+	k = (long)strlen(head1);
+	memcpy(body, head1, (size_t)k);
+	k += snprintf(body + k, (size_t)(cap - k), "{\"allowed_mentions\":{\"parse\":[]},\"attachments\":[{\"id\":0,\"filename\":\"%s\"}],\"content\":", name);
+	k = js_put8(body, (int)k, (int)(cap - 400), caption);
+	if (k < 0) {
+		free(body);
+		return ECN_E_MEMORY;
+	}
+	k += snprintf(body + k, (size_t)(cap - k),
+		      "}\r\n--%s\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"%s\"\r\nContent-Type: %s\r\n\r\n",
+		      boundary, name, upload_mime(name));
+	snd_free(n);
+	n->snd.json = body;
+	n->snd.hl = k;
+	n->snd.fsize = size;
+	n->snd.fpos = 0;
+	n->snd.len = 0;
+	snprintf(n->snd.ctype, sizeof n->snd.ctype, "multipart/form-data; boundary=%s", boundary);
+	dc_copy(n->snd.path, (int)sizeof n->snd.path, path);
+	dc_copy(n->snd.chat, (int)sizeof n->snd.chat, chat);
+	n->snd.on = 1;
+	n->snd.tries = 0;
+	return ECN_OK;
 }
 
 static void dc_stop(ECN *n)
 {
 	n->hist.on = 0;
+	n->ph.n = n->ph.phase = 0;
 }
 
 const ECN_NET ecn_discord = {
 	"discord", "Discord",
 	"An unofficial client that uses Discord's bot API.",
-	ECN_CAP_DIRECT | ECN_CAP_GROUPS,
+	ECN_CAP_DIRECT | ECN_CAP_GROUPS | ECN_CAP_PHOTOS | ECN_CAP_SEND_PHOTOS | ECN_CAP_REPLY,
 	dc_create, dc_destroy, dc_start, dc_step, dc_poll, dc_sign_in, dc_sign_out,
 	dc_list, dc_open, dc_mark_read, dc_send_text, dc_get_photo, dc_send_photo, dc_stop,
 	0,			/* set_chat */
 	0,			/* key_file: the token is the one secret, asked as ECN_ASK_TOKEN */
-	0, 0,			/* take_data, free_data */
+	dc_take_data, dc_free_data,
 	0, 0, 0, 0, 0, 0, 0	/* open_newer, ad, leave, delete_chat, resolve, join, search */
 };

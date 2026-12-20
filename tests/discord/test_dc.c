@@ -153,6 +153,48 @@ static void reply_tests(void)
 	}
 }
 
+static void photo_tests(void)
+{
+	static const char *const pic =
+		"{\"id\":\"11\",\"channel_id\":\"7\",\"type\":0,\"content\":\"Board photo attached.\",\"author\":{\"id\":\"2\",\"username\":\"s\"},"
+		"\"attachments\":[{\"id\":\"1\",\"filename\":\"board.png\",\"size\":12345,\"url\":\"https://cdn.discordapp.com/attachments/1/2/board.png?ex=1&is=2&hm=3&\","
+		"\"proxy_url\":\"https://media.discordapp.net/attachments/1/2/board.png?ex=1&is=2&hm=3&\",\"content_type\":\"image/png\",\"width\":640,\"height\":480},"
+		"{\"id\":\"2\",\"filename\":\"notes.pdf\",\"size\":9,\"url\":\"https://cdn.discordapp.com/x\",\"content_type\":\"application/pdf\"},"
+		"{\"id\":\"3\",\"filename\":\"second.jpg\",\"size\":9,\"url\":\"https://cdn.discordapp.com/y\",\"content_type\":\"image/jpeg\",\"width\":10,\"height\":10}]}";
+	ECN_MSG m;
+	char t[DC_TEXT];
+	JS j;
+	DC_PHOTO p;
+	js_init(&j, pic, (long)strlen(pic));
+	check(dc_message(&j, &m, t, sizeof t, "900", 0) && m.kind == ECN_KIND_PHOTO && m.photo_w == 640 && m.photo_h == 480, "an image attachment: a photo message with its size");
+	check(!strcmp(t, "Board photo attached.\n[notes.pdf]\n[second.jpg]"), "its text is the caption, the other attachments stay lines (one photo a message)");
+	js_init(&j, pic, (long)strlen(pic));
+	check(dc_photo(&j, &p) && p.found && p.w == 640 && p.size == 12345 && !strcmp(p.type, "image/png") &&
+	      !strncmp(p.url, "https://cdn.discordapp.com/attachments/1/2/board.png?ex=1", 56) && !strncmp(p.proxy, "https://media.discordapp.net/", 29),
+	      "dc_photo: the first picture's urls, size and type");
+	{
+		static const char *const nop = "{\"id\":\"12\",\"channel_id\":\"7\",\"content\":\"\",\"author\":{\"id\":\"2\"},"
+			"\"attachments\":[{\"id\":\"2\",\"filename\":\"a.pdf\",\"url\":\"u\",\"content_type\":\"application/pdf\"}]}";
+		js_init(&j, nop, (long)strlen(nop));
+		check(dc_message(&j, &m, t, sizeof t, "900", 0) && m.kind == ECN_KIND_TEXT && !strcmp(t, "[a.pdf]"), "a file that is not a picture: a line");
+		js_init(&j, nop, (long)strlen(nop));
+		check(dc_photo(&j, &p) && !p.found, "dc_photo: none");
+	}
+	{
+		static const char *const bare = "{\"id\":\"13\",\"channel_id\":\"7\",\"content\":\"\",\"author\":{\"id\":\"2\"},"
+			"\"attachments\":[{\"id\":\"2\",\"filename\":\"a.JPG\",\"url\":\"u\",\"width\":4,\"height\":3}]}";
+		js_init(&j, bare, (long)strlen(bare));
+		check(dc_message(&j, &m, t, sizeof t, "900", 0) && m.kind == ECN_KIND_PHOTO && t[0] == 0, "no content type: the file name says, a photo with no caption has no text");
+		check(dc_is_image("image/gif", "") && dc_is_image("", "x.WebP") && !dc_is_image("image/svg+xml", "x.svg") && !dc_is_image("", "x.txt"), "dc_is_image");
+	}
+	{
+		static const char *const nodim = "{\"id\":\"14\",\"channel_id\":\"7\",\"content\":\"c\",\"author\":{\"id\":\"2\"},"
+			"\"attachments\":[{\"id\":\"2\",\"filename\":\"a.png\",\"url\":\"u\",\"content_type\":\"image/png\"}]}";
+		js_init(&j, nodim, (long)strlen(nodim));
+		check(dc_message(&j, &m, t, sizeof t, "900", 0) && m.kind == ECN_KIND_TEXT && strstr(t, "[a.png]"), "a picture without a size: a file line (the box needs one)");
+	}
+}
+
 int main(void)
 {
 	ECN_MSG m;
@@ -278,6 +320,7 @@ int main(void)
 	check(dc_low32("1071698660929") == (uint32_t)1071698660929ULL, "dc_low32 of a usual @everyone");
 	perm_tests();
 	reply_tests();
+	photo_tests();
 
 	printf("test_dc: %d checks, %d failures\n", checks, fails);
 	return fails != 0;
