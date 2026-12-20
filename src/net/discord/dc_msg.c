@@ -136,6 +136,12 @@ static void user_obj(JS *j, char *name, int nn, char *id, int bot_out[1])
 
 int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX *x)
 {
+	return dc_message_q(j, m, text, tcap, my_id, x, 0, 0);
+}
+
+int dc_message_q(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX *x,
+		 int (*known)(void *u, const char *id), void *ku)
+{
 	char key[24], content[DC_TEXT], edited[40], ts[40], quote[96], aname[ECN_NAME];
 	OUT o;
 	char atts[8][40];
@@ -169,6 +175,20 @@ int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX
 			js_str(j, edited, sizeof edited);
 		else if (!strcmp(key, "type"))
 			x->type = (int)js_num(j, 0);
+		else if (!strcmp(key, "message_reference") && js_peek(j) == '{') {
+			/* a reply's (or a forward's) pointer: the message it answers, by its id */
+			char k2[16], ref[DC_SNOW];
+			ref[0] = 0;
+			js_obj(j);
+			while (js_key(j, k2, sizeof k2)) {
+				if (!strcmp(k2, "message_id"))
+					js_str(j, ref, sizeof ref);
+				else
+					js_skip(j);
+			}
+			if (!j->bad)
+				dc_copy(x->reply, (int)sizeof x->reply, ref);
+		}
 		else if (!strcmp(key, "author")) {
 			int bot[1] = { 0 };
 			user_obj(j, aname, sizeof aname, x->author, bot);
@@ -313,7 +333,8 @@ int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX
 		out_add(&o, "[server notice]");
 	} else {
 		int i;
-		if (saw_ref)
+		/* the quote as a line of text, unless the core shows the quoted message itself (reply_to) and has it */
+		if (saw_ref && !(known && x->reply[0] && known(ku, x->reply)))
 			out_line(&o, quote);
 		if (content[0])
 			out_line(&o, content);
@@ -349,6 +370,8 @@ int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX
 	}
 	m->text = text;
 	m->kind = ECN_KIND_TEXT;
+	if (x->reply[0] && (x->type == 19 || x->type == 0))
+		dc_copy(m->reply_to, (int)sizeof m->reply_to, x->reply);
 	m->time = dc_time(ts);
 	if (edited[0])
 		m->flags |= ECN_MSG_EDITED;

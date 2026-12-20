@@ -36,6 +36,7 @@
 #define DM 255			/* a channel's guild: none */
 #define TOKFILE "DCTOKEN"
 #define MSG_CHARS 2000		/* Discord's limit for a bot's message, in characters (not bytes) */
+#define SEEN_N 96		/* ids of the messages given to the core in the open chat, to know which quotes it can show itself */
 #define SENT_N 8		/* ids of our own sent messages, to drop the gateway's echo of them */
 #define SEND_TRIES 5		/* a send answered 429 is asked again this many times */
 
@@ -107,7 +108,29 @@ struct ECN {
 	struct { int on, tries; char chat[DC_SNOW], reply[DC_SNOW]; char *json; } snd;
 	char sent[SENT_N][DC_SNOW];
 	int sent_i;
+	char seen[SEEN_N][DC_SNOW];
+	int seen_i, seen_n;
 };
+
+static int seen_has(void *u, const char *id)
+{
+	ECN *n = u;
+	int i;
+	for (i = 0; i < n->seen_n; i++)
+		if (!strcmp(n->seen[i], id))
+			return 1;
+	return 0;
+}
+
+static void seen_add(ECN *n, const char *id)
+{
+	if (!id[0] || seen_has(n, id))
+		return;
+	dc_copy(n->seen[n->seen_i], DC_SNOW, id);
+	n->seen_i = (n->seen_i + 1) % SEEN_N;
+	if (n->seen_n < SEEN_N)
+		n->seen_n++;
+}
 
 static void snd_free(ECN *n);
 static void send_run(ECN *n);
@@ -525,7 +548,7 @@ static void on_message_create(ECN *n, JS *d, int update, int from_rest)
 	CHAN *c;
 	char *text = n->tmp;
 	QE *e;
-	if (!dc_message(d, &m, text, DC_TEXT, n->my_id, &x))
+	if (!dc_message_q(d, &m, text, DC_TEXT, n->my_id, &x, seen_has, n))
 		return;
 	if (update && !(m.flags & ECN_MSG_EDITED))
 		return;			/* (an embed resolved, a pin: nothing to show) */
@@ -565,6 +588,7 @@ static void on_message_create(ECN *n, JS *d, int update, int from_rest)
 		e = qpush(n);
 		if (!e)
 			return;
+		seen_add(n, m.id);
 		e->ev.type = ECN_EV_MESSAGE;
 		e->ev.msg = m;
 		memcpy(e->text, text, strlen(text) + 1);
@@ -1336,7 +1360,8 @@ static int dc_poll(ECN *n, ECN_EVENT *ev)
 			ECN_MSG *m = &ev->msg;
 			long off = n->hoff[n->hnext--];
 			js_init(&j, n->hbody.s + off, n->hbody.len - off);
-			if (dc_message(&j, m, n->out.text, DC_TEXT, n->my_id, 0) && !strcmp(m->chat, n->hchat)) {
+			if (dc_message_q(&j, m, n->out.text, DC_TEXT, n->my_id, 0, seen_has, n) && !strcmp(m->chat, n->hchat)) {
+				seen_add(n, m->id);
 				ev->type = ECN_EV_MESSAGE;
 				return 1;
 			}
@@ -1446,7 +1471,10 @@ static int dc_open(ECN *n, const char *chat, const char *before, int count)
 		return ECN_E_STATE;
 	if (strlen(chat) >= DC_SNOW || (before && strlen(before) >= DC_SNOW))
 		return ECN_E_STATE;
+	if (!before || !before[0])		/* a chat opened (its newest page): the core starts over with it */
+		n->seen_n = n->seen_i = 0;
 	if (strcmp(n->open_chat, chat)) {		/* another chat: what was on its way out is dropped */
+		n->seen_n = n->seen_i = 0;
 		sb_free(&n->hbody);
 		memset(&n->hbody, 0, sizeof n->hbody);
 		n->hn = 0;

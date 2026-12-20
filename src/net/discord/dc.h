@@ -29,6 +29,7 @@ typedef struct {
 	char author[DC_SNOW];
 	int bot;		/* the author is a bot */
 	int type;		/* Discord's message type: 0 and 19 (a reply) are messages, the rest service lines */
+	char reply[DC_SNOW];	/* the message it answers (message_reference), "" none */
 } DC_MX;
 
 /* one message object (a gateway MESSAGE_CREATE's d, an element of a history page) read at j: into *m (its
@@ -36,6 +37,12 @@ typedef struct {
    attachment, "[embed: title]", "[sticker]", and "[thumbs 2]" for reactions). my_id: the bot's, for
    ECN_MSG_OUT. 1 when it is a message, 0 when not an object (j->bad) */
 int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX *x);
+
+/* dc_message with the reply as ECN_MSG.reply_to (the id of the message it answers) and, where known(ku, id) says the
+   core has that message (it shows it as the quote itself), without the "[re Name: ...]" line; known 0: the line
+   always, as dc_message gives it */
+int dc_message_q(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX *x,
+		 int (*known)(void *u, const char *id), void *ku);
 
 /* UTF-8 cut at n bytes (with its NUL) at a character boundary */
 void dc_cut8(char *s, int n);

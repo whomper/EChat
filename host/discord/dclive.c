@@ -106,7 +106,7 @@ typedef struct {
 	int type, ask, code, seconds;
 	char hint[64], text[160];
 	ECN_CHAT chat;
-	char mchat[48], mid[48], msender[64], mtext[512];
+	char mchat[48], mid[48], mreply[48], msender[64], mtext[512];
 	int64_t mtime;
 	unsigned mflags;
 } REC;
@@ -132,6 +132,7 @@ static void drain(void)
 		r->chat = ev.chat;
 		snprintf(r->mchat, sizeof r->mchat, "%s", ev.msg.chat);
 		snprintf(r->mid, sizeof r->mid, "%s", ev.msg.id);
+		snprintf(r->mreply, sizeof r->mreply, "%s", ev.msg.reply_to);
 		snprintf(r->msender, sizeof r->msender, "%s", ev.msg.sender);
 		if (ev.type == ECN_EV_MESSAGE && ev.msg.text)
 			snprintf(r->mtext, sizeof r->mtext, "%s", ev.msg.text);
@@ -308,8 +309,9 @@ static void basic(void)
 	check(ordered, "oldest first");
 	m = msg_with(mark, "Welcome to the studio");
 	check(m && !strcmp(m->msender, "Falcon Fan") && m->mtime > 1700000000, "sender's name and the time");
-	m = msg_with(mark, "[re ");
-	check(m && strstr(m->mtext, "Anyone running") && strstr(m->mtext, "rock solid"), "a reply: its quote line, then its text");
+	m = msg_with(mark, "rock solid");
+	check(m && !strcmp(m->mreply, "600000000000000002") && !strstr(m->mtext, "[re "),
+	      "a reply: reply_to is the message it answers, and no quote line (the page has that message: the core shows it)");
 	m = msg_with(mark, "Great, thanks");
 	check(m && strstr(m->mtext, "[\xf0\x9f\x91\x8d 2]"), "a reaction chip as text");
 	i = 0;
@@ -327,6 +329,17 @@ static void basic(void)
 	pump(5000, p_page, mark);
 	m = msg_with(mark, "Board photo");
 	check(m && strstr(m->mtext, "[board.png]"), "an attachment as a [name] line");
+	{	/* a page that has the reply but not its message: reply_to and the line */
+		int k = nrec;
+		net->open(ac, HARDWARE, "", 40);
+		pump(5000, p_page, k);
+		k = nrec;
+		net->open(ac, GENERAL, "600000000000000004", 1);
+		pump(5000, p_page, k);
+		m = msg_with(k, "rock solid");
+		check(m && !strcmp(m->mreply, "600000000000000002") && strstr(m->mtext, "[re ST Tinkerer: Anyone running"),
+		      "the quoted message not delivered: reply_to, and the line as the fallback");
+	}
 	check(net->list(ac, 0, 50) == ECN_OK && net->list(ac, 1, 50) == ECN_E_END, "list: the rows again, then the end");
 	net->destroy(ac);
 	check_log();
@@ -746,7 +759,8 @@ static void send_ok(void)
 	check(net->send_text(ac, GENERAL, "600000000000000002", "a reply from echat") == ECN_OK, "a reply to a message");
 	check(pump(5000, p_reply, mark), "it comes back");
 	m = msg_with(mark, "a reply from echat");
-	check(m && strstr(m->mtext, "[re ") && strstr(m->mtext, "Anyone running"), "as a reply: the quoted message in its first line");
+	check(m && !strcmp(m->mreply, "600000000000000002") && !strcmp(m->mtext, "a reply from echat"),
+	      "as a reply: reply_to is the message answered (it is in the open chat's history, so no quote line)");
 	pump(1000, 0, 0);
 	check(count_type(mark, ECN_EV_ERROR) == 0, "no alert");
 	net->destroy(ac);
