@@ -239,6 +239,13 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
 - Order of work (bot account): 1. a service interface in EChat (chats, history, send, events); 2. Telegram moved behind it with no
   visible change (the window rig and the speed rows must not move); 3. Discord read-only; 4. sending; 5. photos and
   attachments. Each driver can be an overlay so that a small machine loads only the service it uses.
+- **Steps 1 and 2 (audited 20 Dec 2026): the interface and Telegram behind it were already there.** `src/net/net.h`'s `ECN_NET`
+  (list, open, send_text, get_photo, events through `step`/`poll`) is the service interface; `ui/echat.c` keeps one `svc[]`
+  entry per `ecn_nets[]` line and calls Telegram only through it. The one gap was the host: `atari/echat_host.c` kept a single
+  table of settings and a single api_id/api_hash for every service. Now each service slot has its own `ECN_HOST`
+  (`echat_hosts[i]`), settings and key pair (`echat_set(slot, ...)`, `echat_api_*(slot, ...)`); no visible change.
+  `tests/net` checks that the registry fits the slots and its names are unique. Left for step 3: Discord's own sign-in step
+  (a bot token), its servers and channels as chat rows (a group/category field), and its files, named with its own prefix.
 - Native on the Falcon and up (TLS 1.2 or newer). To check first: whether tls.ovl takes Discord's certificate chain, a
   WebSocket upgrade, zlib inflate, and JSON in the memory left beside Telegram.
 - **The account: a bot account first; the owner's own account is considered later (decided 19 Dec 2026, changed from "own account first").** A bot is the route Discord allows: it sees only the servers it was added to, and no personal DMs. What follows applies if a personal account is taken up later: all servers and DMs, so EChat would log in as a user. Discord's

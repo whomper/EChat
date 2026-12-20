@@ -405,9 +405,9 @@ static short scroll_diff;		/* render_pane's scroll: blitted, then every row comp
 /* the services (src/net/nets.c's ecn_nets[]): each one switched on in
    ECHAT.INF's [SERVICES] runs one account; its section ([NAME]) holds its
    settings, handed to echat_set before its create (net.h's names: the
-   keys in lower case). echat_host.c keeps one table of settings for all:
-   the tables per service come with the second service */
-#define NSVC 4
+   keys in lower case); echat_host.c keeps a table per service (slot i is
+   service i's, echat_hosts[i] its ECN_HOST) */
+#define NSVC ECHAT_SLOTS
 static short list_end[NSVC], more_due;	/* (the chat list's pages: more_chats) */
 #define SVC_SETS 8
 static struct {
@@ -6226,7 +6226,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 		if (qr_open < 0 && pw_open < 0)	/* over a dialog: the window under it is drawn after */
 			flush_dirty();
 		NF_LINE("ECHAT alert %s\n", t);
-		if (svc_keys_file(i) && !echat_host.setting("api_id")[0]) {
+		if (svc_keys_file(i) && !echat_hosts[i].setting("api_id")[0]) {
 			/* sign-in needs the user's own pair (DESIGN 4.6): Settings at
 			   the service's page, opened after this turn (not in its poll) */
 			if (alert(1, "[1][%s][Settings...| OK ]", t) == 1)
@@ -7140,7 +7140,7 @@ static void secret_ready(void)
 /* what a service needs the user to bring (DESIGN 4.6, decision 11): its
    net->key_file names where the host keeps it (the api_id and api_hash,
    typed into the service's Settings page, encrypted: echat_api_*) */
-static short svc_keys_read;		/* the file read once */
+static short svc_keys_read[NSVC];	/* each service's file read once */
 
 static const char *svc_keys_file(short i)
 {
@@ -7152,12 +7152,12 @@ static const char *svc_keys_file(short i)
 static void svc_keys_load(short i)
 {
 	const char *f = svc_keys_file(i);
-	if (!f || svc_keys_read)
+	if (!f || svc_keys_read[i])
 		return;
 	secret_ready();
-	echat_api_load(f);
-	svc_keys_read = 1;
-	NF_LINE("ECHAT api %s\n", echat_api_isset() ? "set" : "not set");
+	echat_api_load(i, f);
+	svc_keys_read[i] = 1;
+	NF_LINE("ECHAT api %s\n", echat_api_isset(i) ? "set" : "not set");
 }
 
 /* service i started: its settings to the host, its account made and
@@ -7179,11 +7179,11 @@ static void svc_start(short i)
 		for (j = 0; svc[i].key[k][j] && j < 15; j++)
 			low[j] = svc[i].key[k][j] >= 'A' && svc[i].key[k][j] <= 'Z' ? svc[i].key[k][j] + 32 : svc[i].key[k][j];
 		low[j] = 0;
-		echat_set(low, svc[i].val[k]);
+		echat_set(i, low, svc[i].val[k]);
 	}
 	tls_ovl_dsp(0, svc[i].dsp);
 	svc[i].online = svc[i].signed_in = 0;
-	svc[i].acct = svc[i].net->create(&echat_host);
+	svc[i].acct = svc[i].net->create(&echat_hosts[i]);
 	if (!svc[i].acct) {
 		strcpy(svc[i].status, "Offline: no memory");
 		last_svc = i;
@@ -9573,8 +9573,8 @@ static void settings_open(void)
 		;
 	if (i < nsvc) {
 		svc_keys_load(i);
-		strlcpy_(sd_id, echat_api_id(), sizeof(sd_id));
-		strlcpy_(sd_hash, echat_api_hash(), sizeof(sd_hash));
+		strlcpy_(sd_id, echat_api_id(i), sizeof(sd_id));
+		strlcpy_(sd_hash, echat_api_hash(i), sizeof(sd_hash));
 	}
 	memset(&d, 0, sizeof(d));
 	d.title = "Settings";
@@ -9608,12 +9608,12 @@ static void settings_open(void)
 		for (c = sd_hash; *c; c++)
 			if (*c >= 'A' && *c <= 'F')
 				*c += 32;
-		if (strcmp(sd_id, echat_api_id()) || strcmp(sd_hash, echat_api_hash())) {
-			i = sd_keys_svc;
+		i = sd_keys_svc;
+		if (strcmp(sd_id, echat_api_id(i)) || strcmp(sd_hash, echat_api_hash(i))) {
 			secret_ready();
-			if (echat_api_save(svc_keys_file(i), sd_id, sd_hash) < 0)
+			if (echat_api_save(i, svc_keys_file(i), sd_id, sd_hash) < 0)
 				alert(1, "[3][The API ID and hash couldn't|be kept: ECHAT.KEY can't be|written. They are used until|EChat quits. Check that the|disk isn't locked or full.][ OK ]");
-			NF_LINE("ECHAT api %s\n", echat_api_isset() ? "set" : "not set");
+			NF_LINE("ECHAT api %s\n", echat_api_isset(i) ? "set" : "not set");
 			if (svc[i].on && svc[i].acct && sd_on[i]) {
 				svc_stop(i);	/* signing in again with the new pair */
 				svc_start(i);

@@ -11,8 +11,8 @@
  *                 clock that is off from the server's;
  *   files         in the program's folder (echat_dir), kept encrypted with
  *                 common's secret.c (NAME.KEY: G 7.2), as hex text;
- *   settings      a small table the program fills (echat_set), and the
- *                 user's own api_id and api_hash (DESIGN 4.6, decision 11:
+ *   settings      a small table per service the program fills (echat_set),
+ *                 and the user's own api_id and api_hash (DESIGN 4.6, decision 11:
  *                 typed into Settings, kept encrypted in a .DAT file of
  *                 their own, never in ECHAT.INF: echat_api_*).
  */
@@ -36,40 +36,45 @@ int echat_tz_minutes;
 
 /* ---------------- settings ---------------- */
 
+/* one table per service slot (the program's service i is slot i): two
+   services' "server" or "test" never meet. The slot is the one the
+   service's ECN_HOST (echat_hosts[slot]) was made for */
 #define SETS 12
-static char set_name[SETS][16], set_val[SETS][64];
+static char set_name[ECHAT_SLOTS][SETS][16], set_val[ECHAT_SLOTS][SETS][64];
 
-void echat_set(const char *name, const char *value)
+void echat_set(int slot, const char *name, const char *value)
 {
 	int i, free_i = -1;
+	if (slot < 0 || slot >= ECHAT_SLOTS)
+		return;
 	for (i = 0; i < SETS; i++) {
-		if (!strcmp(set_name[i], name))
+		if (!strcmp(set_name[slot][i], name))
 			break;
-		if (free_i < 0 && !set_name[i][0])
+		if (free_i < 0 && !set_name[slot][i][0])
 			free_i = i;
 	}
 	if (i == SETS)
 		i = free_i;
 	if (i < 0)
 		return;
-	snprintf(set_name[i], sizeof set_name[i], "%s", name);
-	snprintf(set_val[i], sizeof set_val[i], "%s", value);
+	snprintf(set_name[slot][i], sizeof set_name[slot][i], "%s", name);
+	snprintf(set_val[slot][i], sizeof set_val[slot][i], "%s", value);
 }
 
 /* the user's api_id and api_hash, as Settings set them or echat_api_load
    read them; "" while not set */
-static char api_id[16], api_hash[40];
+static char api_id[ECHAT_SLOTS][16], api_hash[ECHAT_SLOTS][40];
 
-static const char *h_setting(const char *name)
+static const char *setting_of(int slot, const char *name)
 {
 	int i;
-	if (!strcmp(name, "api_id") && api_id[0] && api_hash[0])
-		return api_id;
-	if (!strcmp(name, "api_hash") && api_id[0] && api_hash[0])
-		return api_hash;
+	if (!strcmp(name, "api_id") && api_id[slot][0] && api_hash[slot][0])
+		return api_id[slot];
+	if (!strcmp(name, "api_hash") && api_id[slot][0] && api_hash[slot][0])
+		return api_hash[slot];
 	for (i = 0; i < SETS; i++)
-		if (set_name[i][0] && !strcmp(set_name[i], name))
-			return set_val[i];
+		if (set_name[slot][i][0] && !strcmp(set_name[slot][i], name))
+			return set_val[slot][i];
 #ifdef TG_STANDIN
 	/* the rigs' build (ECHATT.PRG): tests/standin's DC, its key and a made-up api_id it takes,
 	   while the user has set none; a released EChat has none of this */
@@ -221,34 +226,34 @@ static char *h_load(const char *name, long *len)
 
 /* ---------------- the user's api_id and api_hash ---------------- */
 
-void echat_api_set(const char *id, const char *hash)
+void echat_api_set(int slot, const char *id, const char *hash)
 {
-	snprintf(api_id, sizeof api_id, "%s", id);
-	snprintf(api_hash, sizeof api_hash, "%s", hash);
+	snprintf(api_id[slot], sizeof api_id[slot], "%s", id);
+	snprintf(api_hash[slot], sizeof api_hash[slot], "%s", hash);
 }
 
-int echat_api_isset(void)
+int echat_api_isset(int slot)
 {
-	return api_id[0] && api_hash[0];
+	return api_id[slot][0] && api_hash[slot][0];
 }
 
-const char *echat_api_id(void)
+const char *echat_api_id(int slot)
 {
-	return api_id;
+	return api_id[slot];
 }
 
-const char *echat_api_hash(void)
+const char *echat_api_hash(int slot)
 {
-	return api_hash;
+	return api_hash[slot];
 }
 
 /* kept as "id:hash" in FILE.DAT, encrypted like the networks' files (h_save);
    both empty: the file goes */
-int echat_api_save(const char *file, const char *id, const char *hash)
+int echat_api_save(int slot, const char *file, const char *id, const char *hash)
 {
-	char t[sizeof api_id + sizeof api_hash + 2], path[200];
+	char t[sizeof api_id[0] + sizeof api_hash[0] + 2], path[200];
 	int r;
-	echat_api_set(id, hash);
+	echat_api_set(slot, id, hash);
 	if (!id[0] && !hash[0]) {
 		file_path(path, sizeof path, file);
 		pf_remove(path);
@@ -261,22 +266,22 @@ int echat_api_save(const char *file, const char *id, const char *hash)
 }
 
 /* FILE.DAT read into memory: 1 when both are there */
-int echat_api_load(const char *file)
+int echat_api_load(int slot, const char *file)
 {
 	long n = 0;
 	char *t = h_load(file, &n), *colon;
-	api_id[0] = api_hash[0] = 0;
+	api_id[slot][0] = api_hash[slot][0] = 0;
 	if (!t)
 		return 0;
 	t[n] = 0;
 	colon = strchr(t, ':');
 	if (colon) {
 		*colon = 0;
-		echat_api_set(t, colon + 1);
+		echat_api_set(slot, t, colon + 1);
 	}
 	memset(t, 0, (size_t)n);
 	free(t);
-	return echat_api_isset();
+	return echat_api_isset(slot);
 }
 
 /* ---------------- a file the user picked (a photo to send) ---------------- */
@@ -308,9 +313,14 @@ static void h_log(const char *line)
 	conn_log("net", " -- ", line, (long)strlen(line));
 }
 
-const ECN_HOST echat_host = {
-	h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_file_size, h_file_read
-};
+/* one ECN_HOST per service slot: the same calls, and the slot's own settings */
+#define HOST_SLOT(n) \
+	static const char *h_setting##n(const char *name) { return setting_of(n, name); }
+HOST_SLOT(0) HOST_SLOT(1) HOST_SLOT(2) HOST_SLOT(3)
+#define HOST_INIT(n) \
+	{ h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting##n, (void *)n, \
+	  h_file_size, h_file_read }
+const ECN_HOST echat_hosts[ECHAT_SLOTS] = { HOST_INIT(0), HOST_INIT(1), HOST_INIT(2), HOST_INIT(3) };
 
 /* ---------------- MTProto's cryptography: TLS.OVL 1.26 ---------------- */
 

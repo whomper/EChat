@@ -61,7 +61,7 @@ static void settings(void)
 		eq = strchr(l, '=');
 		if (eq) {
 			*eq = 0;
-			echat_set(l, eq + 1);
+			echat_set(0, l, eq + 1);
 		}
 	}
 	free(s);

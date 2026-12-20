@@ -64,6 +64,8 @@ network is a new adapter, not a change to the program.
   - Then the calls: `sign_in`, `sign_out`, `list`, `open`, `mark_read`, `send_text`, `get_photo`,
     `send_photo` and `stop`.
   - `src/net/nets.c` lists the networks a build knows.
+  - The window runs every listed network at once, one slot each (`svc[i]`, `echat_hosts[i]`): a slot's
+    settings, key pair and account are its own, and an adapter names its files with its own prefix.
   - `tests/net` checks that every adapter fills every call and never blocks.
 - **The tree:**
   - Telegram's code is `src/net/telegram/`: `tg_net.c` (the adapter), the MTProto core, TL, and the pinned
