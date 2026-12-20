@@ -42,6 +42,19 @@ void dc_cut8(char *s, int n);
 /* s copied into d (n bytes, always ended), cut at a character boundary */
 void dc_copy(char *d, int n, const char *s);
 
+/* ---- dc_zlib.c: the Gateway's compress=zlib-stream ---- */
+
+typedef struct DCZ DCZ;
+#define DCZ_OK 0
+#define DCZ_BIG 1		/* decoded, but more than the buffer holds: its first cap bytes are there, *total says how many */
+#define DCZ_BAD (-1)		/* damaged: this stream is of no more use */
+DCZ *dcz_new(void);		/* about 35 KB */
+void dcz_free(DCZ *z);
+/* one gateway message (it ends in the 00 00 ff ff of Z_SYNC_FLUSH, which the caller has checked) unpacked into
+   out[cap]; *total: the bytes it unpacked to. The window stays for the next message of the stream. A message
+   that is too big is still decoded, so that the stream stays in step, and gives DCZ_BIG */
+int dcz_inflate(DCZ *z, const unsigned char *in, long n, char *out, long cap, long *total);
+
 /* ---- dc_rest.c: the REST calls, one at a time, Discord's rate limits ---- */
 
 typedef struct {

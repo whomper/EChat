@@ -25,10 +25,13 @@ Logs (stderr, or --log FILE) carry no message text, no names and no token: only 
 method, the route's shape, the status and opcode numbers.
 
 usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
-                          [--heartbeat-ms N] [--pad-guild BYTES] [--limit429 N] [--post403]
+                          [--heartbeat-ms N] [--pad-guild BYTES] [--pad-random] [--break-zlib N] [--limit429 N] [--post403]
                           [--post429 N] [--no-ack]
   --pad-guild BYTES  GUILD_CREATE carries a description that long (a big server: the
                      adapter's buffer skips what it can't hold)
+  --pad-random       with --pad-guild: the padding is random hex, which packs to about half its size
+  --break-zlib N     the Nth frame of the first zlib-stream connection is a damaged one (the adapter must fall
+                     back to the plain gateway)
   --limit429 N       the first N message-list requests are answered 429 (retry_after 0.4)
   --post403          the bot's POSTs to a channel are answered 403 (Missing Permissions, code 50013)
   --post429 N        the first N of the bot's POSTs are answered 429 (retry_after 0.4)
@@ -119,6 +122,7 @@ class State:
         h.append(mk(600000000000000012, CH_HARDWARE, "100000000000000003", "Nice, is that the new revision?", 5))
         self.limit_left = getattr(OPTS, "limit429", 0) or 0
         self.post429_left = getattr(OPTS, "post429", 0) or 0
+        self.breaks_left = 1    # --break-zlib damages one connection's frame only
         self.sessions = {}      # session_id -> Session (kept after the socket closes, for RESUME)
         self.live = set()       # Sessions with a socket
         self.nsess = 0
@@ -139,7 +143,17 @@ class State:
         return {"id": GUILD_ID, "name": "Studio Atari", "icon": None, "owner_id": USERS["100000000000000001"]["id"],
                 "member_count": 4, "large": False, "unavailable": False, "channels": self.channels(),
                 "members": [], "roles": [], "presences": [], "threads": [],
-                "description": "x" * (getattr(OPTS, "pad_guild", 0) or 0)}
+                "description": self.pad()}
+
+    def pad(self):
+        """the guild's padding: 'x' (packs to nothing), or with --pad-random fixed pseudo-random hex (packs to
+        about half its size: a packed message that does not fit the adapter's buffer)"""
+        n = getattr(OPTS, "pad_guild", 0) or 0
+        if not getattr(OPTS, "pad_random", False):
+            return "x" * n
+        import random
+        r = random.Random(1234)
+        return "".join("%02x" % r.randrange(256) for _ in range((n + 1) // 2))[:n]
 
     def post(self, ch, content, uid=None, ref=None):
         """a new message, the bot's own (what a REST POST by the bot makes) or, with uid, a user's
@@ -193,6 +207,7 @@ class Conn:
         self.z = zlib.compressobj() if zstream else None
         self.wlock = threading.Lock()
         self.closed = False
+        self.nsent = 0
 
     def _frame(self, opcode, payload):
         n = len(payload)
@@ -212,6 +227,10 @@ class Conn:
                 return
             if self.z:
                 data = self.z.compress(raw) + self.z.flush(zlib.Z_SYNC_FLUSH)
+                self.nsent += 1
+                if getattr(OPTS, "break_zlib", 0) and self.nsent == OPTS.break_zlib and STATE.breaks_left > 0:
+                    STATE.breaks_left -= 1
+                    data = b"\x07\x00\x00\xff\xff"      # a block of the invalid type 3: a damaged stream
                 fr = self._frame(0x2, data)
             else:
                 fr = self._frame(0x1, raw)
@@ -505,6 +524,8 @@ def main():
     ap.add_argument("--push-after", type=float, default=None)
     ap.add_argument("--heartbeat-ms", type=int, default=41250)
     ap.add_argument("--pad-guild", type=int, default=0)
+    ap.add_argument("--pad-random", action="store_true")
+    ap.add_argument("--break-zlib", type=int, default=0)
     ap.add_argument("--limit429", type=int, default=0)
     ap.add_argument("--post403", action="store_true")
     ap.add_argument("--post429", type=int, default=0)

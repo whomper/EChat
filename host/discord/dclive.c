@@ -6,7 +6,7 @@
  * stand-in's fake token). tests/discord/run.py starts the stand-in with the options a scenario needs and
  * checks its log afterwards.
  *   usage: dclive PORT SCENARIO
- *   SCENARIO: basic push resume badtoken kept big pad limit noack send hebrew toolong send403 send429
+ *   SCENARIO: (add -plain: no zlib-stream) basic push zlib zlibresume zlibbig zlibbad resume badtoken kept big pad limit noack send hebrew toolong send403 send429
  * Prints "ok   ..." and "FAIL ..." lines; the exit status is the number of failures.
  */
 #include <arpa/inet.h>
@@ -92,7 +92,13 @@ static void h_log(const char *line)
 		logbuf[loglen] = 0;
 	}
 }
-static const char *h_setting(const char *name) { return !strcmp(name, "server") ? server : ""; }
+static int plain;	/* the scenario's name ends in -plain: no zlib-stream */
+static const char *h_setting(const char *name)
+{
+	if (!strcmp(name, "compress"))
+		return plain ? "0" : "1";
+	return !strcmp(name, "server") ? server : "";
+}
 static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, 0, 0 };
 
 /* ---- the events seen ---- */
@@ -465,6 +471,19 @@ static void pad(void)
 	check_log();
 }
 
+/* the zlib stream can't go on (a packed event too big for its buffer, a damaged frame): the adapter connects again
+   without it and ends up online with its rows */
+static void zfallback(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(15000, p_rows2, 0), "online with the channels after falling back to the plain gateway");
+	check(strstr(logbuf, "link lost") != 0, "the lost stream was logged");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert for it");
+	net->destroy(ac);
+	check_log();
+}
+
 static int p_wait(int from) { return count_type(from, ECN_EV_WAIT) > 0; }
 
 static void limit(void)
@@ -665,6 +684,15 @@ int main(int argc, char **argv)
 	}
 	port = (unsigned short)atoi(argv[1]);
 	sc = argv[2];
+	{
+		size_t k = strlen(sc);
+		if (k > 6 && !strcmp(sc + k - 6, "-plain")) {
+			static char b[32];
+			snprintf(b, sizeof b, "%.*s", (int)(k - 6), sc);
+			sc = b;
+			plain = 1;
+		}
+	}
 	snprintf(server, sizeof server, "127.0.0.1:%u", port);
 	net = ecn_find("discord");
 	if (!net) {
@@ -672,8 +700,9 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	if (!strcmp(sc, "basic")) basic();
-	else if (!strcmp(sc, "push")) push();
-	else if (!strcmp(sc, "resume")) resume();
+	else if (!strcmp(sc, "push") || !strcmp(sc, "zlib")) push();
+	else if (!strcmp(sc, "resume") || !strcmp(sc, "zlibresume")) resume();
+	else if (!strcmp(sc, "zlibbig") || !strcmp(sc, "zlibbad")) zfallback();
 	else if (!strcmp(sc, "badtoken")) badtoken();
 	else if (!strcmp(sc, "kept")) kept_run();
 	else if (!strcmp(sc, "big")) big();
