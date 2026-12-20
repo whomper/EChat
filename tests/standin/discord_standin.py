@@ -25,7 +25,11 @@ Logs (stderr, or --log FILE) carry no message text, no names and no token: only 
 method, the route's shape, the status and opcode numbers.
 
 usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
-                          [--heartbeat-ms N]
+                          [--heartbeat-ms N] [--pad-guild BYTES] [--limit429 N] [--no-ack]
+  --pad-guild BYTES  GUILD_CREATE carries a description that long (a big server: the
+                     adapter's buffer skips what it can't hold)
+  --limit429 N       the first N message-list requests are answered 429 (retry_after 0.4)
+  --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
   prints "discord-standin http PORT" when it listens (PORT 0 = any free port).
   TLS is not done here; run behind a TLS terminator if a client insists (--tls
   is reserved for that and refused for now).
@@ -110,6 +114,7 @@ class State:
                                   "proxy_url": "http://127.0.0.1/attachments/board.png",
                                   "content_type": "image/png", "width": 640, "height": 480}]))
         h.append(mk(600000000000000012, CH_HARDWARE, "100000000000000003", "Nice, is that the new revision?", 5))
+        self.limit_left = getattr(OPTS, "limit429", 0) or 0
         self.sessions = {}      # session_id -> Session (kept after the socket closes, for RESUME)
         self.live = set()       # Sessions with a socket
         self.nsess = 0
@@ -129,13 +134,16 @@ class State:
     def guild_create(self):
         return {"id": GUILD_ID, "name": "Studio Atari", "icon": None, "owner_id": USERS["100000000000000001"]["id"],
                 "member_count": 4, "large": False, "unavailable": False, "channels": self.channels(),
-                "members": [], "roles": [], "presences": [], "threads": []}
+                "members": [], "roles": [], "presences": [], "threads": [],
+                "description": "x" * (getattr(OPTS, "pad_guild", 0) or 0)}
 
-    def post(self, ch, content):
+    def post(self, ch, content, uid=None):
+        """a new message, the bot's own (what a REST POST by the bot makes) or, with uid, a user's
+        (the other side of a test: POST with the header X-Standin-Author: a user's id)"""
         with self.lock:
             self.next_id += 1
             m = mk(self.next_id, ch, "100000000000000001", content, 10)
-            m["author"] = BOT
+            m["author"] = USERS[uid] if uid in USERS else BOT
             m["timestamp"] = snowflake_ts(int(time.time() * 1000))
             self.messages[ch].append(m)
         self.dispatch("MESSAGE_CREATE", dict(m, guild_id=GUILD_ID))
@@ -259,8 +267,8 @@ def log(msg):
 
 
 LOGF = None
-STATE = State()
 OPTS = None
+STATE = State()
 
 
 class H(BaseHTTPRequestHandler):
@@ -326,6 +334,9 @@ class H(BaseHTTPRequestHandler):
             shape = "channels/:id/messages"
             if ch not in STATE.messages:
                 obj = {"message": "Unknown Channel", "code": 10003}
+            elif method == "GET" and STATE.limit_left > 0:
+                STATE.limit_left -= 1
+                code, obj = 429, {"message": "You are being rate limited.", "retry_after": 0.4, "global": False}
             elif method == "GET":
                 try:
                     lim = int(q.get("limit", ["50"])[0])
@@ -349,7 +360,7 @@ class H(BaseHTTPRequestHandler):
                 except ValueError:
                     code, obj = 400, {"message": "Cannot send an empty message", "code": 50006}
                 else:
-                    code, obj = 200, STATE.post(ch, c)
+                    code, obj = 200, STATE.post(ch, c, self.headers.get("X-Standin-Author"))
         log("%s %s -> %d" % (method, shape, code))
         self._json(code, obj)
 
@@ -385,7 +396,8 @@ class H(BaseHTTPRequestHandler):
                     break
                 log("gateway op %s" % code)
                 if code == 1:
-                    c.send_json({"op": 11})
+                    if not getattr(OPTS, "no_ack", False):
+                        c.send_json({"op": 11})
                 elif code == 2:
                     d = msg.get("d") or {}
                     if d.get("token") != TOKEN:
@@ -425,7 +437,7 @@ class H(BaseHTTPRequestHandler):
                           "application": {"id": BOT_ID, "flags": 0}, "shard": [0, 1]})
         s.event("GUILD_CREATE", STATE.guild_create())
         if OPTS.push_after is not None:
-            threading.Timer(OPTS.push_after, lambda: STATE.post(CH_GENERAL, "Pushed hello from the stand-in.")).start()
+            threading.Timer(OPTS.push_after, lambda: STATE.post(CH_GENERAL, "Pushed hello from the stand-in.", "100000000000000002")).start()
         return s
 
     def resume(self, c, d):
@@ -450,10 +462,10 @@ class H(BaseHTTPRequestHandler):
         return s
 
 
-def make_server(port=0, heartbeat_ms=41250, push_after=None, logfile=None):
+def make_server(port=0, heartbeat_ms=41250, push_after=None, logfile=None, **more):
     """for the self-test: (server, port); the caller runs serve_forever in a thread"""
     global OPTS, LOGF, STATE
-    OPTS = argparse.Namespace(heartbeat_ms=heartbeat_ms, push_after=push_after)
+    OPTS = argparse.Namespace(heartbeat_ms=heartbeat_ms, push_after=push_after, **more)
     LOGF = open(logfile, "a") if logfile else open("/dev/null", "w")
     STATE = State()
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
@@ -462,18 +474,22 @@ def make_server(port=0, heartbeat_ms=41250, push_after=None, logfile=None):
 
 
 def main():
-    global OPTS, LOGF
+    global OPTS, LOGF, STATE
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--log")
     ap.add_argument("--push-after", type=float, default=None)
     ap.add_argument("--heartbeat-ms", type=int, default=41250)
+    ap.add_argument("--pad-guild", type=int, default=0)
+    ap.add_argument("--limit429", type=int, default=0)
+    ap.add_argument("--no-ack", action="store_true")
     ap.add_argument("--tls", action="store_true", help="reserved: not implemented")
     OPTS = ap.parse_args()
     if OPTS.tls:
         sys.exit("discord_standin: --tls is not implemented (plain HTTP only)")
     if OPTS.log:
         LOGF = open(OPTS.log, "a")
+    STATE = State()
     srv = ThreadingHTTPServer(("127.0.0.1", OPTS.port), H)
     srv.daemon_threads = True
     print("discord-standin http %d" % srv.server_address[1], flush=True)
