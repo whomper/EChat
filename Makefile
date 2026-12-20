@@ -70,11 +70,11 @@ DIST    := build/atari/ECHAT.PRG $(COMMON)/tlsovl/tls.ovl $(COMMON)/tlsovl/tls06
 ICONS   := icons/ECHAT.RSC icons/ECHATNV.RSC icons/ECHAT.ICN icons/ECHATMK.ICN
 lc = $(shell basename $(1) | tr A-Z a-z)
 # the FireBee's package (decided 22 Nov 2026: native, a zip of its own, the same file names): ECHAT.PRG as
-# ColdFire code (tools/mkcf.py: common's mkfirebee.py's rules over atari/Makefile's), TLS.OVL as common's
+# ColdFire code (common's mkfirebee.py, --chdir atari: its rules over atari/Makefile's), TLS.OVL as common's
 # tlsfb.ovl under its standard name, no PIC.OVL (pic_ovl.c never loads it where _CF_ is set: the CPU's own
 # path draws photos, and the FireBee has no DSP) and no tls060.ovl
 firebee: atari
-	python3 -I tools/mkcf.py build/cf/ECHAT.PRG
+	python3 -I $(COMMON)/tools/mkfirebee.py --chdir atari --elf ../build/atari/echat.elf --outdir ../build/cf/ build/cf/ECHAT.PRG
 FBDIST  := build/cf/ECHAT.PRG $(COMMON)/tlsovl/tlsfb.ovl binary/ECHAT.HYP binary/ECHAT.REF
 dist: all help firebee
 	rm -rf dist
