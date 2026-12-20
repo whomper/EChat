@@ -27,6 +27,7 @@ method, the route's shape, the status and opcode numbers.
 usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
                           [--heartbeat-ms N] [--pad-guild BYTES] [--pad-random] [--break-zlib N] [--limit429 N] [--post403]
                           [--post429 N] [--no-ack]
+                          [--close-after S:CODE] [--op7-after S] [--resume-invalid N] [--resume-invalid-true N]
   --pad-guild BYTES  GUILD_CREATE carries a description that long (a big server: the
                      adapter's buffer skips what it can't hold)
   --pad-random       with --pad-guild: the padding is random hex, which packs to about half its size
@@ -35,6 +36,11 @@ usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
   --limit429 N       the first N message-list requests are answered 429 (retry_after 0.4)
   --post403          the bot's POSTs to a channel are answered 403 (Missing Permissions, code 50013)
   --post429 N        the first N of the bot's POSTs are answered 429 (retry_after 0.4)
+  --close-after S:CODE   the first session's socket is closed S seconds after its IDENTIFY with that close code
+                     (4000: resumable; 4007, 4009, 1000: a new session; 4004, 4014: fatal), once
+  --op7-after S      the same with a RECONNECT (op 7) instead of a close
+  --resume-invalid N the first N RESUMEs are answered INVALID_SESSION with d false (a new IDENTIFY follows)
+  --resume-invalid-true N  the first N RESUMEs are answered INVALID_SESSION with d true (resumable: asked again)
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
   prints "discord-standin http PORT" when it listens (PORT 0 = any free port).
   TLS is not done here; run behind a TLS terminator if a client insists (--tls
@@ -122,6 +128,9 @@ class State:
         h.append(mk(600000000000000012, CH_HARDWARE, "100000000000000003", "Nice, is that the new revision?", 5))
         self.limit_left = getattr(OPTS, "limit429", 0) or 0
         self.post429_left = getattr(OPTS, "post429", 0) or 0
+        self.resume_invalid = getattr(OPTS, "resume_invalid", 0) or 0
+        self.resume_invalid_true = getattr(OPTS, "resume_invalid_true", 0) or 0
+        self.scripted = True    # --close-after and --op7-after act once, on the first session
         self.breaks_left = 1    # --break-zlib damages one connection's frame only
         self.sessions = {}      # session_id -> Session (kept after the socket closes, for RESUME)
         self.live = set()       # Sessions with a socket
@@ -452,6 +461,14 @@ class H(BaseHTTPRequestHandler):
                     sess = self.start_session(c, d)
                 elif code == 6:
                     d = msg.get("d") or {}
+                    if STATE.resume_invalid_true > 0:
+                        STATE.resume_invalid_true -= 1
+                        c.send_json({"op": 9, "d": True})
+                        continue
+                    if STATE.resume_invalid > 0:
+                        STATE.resume_invalid -= 1
+                        c.send_json({"op": 9, "d": False})
+                        continue
                     sess = self.resume(c, d)
                     if not sess:
                         c.send_json({"op": 9, "d": False})
@@ -479,6 +496,13 @@ class H(BaseHTTPRequestHandler):
                           "session_id": sid, "resume_gateway_url": "ws://%s/" % self.headers.get("Host", "127.0.0.1"),
                           "application": {"id": BOT_ID, "flags": 0}, "shard": [0, 1]})
         s.event("GUILD_CREATE", STATE.guild_create())
+        if STATE.scripted and (getattr(OPTS, "close_after", None) or getattr(OPTS, "op7_after", None) is not None):
+            STATE.scripted = False
+            if getattr(OPTS, "op7_after", None) is not None:
+                threading.Timer(OPTS.op7_after, lambda: c.send_json({"op": 7, "d": None})).start()
+            else:
+                secs, code = OPTS.close_after.split(":")
+                threading.Timer(float(secs), lambda: c.send_close(int(code))).start()
         if OPTS.push_after is not None:
             threading.Timer(OPTS.push_after, lambda: STATE.post(CH_GENERAL, "Pushed hello from the stand-in.", "100000000000000002")).start()
         return s
@@ -530,6 +554,10 @@ def main():
     ap.add_argument("--post403", action="store_true")
     ap.add_argument("--post429", type=int, default=0)
     ap.add_argument("--no-ack", action="store_true")
+    ap.add_argument("--close-after")
+    ap.add_argument("--op7-after", type=float)
+    ap.add_argument("--resume-invalid", type=int, default=0)
+    ap.add_argument("--resume-invalid-true", type=int, default=0)
     ap.add_argument("--tls", action="store_true", help="reserved: not implemented")
     OPTS = ap.parse_args()
     if OPTS.tls:
