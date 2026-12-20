@@ -6,9 +6,11 @@
 #include "net.h"
 
 extern const ECN_NET ecn_telegram;	/* src/net/telegram/tg_net.c */
+extern const ECN_NET ecn_discord;	/* src/net/discord/dc_net.c */
 
 const ECN_NET *const ecn_nets[] = {
 	&ecn_telegram,
+	&ecn_discord,
 	0
 };
 

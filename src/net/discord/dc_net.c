@@ -1,0 +1,1203 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 AERA | Erez Yaary */
+/*
+ * dc_net.c - Discord as one of EChat's networks (src/net/net.h), with a bot account (DESIGN decision 15; read
+ * only for now: the chat list, the history, the new messages).
+ *
+ * The Gateway (a WebSocket, common's ws.c over conn.c, TLS through TLS.OVL) carries the events; REST (dc_rest.c,
+ * on http.c) fetches a channel's history. In slices from step(): HELLO, the heartbeat (the first after the
+ * interval times a random fraction, an ACK to every one or the link is called dead), IDENTIFY with the intents
+ * GUILDS, GUILD_MESSAGES, DIRECT_MESSAGES and MESSAGE_CONTENT, READY, GUILD_CREATE (its channels become chat rows),
+ * MESSAGE_CREATE (the open chat's, else an unread count), and on a lost link RESUME with the session kept, a
+ * back-off of 1 s doubling to 1 minute, and an IDENTIFY never within 5 s of the last. A gateway message is read
+ * into one fixed 128 KB buffer; a bigger one (a large server's GUILD_CREATE) is skipped (ws.c's WS_SKIP_BIG) and
+ * counted. What blocks, as common's conn.c and http.c do (their waits give the machine its turn): opening the
+ * connection with its TLS handshake, and a REST call.
+ *
+ * Ids stay text (snowflakes). Nothing is logged but counts, codes and states: never a message, a name, a token or
+ * an id. The token is asked for as ECN_ASK_TOKEN and kept by the host (encrypted), under DCTOKEN.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include "dc.h"
+#include "ws.h"
+
+#define GWBUF (128 * 1024L)
+#define MAXCH 256		/* channels kept (text channels and direct messages) */
+#define MAXGD 24
+#define MAXCAT 96
+#define QN 6			/* events waiting for poll() (a message makes up to 3) */
+#define HIST_MAX 50		/* a history page: its JSON is some 1.5 KB a message */
+#define HIST_BODY (160 * 1024L)
+#define INTENTS 37377		/* GUILDS 1, GUILD_MESSAGES 1<<9, DIRECT_MESSAGES 1<<12, MESSAGE_CONTENT 1<<15 */
+#define DM 255			/* a channel's guild: none */
+#define TOKFILE "DCTOKEN"
+
+enum { S_IDLE, S_NEEDTOKEN, S_WAIT, S_CONNECT, S_HS, S_LIVE, S_FAILED };
+
+typedef struct { char id[DC_SNOW]; char name[40]; } GUILD;
+typedef struct { char id[DC_SNOW]; char name[32]; unsigned char guild; } CAT;
+typedef struct {
+	char id[DC_SNOW];
+	char name[44];		/* a channel's; a direct message's other side */
+	char parent[DC_SNOW];	/* its category's id */
+	char preview[ECN_NAME];
+	int64_t time;
+	int unread;
+	unsigned char guild;	/* GUILD index, DM */
+	unsigned char used, dirty, gone;
+} CHAN;
+typedef struct { ECN_EVENT ev; char text[DC_TEXT]; } QE;
+
+struct ECN {
+	const ECN_HOST *h;
+	int state;
+	char token[104];
+	DC_REST rest;
+	char gw_host[64], gw_def[64];	/* the gateway's address, and the default one's (for a new session) */
+	unsigned short gw_port, gw_def_port;
+	int gw_tls, gw_def_tls;
+	CONN *c;
+	WS ws;
+	char *gwbuf;
+	/* the session */
+	char session[64], my_id[DC_SNOW];
+	long seq;
+	int have_seq, can_resume, ready_seen, got_hello, ident_kind;
+	unsigned long hb_ms, hb_due, retry_at, ident_at, last_ident, backoff;
+	int hb_ack, have_ident;
+	unsigned long rnd;
+	unsigned long skipped, nevents;
+	/* what the core sees */
+	GUILD gd[MAXGD];
+	CAT cat[MAXCAT];
+	CHAN ch[MAXCH];
+	int ngd, ncat, nch;
+	char open_chat[DC_SNOW];
+	QE q[QN];
+	int qhead, qn;
+	char tmp[DC_TEXT];
+	/* a history page asked for, and one on its way out */
+	struct { int on; char chat[DC_SNOW], before[DC_SNOW]; int count, dir; } hist;
+	SBUF hbody;
+	long hoff[HIST_MAX];
+	int hn, hnext, hdir, hcount;
+	char hchat[DC_SNOW];
+	QE out;			/* the event poll() last gave: its text lives here */
+};
+
+static void dlog(ECN *n, const char *fmt, ...)
+{
+	char b[120];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(b, sizeof b, fmt, ap);
+	va_end(ap);
+	if (n->h->log)
+		n->h->log(b);
+}
+
+static int after(unsigned long now, unsigned long t)
+{
+	return (long)(now - t) >= 0;
+}
+
+static unsigned long rnd(ECN *n)
+{
+	n->rnd ^= n->rnd << 13;
+	n->rnd ^= n->rnd >> 17;
+	n->rnd ^= n->rnd << 5;
+	return n->rnd;
+}
+
+/* ---- the events waiting ---- */
+
+static QE *qpush(ECN *n)
+{
+	QE *e;
+	if (n->qn >= QN)
+		return 0;
+	e = &n->q[(n->qhead + n->qn++) % QN];
+	memset(&e->ev, 0, sizeof e->ev);
+	return e;
+}
+
+static void say(ECN *n, int type, const char *text)
+{
+	QE *e = qpush(n);
+	if (!e)
+		return;
+	e->ev.type = type;
+	dc_copy(e->ev.text, (int)sizeof e->ev.text, text);
+}
+
+static void status(ECN *n, const char *text)
+{
+	say(n, ECN_EV_STATUS, text);
+}
+
+static void ask_token(ECN *n, const char *hint)
+{
+	QE *e = qpush(n);
+	n->state = S_NEEDTOKEN;
+	if (!e)
+		return;
+	e->ev.type = ECN_EV_SIGNIN;
+	e->ev.ask = ECN_ASK_TOKEN;
+	dc_copy(e->ev.hint, (int)sizeof e->ev.hint, hint);
+}
+
+/* ---- the tables ---- */
+
+static CHAN *find_ch(ECN *n, const char *id)
+{
+	int i;
+	for (i = 0; i < MAXCH; i++)
+		if (n->ch[i].used && !n->ch[i].gone && !strcmp(n->ch[i].id, id))
+			return &n->ch[i];
+	return 0;
+}
+
+static CHAN *new_ch(ECN *n, const char *id)
+{
+	int i;
+	for (i = 0; i < MAXCH; i++)
+		if (!n->ch[i].used) {
+			memset(&n->ch[i], 0, sizeof n->ch[i]);
+			n->ch[i].used = 1;
+			n->ch[i].dirty = 1;
+			dc_copy(n->ch[i].id, (int)sizeof n->ch[i].id, id);
+			n->nch++;
+			return &n->ch[i];
+		}
+	return 0;
+}
+
+static int find_gd(ECN *n, const char *id)
+{
+	int i;
+	for (i = 0; i < n->ngd; i++)
+		if (!strcmp(n->gd[i].id, id))
+			return i;
+	return -1;
+}
+
+/* a snowflake's time, Unix seconds, from decimal digits with 32-bit arithmetic: its id >> 22 is milliseconds since
+   2015-01-01 (a long division by 2^22 digit by digit, then the last three digits dropped: seconds) */
+static int64_t snow_time(const char *id)
+{
+	char q[24];
+	unsigned long rem = 0, v = 0;
+	int k = 0, i, len = (int)strlen(id);
+	if (len < 8 || len > 20)
+		return 0;
+	for (i = 0; i < len; i++) {
+		unsigned long cur;
+		if (id[i] < '0' || id[i] > '9')
+			return 0;
+		cur = rem * 10 + (unsigned long)(id[i] - '0');
+		if (k || (cur >> 22))
+			q[k++] = (char)('0' + (cur >> 22));
+		rem = cur & 0x3fffff;
+	}
+	if (k <= 3 || k > 13)
+		return 0;
+	for (i = 0; i < k - 3; i++)
+		v = v * 10 + (unsigned long)(q[i] - '0');
+	return (int64_t)v + 1420070400L;
+}
+
+/* a channel object (a guild's, or CHANNEL_CREATE's) at j: a category goes to cat[], a text channel to ch[] */
+static void take_channel(ECN *n, JS *j, int guild)
+{
+	char key[24], id[DC_SNOW], name[48], parent[DC_SNOW], last[DC_SNOW], gid[DC_SNOW];
+	int type = -1;
+	CHAN *c;
+	id[0] = name[0] = parent[0] = last[0] = gid[0] = 0;
+	if (js_peek(j) != '{') {
+		js_skip(j);
+		return;
+	}
+	js_obj(j);
+	while (js_key(j, key, sizeof key)) {
+		if (!strcmp(key, "id"))
+			js_str(j, id, sizeof id);
+		else if (!strcmp(key, "type"))
+			type = (int)js_num(j, 0);
+		else if (!strcmp(key, "name"))
+			js_str(j, name, sizeof name);
+		else if (!strcmp(key, "parent_id"))
+			js_str(j, parent, sizeof parent);
+		else if (!strcmp(key, "last_message_id"))
+			js_str(j, last, sizeof last);
+		else if (!strcmp(key, "guild_id"))
+			js_str(j, gid, sizeof gid);
+		else
+			js_skip(j);
+	}
+	if (j->bad || !id[0])
+		return;
+	if (guild < 0 && gid[0])
+		guild = find_gd(n, gid);
+	if (type == 4) {
+		int i;
+		if (guild < 0)
+			return;
+		for (i = 0; i < n->ncat && strcmp(n->cat[i].id, id); i++)
+			;
+		if (i == n->ncat) {
+			if (n->ncat >= MAXCAT)
+				return;
+			n->ncat++;
+		}
+		dc_copy(n->cat[i].id, (int)sizeof n->cat[i].id, id);
+		dc_copy(n->cat[i].name, (int)sizeof n->cat[i].name, name);
+		dc_cut8(n->cat[i].name, sizeof n->cat[i].name);
+		n->cat[i].guild = (unsigned char)guild;
+		return;
+	}
+	if ((type != 0 && type != 5) || guild < 0)
+		return;
+	c = find_ch(n, id);
+	if (!c)
+		c = new_ch(n, id);
+	if (!c)
+		return;
+	dc_copy(c->name, (int)sizeof c->name, name);
+	dc_cut8(c->name, sizeof c->name);
+	dc_copy(c->parent, (int)sizeof c->parent, parent);
+	c->guild = (unsigned char)guild;
+	if (!c->time)
+		c->time = snow_time(last);
+	c->dirty = 1;
+}
+
+static void guild_create(ECN *n, JS *d)
+{
+	JS j = *d;
+	char key[24], id[DC_SNOW], name[40];
+	int g, hasch = 0;
+	id[0] = name[0] = 0;
+	if (js_peek(&j) != '{')
+		return;
+	js_obj(&j);
+	while (js_key(&j, key, sizeof key)) {
+		if (!strcmp(key, "id"))
+			js_str(&j, id, sizeof id);
+		else if (!strcmp(key, "name"))
+			js_str(&j, name, sizeof name);
+		else
+			js_skip(&j);
+	}
+	if (j.bad || !id[0])
+		return;
+	g = find_gd(n, id);
+	if (g < 0) {
+		if (n->ngd >= MAXGD) {
+			dlog(n, "a server dropped: the table is full");
+			return;
+		}
+		g = n->ngd++;
+		dc_copy(n->gd[g].id, (int)sizeof n->gd[g].id, id);
+	}
+	dc_copy(n->gd[g].name, (int)sizeof n->gd[g].name, name);
+	dc_cut8(n->gd[g].name, sizeof n->gd[g].name);
+	/* its channels (second pass: the order of a guild's keys is not promised) */
+	j = *d;
+	js_obj(&j);
+	while (js_key(&j, key, sizeof key)) {
+		if (!strcmp(key, "channels") && js_peek(&j) == '[') {
+			js_arr(&j);
+			while (js_item(&j)) {
+				take_channel(n, &j, g);
+				hasch++;
+			}
+		} else
+			js_skip(&j);
+	}
+	dlog(n, "guild: %d channels", hasch);
+}
+
+/* the chat row of ch[i], as the core is shown it */
+static void make_row(ECN *n, CHAN *c, ECN_CHAT *r)
+{
+	memset(r, 0, sizeof *r);
+	dc_copy(r->id, (int)sizeof r->id, c->id);
+	r->time = c->time;
+	r->unread = c->unread;
+	dc_copy(r->preview, (int)sizeof r->preview, c->preview);
+	/* read only for now (no sending yet): the core shows no input line */
+	r->flags = ECN_CHAT_READONLY;
+	if (c->guild == DM) {
+		dc_copy(r->title, (int)sizeof r->title, c->name[0] ? c->name : "Direct message");
+	} else {
+		int i;
+		r->flags |= ECN_CHAT_GROUP;
+		snprintf(r->title, sizeof r->title, "%s #%s", n->gd[c->guild].name, c->name);
+		dc_cut8(r->title, sizeof r->title);
+		dc_copy(r->guild, (int)sizeof r->guild, n->gd[c->guild].name);
+		for (i = 0; i < n->ncat; i++)
+			if (c->parent[0] && !strcmp(n->cat[i].id, c->parent) && n->cat[i].guild == c->guild) {
+				dc_copy(r->category, (int)sizeof r->category, n->cat[i].name);
+				break;
+			}
+	}
+}
+
+/* ---- the gateway ---- */
+
+static void gw_send(ECN *n, const char *json)
+{
+	if (n->c && n->ws.state == WS_S_OPEN)
+		ws_send(&n->ws, WS_TEXT, json, (long)strlen(json));
+}
+
+static void gw_drop(ECN *n)
+{
+	if (n->c) {
+		conn_close(n->c);
+		n->c = 0;
+	}
+	n->got_hello = 0;
+	n->ident_kind = 0;
+}
+
+/* the link is lost: back off, then connect again (resume where the session allows) */
+static void reconnect(ECN *n, int resume, const char *why)
+{
+	unsigned long now = n->h->ms();
+	gw_drop(n);
+	if (!resume)
+		n->can_resume = 0;
+	n->backoff = n->backoff ? (n->backoff < 30000 ? n->backoff * 2 : 60000) : 1000;
+	n->retry_at = now + n->backoff + (rnd(n) % 500);
+	n->state = S_WAIT;
+	dlog(n, "link lost: %s; again in %lu ms, resume %d", why, n->backoff, n->can_resume);
+	status(n, "Reconnecting...");
+}
+
+static void open_gateway(ECN *n)
+{
+	char err[160], host[80], path[48];
+	CONN *c;
+	if (n->can_resume && n->session[0]) {
+		/* resume_gateway_url: as READY gave it (set in gw_host) */
+	} else {
+		dc_copy(n->gw_host, (int)sizeof n->gw_host, n->gw_def);
+		n->gw_port = n->gw_def_port;
+		n->gw_tls = n->gw_def_tls;
+	}
+	n->state = S_CONNECT;
+	err[0] = 0;
+	c = conn_open("DISCORD", n->gw_host, n->gw_port, 4096, n->gw_tls ? SEC_TLS : SEC_PLAIN, err, sizeof err);
+	if (!c) {
+		dlog(n, "gateway connect failed: %.80s", err);
+		reconnect(n, n->can_resume, "connect");
+		return;
+	}
+	c->timeout_ms = 20000;
+	n->c = c;
+	ws_init(&n->ws, n->gwbuf, GWBUF, WS_SKIP_BIG);
+	if (n->gw_port && !((n->gw_tls && n->gw_port == 443) || (!n->gw_tls && n->gw_port == 80)))
+		snprintf(host, sizeof host, "%s:%u", n->gw_host, n->gw_port);
+	else
+		dc_copy(host, (int)sizeof host, n->gw_host);
+	snprintf(path, sizeof path, "/?v=10&encoding=json");
+	if (!ws_start(&n->ws, c, host, path, 0)) {
+		dlog(n, "gateway upgrade failed");
+		reconnect(n, n->can_resume, "upgrade");
+		return;
+	}
+	n->state = S_HS;
+}
+
+static void send_heartbeat(ECN *n)
+{
+	char b[48];
+	if (n->have_seq)
+		snprintf(b, sizeof b, "{\"op\":1,\"d\":%ld}", n->seq);
+	else
+		snprintf(b, sizeof b, "{\"op\":1,\"d\":null}");
+	gw_send(n, b);
+}
+
+/* IDENTIFY or RESUME, once its time has come (an IDENTIFY not within 5 s of the last: Discord's limit) */
+static void send_ident(ECN *n)
+{
+	char b[400];
+	int k;
+	if (n->ident_kind == 2) {
+		k = snprintf(b, sizeof b, "{\"op\":6,\"d\":{\"token\":");
+		k = js_put(b, k, sizeof b, n->token);
+		if (k > 0)
+			k += snprintf(b + k, sizeof b - (size_t)k, ",\"session_id\":\"%s\",\"seq\":%ld}}", n->session, n->seq);
+	} else {
+		k = snprintf(b, sizeof b, "{\"op\":2,\"d\":{\"token\":");
+		k = js_put(b, k, sizeof b, n->token);
+		if (k > 0)
+			k += snprintf(b + k, sizeof b - (size_t)k,
+				      ",\"intents\":%d,\"properties\":{\"os\":\"atari\",\"browser\":\"echat\",\"device\":\"echat\"}}}", INTENTS);
+		n->last_ident = n->h->ms();
+		n->have_ident = 1;
+	}
+	if (k > 0)
+		gw_send(n, b);
+	memset(b, 0, sizeof b);	/* (the token sat in it) */
+	dlog(n, "sent %s", n->ident_kind == 2 ? "resume" : "identify");
+	n->ident_kind = 0;
+}
+
+static void emit_online(ECN *n)
+{
+	n->backoff = 0;
+	status(n, "Online");
+}
+
+static void on_message_create(ECN *n, JS *d, int update)
+{
+	ECN_MSG m;
+	DC_MX x;
+	CHAN *c;
+	char *text = n->tmp;
+	QE *e;
+	if (!dc_message(d, &m, text, DC_TEXT, n->my_id, &x))
+		return;
+	if (update && !(m.flags & ECN_MSG_EDITED))
+		return;			/* (an embed resolved, a pin: nothing to show) */
+	c = find_ch(n, m.chat);
+	if (!c && !x.guild[0] && m.chat[0]) {
+		c = new_ch(n, m.chat);	/* a direct message: its row appears with its first message */
+		if (c) {
+			c->guild = DM;
+			if (!(m.flags & ECN_MSG_OUT))
+				dc_copy(c->name, (int)sizeof c->name, m.sender);
+			dc_cut8(c->name, sizeof c->name);
+		}
+	}
+	if (!c)
+		return;
+	if (!update) {
+		char *nl;
+		c->time = m.time ? m.time : c->time;
+		dc_copy(c->preview, (int)sizeof c->preview, text);
+		if ((nl = strchr(c->preview, '\n')) != 0)
+			*nl = 0;
+		dc_cut8(c->preview, sizeof c->preview);
+		c->dirty = 1;
+	}
+	n->nevents++;
+	if (!strcmp(m.chat, n->open_chat)) {
+		e = qpush(n);
+		if (!e)
+			return;
+		e->ev.type = ECN_EV_MESSAGE;
+		e->ev.msg = m;
+		memcpy(e->text, text, strlen(text) + 1);
+		e->ev.msg.text = e->text;
+	} else if (!update && !(m.flags & ECN_MSG_OUT)) {
+		c->unread++;
+	}
+}
+
+static void on_message_delete(ECN *n, JS *d)
+{
+	char key[24], id[DC_SNOW], ch[DC_SNOW];
+	QE *e;
+	id[0] = ch[0] = 0;
+	if (js_peek(d) != '{')
+		return;
+	js_obj(d);
+	while (js_key(d, key, sizeof key)) {
+		if (!strcmp(key, "id"))
+			js_str(d, id, sizeof id);
+		else if (!strcmp(key, "channel_id"))
+			js_str(d, ch, sizeof ch);
+		else
+			js_skip(d);
+	}
+	if (!id[0] || strcmp(ch, n->open_chat) || !(e = qpush(n)))
+		return;
+	e->ev.type = ECN_EV_DELETED;
+	dc_copy(e->ev.msg.chat, (int)sizeof e->ev.msg.chat, ch);
+	dc_copy(e->ev.msg.id, (int)sizeof e->ev.msg.id, id);
+}
+
+static void on_ready(ECN *n, JS *d)
+{
+	char key[24], url[96];
+	QE *e;
+	url[0] = 0;
+	n->session[0] = n->my_id[0] = 0;
+	if (js_peek(d) != '{')
+		return;
+	js_obj(d);
+	while (js_key(d, key, sizeof key)) {
+		if (!strcmp(key, "session_id"))
+			js_str(d, n->session, sizeof n->session);
+		else if (!strcmp(key, "resume_gateway_url"))
+			js_str(d, url, sizeof url);
+		else if (!strcmp(key, "user") && js_peek(d) == '{') {
+			js_obj(d);
+			while (js_key(d, key, sizeof key)) {
+				if (!strcmp(key, "id"))
+					js_str(d, n->my_id, sizeof n->my_id);
+				else
+					js_skip(d);
+			}
+		} else
+			js_skip(d);
+	}
+	/* the address a session resumes at: "wss://host" or "ws://host:port" */
+	n->gw_host[0] = 0;
+	if (url[0]) {
+		const char *p = url, *e2;
+		int tls = 0;
+		if (!strncmp(p, "wss://", 6))
+			p += 6, tls = 1;
+		else if (!strncmp(p, "ws://", 5))
+			p += 5;
+		e2 = p;
+		while (*e2 && *e2 != '/' && *e2 != ':')
+			e2++;
+		if (e2 > p && e2 - p < (long)sizeof n->gw_host) {
+			memcpy(n->gw_host, p, (size_t)(e2 - p));
+			n->gw_host[e2 - p] = 0;
+			n->gw_port = *e2 == ':' ? (unsigned short)atoi(e2 + 1) : (tls ? 443 : 80);
+			n->gw_tls = tls;
+		}
+	}
+	if (!n->gw_host[0]) {
+		dc_copy(n->gw_host, (int)sizeof n->gw_host, n->gw_def);
+		n->gw_port = n->gw_def_port;
+		n->gw_tls = n->gw_def_tls;
+	}
+	n->can_resume = n->session[0] != 0;
+	if (!n->ready_seen) {
+		n->ready_seen = 1;
+		if ((e = qpush(n)) != 0) {
+			e->ev.type = ECN_EV_SIGNIN;
+			e->ev.ask = ECN_ASK_NONE;
+		}
+	}
+	emit_online(n);
+	dlog(n, "ready");
+}
+
+static void dispatch(ECN *n, const char *t, JS *d)
+{
+	if (!strcmp(t, "READY"))
+		on_ready(n, d);
+	else if (!strcmp(t, "RESUMED"))
+		emit_online(n);
+	else if (!strcmp(t, "GUILD_CREATE"))
+		guild_create(n, d);
+	else if (!strcmp(t, "CHANNEL_CREATE") || !strcmp(t, "CHANNEL_UPDATE")) {
+		take_channel(n, d, -1);
+	} else if (!strcmp(t, "CHANNEL_DELETE")) {
+		char key[24], id[DC_SNOW];
+		CHAN *c;
+		id[0] = 0;
+		if (js_peek(d) == '{') {
+			js_obj(d);
+			while (js_key(d, key, sizeof key)) {
+				if (!strcmp(key, "id"))
+					js_str(d, id, sizeof id);
+				else
+					js_skip(d);
+			}
+		}
+		if ((c = find_ch(n, id)) != 0)
+			c->gone = 1;
+	} else if (!strcmp(t, "GUILD_DELETE")) {
+		char key[24], id[DC_SNOW];
+		int g, i, unavailable = 0;
+		id[0] = 0;
+		if (js_peek(d) == '{') {
+			js_obj(d);
+			while (js_key(d, key, sizeof key)) {
+				if (!strcmp(key, "id"))
+					js_str(d, id, sizeof id);
+				else if (!strcmp(key, "unavailable"))
+					unavailable = js_bool(d);
+				else
+					js_skip(d);
+			}
+		}
+		g = unavailable ? -1 : find_gd(n, id);	/* (an outage: the server comes back) */
+		for (i = 0; g >= 0 && i < MAXCH; i++)
+			if (n->ch[i].used && n->ch[i].guild == g)
+				n->ch[i].gone = 1;
+	} else if (!strcmp(t, "MESSAGE_CREATE"))
+		on_message_create(n, d, 0);
+	else if (!strcmp(t, "MESSAGE_UPDATE"))
+		on_message_create(n, d, 1);
+	else if (!strcmp(t, "MESSAGE_DELETE"))
+		on_message_delete(n, d);
+}
+
+/* one gateway message in n->ws.buf */
+static void gw_message(ECN *n)
+{
+	JS j, d;
+	char key[24], t[40];
+	int op = -1;
+	long s = -1;
+	const char *ds = 0;
+	t[0] = 0;
+	js_init(&j, n->ws.buf, n->ws.len);
+	if (js_peek(&j) != '{')
+		return;
+	js_obj(&j);
+	while (js_key(&j, key, sizeof key)) {
+		if (!strcmp(key, "op"))
+			op = (int)js_num(&j, 0);
+		else if (!strcmp(key, "s")) {
+			if (js_peek(&j) == '"' || js_peek(&j) == 'n')
+				js_skip(&j);
+			else
+				s = js_num(&j, 0);
+		} else if (!strcmp(key, "t"))
+			js_str(&j, t, sizeof t);
+		else if (!strcmp(key, "d")) {
+			js_peek(&j);
+			ds = j.p;
+			js_skip(&j);
+		} else
+			js_skip(&j);
+	}
+	if (j.bad)
+		return;
+	if (ds)
+		js_init(&d, ds, n->ws.buf + n->ws.len - ds);
+	else
+		js_init(&d, "null", 4);
+	switch (op) {
+	case 0:
+		if (s >= 0) {
+			n->seq = s;
+			n->have_seq = 1;
+		}
+		dispatch(n, t, &d);
+		break;
+	case 1:			/* the gateway asks for a heartbeat now */
+		send_heartbeat(n);
+		break;
+	case 7:			/* RECONNECT */
+		ws_close(&n->ws, 4000, "reconnect");
+		reconnect(n, 1, "asked to reconnect");
+		break;
+	case 9: {		/* INVALID_SESSION: d says whether it can be resumed */
+		int r = js_bool(&d);
+		n->can_resume = r && n->session[0];
+		n->ident_kind = n->can_resume ? 2 : 1;
+		n->ident_at = n->h->ms() + 1000 + rnd(n) % 4000;	/* Discord: wait 1 to 5 s */
+		dlog(n, "invalid session, resumable %d", n->can_resume);
+		break;
+	}
+	case 10: {		/* HELLO */
+		long iv = 41250;
+		unsigned long now = n->h->ms();
+		js_obj(&d);
+		while (js_key(&d, key, sizeof key)) {
+			if (!strcmp(key, "heartbeat_interval"))
+				iv = js_num(&d, 0);
+			else
+				js_skip(&d);
+		}
+		if (iv < 200)
+			iv = 200;
+		n->hb_ms = (unsigned long)iv;
+		n->hb_due = now + (unsigned long)iv / 1024 * (rnd(n) & 1023);	/* the first after interval * jitter */
+		n->hb_ack = 1;
+		n->got_hello = 1;
+		n->ident_kind = n->can_resume && n->have_seq ? 2 : 1;
+		n->ident_at = now;
+		if (n->ident_kind == 1 && n->have_ident && !after(now, n->last_ident + 5000))
+			n->ident_at = n->last_ident + 5000;
+		dlog(n, "hello, heartbeat %ld ms", iv);
+		break;
+	}
+	case 11:
+		n->hb_ack = 1;
+		break;
+	default:
+		break;
+	}
+}
+
+static void gw_closed(ECN *n, int code)
+{
+	dlog(n, "gateway closed, code %d", code);
+	switch (code) {
+	case 4004:		/* authentication failed */
+		gw_drop(n);
+		n->token[0] = 0;
+		n->h->save(TOKFILE, "-", 1);
+		ask_token(n, "Discord did not accept that token");
+		return;
+	case 4010: case 4011: case 4012: case 4013:
+		gw_drop(n);
+		n->state = S_FAILED;
+		say(n, ECN_EV_ERROR, "Discord refused this bot's connection (sharding or intents are not set up as EChat needs).");
+		return;
+	case 4014:		/* disallowed intents: MESSAGE_CONTENT is not on in the developer portal */
+		gw_drop(n);
+		n->state = S_FAILED;
+		say(n, ECN_EV_ERROR, "Discord needs Message Content Intent turned on for this bot (developer portal, Bot page).");
+		return;
+	case 4007: case 4009:	/* a bad sequence, a timed-out session: a new one */
+		reconnect(n, 0, "session lost");
+		return;
+	default:
+		reconnect(n, 1, "closed");
+	}
+}
+
+static void pump(ECN *n, unsigned ms)
+{
+	unsigned long t0 = n->h->ms(), now;
+	int spin = 0;
+	for (;;) {
+		int r;
+		if (n->qn > QN - 3)
+			break;		/* the core takes its events first: the buffer is reused by the next read */
+		r = ws_poll(&n->ws);
+		now = n->h->ms();
+		if (r == WS_OPENED) {
+			n->state = S_LIVE;
+		} else if (r == WS_MESSAGE) {
+			gw_message(n);
+		} else if (r == WS_SKIPPED) {
+			n->skipped++;
+			dlog(n, "an event too big for the buffer skipped (%lu bytes)", n->ws.skipped);
+		} else if (r == WS_CLOSED) {
+			gw_closed(n, n->ws.close_code);
+			return;
+		} else if (r == WS_ERROR) {
+			dlog(n, "gateway error: %.60s", n->ws.err);
+			reconnect(n, 1, "error");
+			return;
+		} else
+			break;
+		if (now - t0 >= ms || ++spin > 32)
+			break;
+	}
+}
+
+static void timers(ECN *n)
+{
+	unsigned long now = n->h->ms();
+	if (n->state != S_LIVE || !n->got_hello)
+		return;
+	if (n->ident_kind && after(now, n->ident_at))
+		send_ident(n);
+	if (n->hb_ms && after(now, n->hb_due)) {
+		if (!n->hb_ack) {	/* no ACK for the last one: a dead link (Discord's rule) */
+			ws_close(&n->ws, 4000, "no ack");
+			reconnect(n, 1, "no heartbeat ack");
+			return;
+		}
+		n->hb_ack = 0;
+		send_heartbeat(n);
+		n->hb_due += n->hb_ms;
+	}
+}
+
+/* ---- a history page ---- */
+
+static int hist_run(ECN *n)
+{
+	char path[160], err[160];
+	long wait = 0;
+	int st, k, count;
+	unsigned long now = n->h->ms();
+	JS j;
+	if (!n->hist.on)
+		return 0;
+	if (n->hn || n->hbody.s)
+		return 0;		/* the last page is still being given out */
+	count = n->hist.count;
+	k = snprintf(path, sizeof path, "/channels/%s/messages?limit=%d", n->hist.chat, count);
+	if (n->hist.before[0])
+		snprintf(path + k, sizeof path - (size_t)k, "&before=%s", n->hist.before);
+	sb_init(&n->hbody);
+	err[0] = 0;
+	st = dc_rest_get(&n->rest, now, path, &n->hbody, HIST_BODY, &wait, err, sizeof err);
+	if (st == DC_REST_DEFER) {
+		sb_free(&n->hbody);
+		memset(&n->hbody, 0, sizeof n->hbody);
+		return 0;
+	}
+	n->hist.on = 0;
+	if (st == 429) {
+		QE *e = qpush(n);
+		dlog(n, "rate limited, %ld ms", wait);
+		if (e) {
+			e->ev.type = ECN_EV_WAIT;
+			e->ev.seconds = (int)((wait + 999) / 1000);
+		}
+		n->hist.on = 1;		/* asked again once it is over */
+		sb_free(&n->hbody);
+		memset(&n->hbody, 0, sizeof n->hbody);
+		return 1;
+	}
+	if (st != 200) {
+		char m[160];
+		if (!st)
+			snprintf(m, sizeof m, "Can't reach Discord for the messages");
+		else if (st == 403)
+			snprintf(m, sizeof m, "The bot may not read this channel");
+		else
+			snprintf(m, sizeof m, "Discord answered %d to the messages", st);
+		dlog(n, "history failed: %d", st);
+		say(n, ECN_EV_ERROR, m);
+		sb_free(&n->hbody);
+		memset(&n->hbody, 0, sizeof n->hbody);
+		return 1;
+	}
+	/* the page's messages, oldest first: their places first (the page comes newest first) */
+	js_init(&j, n->hbody.s ? n->hbody.s : "", n->hbody.len);
+	n->hn = 0;
+	if (js_peek(&j) == '[') {
+		js_arr(&j);
+		while (js_item(&j) && n->hn < HIST_MAX) {
+			js_peek(&j);
+			n->hoff[n->hn++] = (long)(j.p - n->hbody.s);
+			js_skip(&j);
+		}
+	}
+	if (j.bad && !n->hn) {
+		dlog(n, "history page unreadable (%ld bytes)", n->hbody.len);
+		say(n, ECN_EV_ERROR, "Discord's answer could not be read");
+		sb_free(&n->hbody);
+		memset(&n->hbody, 0, sizeof n->hbody);
+		return 1;
+	}
+	n->hnext = n->hn - 1;
+	n->hdir = n->hist.dir;
+	n->hcount = count;
+	dc_copy(n->hchat, (int)sizeof n->hchat, n->hist.chat);
+	if (!n->hn) {		/* an empty page: only its end */
+		n->hnext = -1;
+	}
+	n->hn = n->hn ? n->hn : -1;	/* -1: the end event still to come */
+	return 1;
+}
+
+/* ---- the calls ---- */
+
+static ECN *dc_create(const ECN_HOST *host)
+{
+	ECN *n = calloc(1, sizeof *n);
+	if (!n)
+		return 0;
+	n->gwbuf = malloc((size_t)GWBUF);
+	if (!n->gwbuf) {
+		free(n);
+		return 0;
+	}
+	n->h = host;
+	n->rnd = host->ms() * 2654435761UL + 12345;
+	if (!n->rnd)
+		n->rnd = 1;
+	n->hist.on = 0;
+	return n;
+}
+
+static void dc_destroy(ECN *n)
+{
+	if (!n)
+		return;
+	gw_drop(n);
+	sb_free(&n->hbody);
+	memset(n->token, 0, sizeof n->token);
+	memset(n->rest.auth, 0, sizeof n->rest.auth);
+	free(n->gwbuf);
+	free(n);
+}
+
+/* "host" or "host:port" */
+static void split_addr(const char *s, char *host, int hn, unsigned short *port, unsigned short dflt)
+{
+	const char *c = strchr(s, ':');
+	int k = c ? (int)(c - s) : (int)strlen(s);
+	if (k >= hn)
+		k = hn - 1;
+	memcpy(host, s, (size_t)k);
+	host[k] = 0;
+	*port = c && atoi(c + 1) > 0 ? (unsigned short)atoi(c + 1) : dflt;
+}
+
+static void use_token(ECN *n, const char *tok)
+{
+	dc_copy(n->token, (int)sizeof n->token, tok);
+	snprintf(n->rest.auth, sizeof n->rest.auth, "Bot %s", tok);
+}
+
+static void configure(ECN *n)
+{
+	const char *srv = n->h->setting ? n->h->setting("server") : 0;
+	if (srv && srv[0]) {
+		/* a stand-in (the rigs'): REST and the gateway on one address, plain */
+		split_addr(srv, n->rest.host, sizeof n->rest.host, &n->rest.port, 80);
+		n->rest.tls = 0;
+		dc_copy(n->gw_def, (int)sizeof n->gw_def, n->rest.host);
+		n->gw_def_port = n->rest.port;
+		n->gw_def_tls = 0;
+	} else {
+		snprintf(n->rest.host, sizeof n->rest.host, "discord.com");
+		n->rest.port = 443;
+		n->rest.tls = 1;
+		snprintf(n->gw_def, sizeof n->gw_def, "gateway.discord.gg");
+		n->gw_def_port = 443;
+		n->gw_def_tls = 1;
+	}
+	n->gw_tls = n->gw_def_tls;
+}
+
+static int dc_start(ECN *n)
+{
+	long len = 0;
+	char *t;
+	configure(n);
+	t = n->h->load ? n->h->load(TOKFILE, &len) : 0;
+	if (t && len > 1 && len < (long)sizeof n->token) {
+		char tok[104];
+		memcpy(tok, t, (size_t)len);
+		tok[len] = 0;
+		use_token(n, tok);
+		memset(tok, 0, sizeof tok);
+	}
+	if (t) {
+		memset(t, 0, (size_t)len);
+		free(t);
+	}
+	if (!n->token[0]) {
+		ask_token(n, "");
+		return ECN_OK;
+	}
+	status(n, "Connecting...");
+	n->state = S_CONNECT;
+	return ECN_OK;
+}
+
+static void dc_step(ECN *n, unsigned ms)
+{
+	unsigned long now = n->h->ms();
+	switch (n->state) {
+	case S_WAIT:
+		if (after(now, n->retry_at))
+			open_gateway(n);
+		break;
+	case S_CONNECT:
+		if (!n->c)
+			open_gateway(n);
+		break;
+	case S_HS:
+	case S_LIVE:
+		pump(n, ms);
+		timers(n);
+		break;
+	default:
+		break;
+	}
+	if (n->hist.on && n->token[0] && n->qn < QN - 1)
+		hist_run(n);
+}
+
+static int dc_poll(ECN *n, ECN_EVENT *ev)
+{
+	int i;
+	if (n->qn) {
+		n->out = n->q[n->qhead];
+		n->qhead = (n->qhead + 1) % QN;
+		n->qn--;
+		if (n->out.ev.type == ECN_EV_MESSAGE)
+			n->out.ev.msg.text = n->out.text;
+		*ev = n->out.ev;
+		return 1;
+	}
+	/* a history page on its way out, oldest message first, then its end */
+	if (n->hn) {
+		memset(ev, 0, sizeof *ev);
+		if (n->hnext >= 0 && n->hbody.s) {
+			JS j;
+			ECN_MSG *m = &ev->msg;
+			long off = n->hoff[n->hnext--];
+			js_init(&j, n->hbody.s + off, n->hbody.len - off);
+			if (dc_message(&j, m, n->out.text, DC_TEXT, n->my_id, 0) && !strcmp(m->chat, n->hchat)) {
+				ev->type = ECN_EV_MESSAGE;
+				return 1;
+			}
+			memset(ev, 0, sizeof *ev);
+			return dc_poll(n, ev);		/* (one that could not be read: the next) */
+		}
+		ev->type = ECN_EV_PAGE;
+		dc_copy(ev->msg.chat, (int)sizeof ev->msg.chat, n->hchat);
+		ev->ask = n->hdir;
+		ev->code = n->hn > 0 ? n->hn : 0;
+		ev->seconds = n->hcount;
+		sb_free(&n->hbody);
+		memset(&n->hbody, 0, sizeof n->hbody);
+		n->hn = 0;
+		return 1;
+	}
+	/* chat rows that changed: direct messages first, then the servers' */
+	for (i = 0; i < 2 * MAXCH; i++) {
+		CHAN *c = &n->ch[i % MAXCH];
+		if (!c->used || (!c->dirty && !c->gone) || (i < MAXCH) != (c->guild == DM))
+			continue;
+		memset(ev, 0, sizeof *ev);
+		if (c->gone) {
+			ev->type = ECN_EV_GONE;
+			dc_copy(ev->msg.chat, (int)sizeof ev->msg.chat, c->id);
+			memset(c, 0, sizeof *c);
+			n->nch--;
+			return 1;
+		}
+		c->dirty = 0;
+		ev->type = ECN_EV_CHAT;
+		make_row(n, c, &ev->chat);
+		return 1;
+	}
+	return 0;
+}
+
+static int dc_sign_in(ECN *n, int ask, const char *text)
+{
+	const char *p = text;
+	size_t len, i;
+	if (ask != ECN_ASK_TOKEN)
+		return ECN_E_NOTSUP;
+	if (n->state != S_NEEDTOKEN)
+		return ECN_E_STATE;
+	while (*p == ' ')
+		p++;
+	if (!strncmp(p, "Bot ", 4))
+		p += 4;
+	len = strlen(p);
+	while (len && p[len - 1] == ' ')
+		len--;
+	if (len < 8 || len >= sizeof n->token) {
+		ask_token(n, "That does not look like a bot token");
+		return ECN_OK;
+	}
+	for (i = 0; i < len; i++)
+		if ((unsigned char)p[i] <= ' ' || (unsigned char)p[i] >= 127) {
+			ask_token(n, "That does not look like a bot token");
+			return ECN_OK;
+		}
+	{
+		char tok[104];
+		memcpy(tok, p, len);
+		tok[len] = 0;
+		use_token(n, tok);
+		n->h->save(TOKFILE, tok, (long)len);
+		memset(tok, 0, sizeof tok);
+	}
+	n->can_resume = 0;
+	n->session[0] = 0;
+	n->backoff = 0;
+	status(n, "Connecting...");
+	n->state = S_CONNECT;
+	return ECN_OK;
+}
+
+static int dc_sign_out(ECN *n)
+{
+	gw_drop(n);
+	memset(n->token, 0, sizeof n->token);
+	memset(n->rest.auth, 0, sizeof n->rest.auth);
+	n->h->save(TOKFILE, "-", 1);
+	n->session[0] = n->my_id[0] = 0;
+	n->can_resume = n->have_seq = n->ready_seen = 0;
+	n->state = S_IDLE;
+	return ECN_OK;
+}
+
+static int dc_list(ECN *n, int offset, int count)
+{
+	int i;
+	(void)count;
+	if (offset > 0)
+		return ECN_E_END;
+	for (i = 0; i < MAXCH; i++)
+		if (n->ch[i].used)
+			n->ch[i].dirty = 1;
+	return ECN_OK;
+}
+
+static int dc_open(ECN *n, const char *chat, const char *before, int count)
+{
+	CHAN *c = find_ch(n, chat);
+	if (!c)
+		return ECN_E_STATE;
+	if (strlen(chat) >= DC_SNOW || (before && strlen(before) >= DC_SNOW))
+		return ECN_E_STATE;
+	if (strcmp(n->open_chat, chat)) {		/* another chat: what was on its way out is dropped */
+		sb_free(&n->hbody);
+		memset(&n->hbody, 0, sizeof n->hbody);
+		n->hn = 0;
+	}
+	dc_copy(n->open_chat, (int)sizeof n->open_chat, chat);
+	if (c->unread) {
+		c->unread = 0;
+		c->dirty = 1;
+	}
+	if (count < 1 || count > HIST_MAX)
+		count = count < 1 ? 30 : HIST_MAX;
+	n->hist.on = 1;
+	dc_copy(n->hist.chat, (int)sizeof n->hist.chat, chat);
+	dc_copy(n->hist.before, (int)sizeof n->hist.before, before ? before : "");
+	n->hist.count = count;
+	n->hist.dir = before && before[0] ? ECN_PAGE_OLDER : ECN_PAGE_NEWEST;
+	return ECN_OK;
+}
+
+static int dc_mark_read(ECN *n, const char *chat, const char *upto)
+{
+	CHAN *c = find_ch(n, chat);
+	(void)upto;
+	if (c && c->unread) {		/* (a bot has no read state at Discord: ours alone) */
+		c->unread = 0;
+		c->dirty = 1;
+	}
+	return ECN_OK;
+}
+
+static int dc_send_text(ECN *n, const char *chat, const char *reply_to, const char *utf8)
+{
+	(void)n; (void)chat; (void)reply_to; (void)utf8;
+	return ECN_E_NOTSUP;		/* the next step */
+}
+
+static int dc_get_photo(ECN *n, const char *chat, const char *msg, int big)
+{
+	(void)n; (void)chat; (void)msg; (void)big;
+	return ECN_E_NOTSUP;
+}
+
+static int dc_send_photo(ECN *n, const char *chat, const char *path, const char *caption)
+{
+	(void)n; (void)chat; (void)path; (void)caption;
+	return ECN_E_NOTSUP;
+}
+
+static void dc_stop(ECN *n)
+{
+	n->hist.on = 0;
+}
+
+const ECN_NET ecn_discord = {
+	"discord", "Discord",
+	"An unofficial client that uses Discord's bot API.",
+	ECN_CAP_DIRECT | ECN_CAP_GROUPS,
+	dc_create, dc_destroy, dc_start, dc_step, dc_poll, dc_sign_in, dc_sign_out,
+	dc_list, dc_open, dc_mark_read, dc_send_text, dc_get_photo, dc_send_photo, dc_stop,
+	0,			/* set_chat */
+	0,			/* key_file: the token is the one secret, asked as ECN_ASK_TOKEN */
+	0, 0,			/* take_data, free_data */
+	0, 0, 0, 0, 0, 0, 0	/* open_newer, ad, leave, delete_chat, resolve, join, search */
+};

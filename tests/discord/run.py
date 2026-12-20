@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 AERA | Erez Yaary
+"""run.py - the Discord adapter against the stand-in (make itest): build/dclive's scenarios, each with a stand-in
+started the way it needs, plain HTTP and WebSocket on 127.0.0.1 only, the stand-in's fake token only. Afterwards
+the stand-in's own log is checked for what the adapter did on the wire (one IDENTIFY, a RESUME, heartbeats).
+usage: run.py build/dclive"""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STANDIN = os.path.join(HERE, "..", "standin", "discord_standin.py")
+
+# scenario: (stand-in options, checks on its log: (substring, minimum count, maximum count))
+SCENARIOS = [
+    ("basic", ["--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("GET channels/:id/messages -> 200", 3, 3)]),
+    ("push", ["--push-after", "1.0", "--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("gateway op 1", 3, 999)]),
+    ("resume", ["--heartbeat-ms", "400"], [("gateway op 2", 1, 1), ("gateway op 6", 1, 9), ("gateway open", 2, 9)]),
+    ("badtoken", ["--heartbeat-ms", "400"], [("gateway op 2", 2, 2)]),
+    ("kept", ["--heartbeat-ms", "400"], [("gateway op 2", 2, 2)]),
+    ("big", ["--pad-guild", "200000"], [("gateway op 2", 1, 1)]),
+    ("pad", ["--pad-guild", "100000"], [("gateway op 2", 1, 1)]),
+    ("limit", ["--limit429", "1"], [("-> 429", 1, 1), ("GET channels/:id/messages -> 200", 1, 1)]),
+    ("noack", ["--heartbeat-ms", "300", "--no-ack"], [("gateway op 6", 1, 99)]),
+]
+
+
+def run(dclive, name, opts, expect):
+    logf = tempfile.NamedTemporaryFile("r", suffix=".log", delete=False)
+    p = subprocess.Popen([sys.executable, "-I", STANDIN, "--port", "0", "--log", logf.name] + opts,
+                         stdout=subprocess.PIPE, text=True)
+    try:
+        line = p.stdout.readline()
+        port = int(line.split()[-1])
+        t0 = time.time()
+        r = subprocess.run([dclive, str(port), name], capture_output=True, text=True, timeout=90)
+        sys.stdout.write(r.stdout)
+        sys.stderr.write(r.stderr)
+        bad = r.returncode
+        time.sleep(0.2)
+        log = open(logf.name).read()
+    finally:
+        p.terminate()
+        p.wait()
+        os.unlink(logf.name)
+    for sub, lo, hi in expect:
+        n = log.count(sub)
+        ok = lo <= n <= hi
+        print("%s %s: the stand-in saw \"%s\" %d time(s)" % ("ok  " if ok else "FAIL", name, sub, n))
+        bad += not ok
+    # the stand-in's log (its own rule): no text, names or token
+    for secret in ("fake-bot-token", "Welcome", "Falcon", "Studio"):
+        if secret in log:
+            print("FAIL %s: the stand-in's log has %s" % (name, secret))
+            bad += 1
+    print("%s: %.1f s" % (name, time.time() - t0))
+    return bad
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    bad = 0
+    for name, opts, expect in SCENARIOS:
+        bad += run(os.path.abspath(sys.argv[1]), name, opts, expect)
+    print("discord itest: %s" % ("all passed" if not bad else "%d failure(s)" % bad))
+    sys.exit(1 if bad else 0)
+
+
+main()
