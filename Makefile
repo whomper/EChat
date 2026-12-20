@@ -142,7 +142,7 @@ test-mtp: $(B)/test_mtp $(B)/test_mtp_tlsc $(B)/dhprime.hex $(B)/test_pq_nw
 
 # the live check on Telegram's test DCs (MTProto over HTTP: this container passes only HTTP)
 $(B)/mtplive: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(TG)/mtp.h $(TG)/tg_link.h src/net/net.h $(B)/libbear.a | $(B)
-	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
+	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) $(DC_INC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 # the same against tests/standin's stand-in DC, which a -DTG_STANDIN build knows the key of
 # EChat's icon from its drawing in common/icons/ECHAT.txt (the family's appicon.py): the desktop
@@ -152,18 +152,38 @@ icons:
 		--icn icons/ECHAT.ICN --mask icons/ECHATMK.ICN --headers ui --docs docs
 
 $(B)/tgsurvey: host/telegram/tgsurvey.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(TG)/mtp.h $(TG)/tg_link.h src/net/net.h $(B)/libbear.a | $(B)
-	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) -o $@ host/telegram/tgsurvey.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
+	$(CC) -O1 -g -Wall -Wextra $(HOSTINC) $(DC_INC) -o $@ host/telegram/tgsurvey.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 $(B)/itest_live: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(TG)/mtp.h $(TG)/tg_link.h src/net/net.h tests/standin/standin_key.h $(B)/libbear.a | $(B)
-	$(CC) $(SAN) -DTG_STANDIN $(HOSTINC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
+	$(CC) $(SAN) -DTG_STANDIN $(HOSTINC) $(DC_INC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 # integration tests against local servers: the adapter and the stand-in DC, both transports
-itest: $(B)/itest_live
+itest: $(B)/itest_live $(B)/dclive
 	python3 tests/standin/itest.py $(B)/itest_live
+	python3 tests/discord/run.py $(B)/dclive
+
+# ---- Discord: the adapter on the build machine, common's conn.c, http.c and ws.c over plain sockets (no TLS) ----
+DC = src/net/discord
+DC_SRC = $(DC)/dc_net.c $(DC)/dc_msg.c $(DC)/dc_rest.c host/discord/hostplat.c \
+         $(COMMON)/src/ws.c $(COMMON)/src/conn.c $(COMMON)/src/tls_none.c $(COMMON)/src/http.c $(COMMON)/src/json.c \
+         $(COMMON)/src/charset.c
+DC_INC = -I$(COMMON)/tests/connslice/stub -I$(DC)
+DC_HDR = $(wildcard $(DC)/*.h) $(COMMON)/src/ws.h $(COMMON)/src/json.h src/net/net.h
+
+# the adapter driven through net.h against tests/standin/discord_standin.py (tests/discord/run.py starts it)
+$(B)/dclive: host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(DC_HDR) $(B)/libbear.a | $(B)
+	$(CC) $(SAN) -Wno-unused-parameter $(HOSTINC) $(DC_INC) -o $@ host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
+
+# the message reader and the rest of what needs no network
+$(B)/test_dc: tests/discord/test_dc.c $(DC)/dc_msg.c $(COMMON)/src/json.c $(COMMON)/src/charset.c $(COMMON)/src/util.c $(DC_HDR) | $(B)
+	$(CC) $(SAN) $(HOSTINC) $(DC_INC) -o $@ tests/discord/test_dc.c $(DC)/dc_msg.c $(COMMON)/src/json.c $(COMMON)/src/charset.c $(COMMON)/src/util.c
+
+test-dc: $(B)/test_dc
+	$(B)/test_dc
 
 # ---- the networks' interface ----
-$(B)/test_net: tests/net/test_net.c src/net/net.h src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a | $(B)
-	$(CC) $(SAN) $(HOSTINC) -DTG_TEST_DC=1 -o $@ tests/net/test_net.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(B)/libbear.a
+$(B)/test_net: tests/net/test_net.c src/net/net.h src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(DC_HDR) $(B)/libbear.a | $(B)
+	$(CC) $(SAN) $(HOSTINC) -DTG_TEST_DC=1 $(DC_INC) -o $@ tests/net/test_net.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 test-net: $(B)/test_net $(B)/test_chat_id
 	$(B)/test_net
@@ -182,7 +202,7 @@ test-log:
 test-discord-standin:
 	python3 -I tests/standin/test_discord_standin.py
 
-test: test-net test-tl test-mtp test-log test-discord-standin
+test: test-net test-tl test-mtp test-log test-discord-standin test-dc
 
 # the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
 # (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
@@ -200,4 +220,4 @@ clean:
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari firebee itest test test-discord-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari firebee itest test test-dc test-discord-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE

@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 AERA | Erez Yaary */
+/*
+ * dc_rest.c - Discord's REST API on common's http.c: "Authorization: Bot", the User-Agent Discord asks for, and
+ * its rate limits kept simply: one request at a time on the kept connection, at least 100 ms apart, a 429's
+ * retry_after honoured (no request goes before it), and a bucket that says it has nothing left holds the next
+ * request for a second (http.c gives no X-RateLimit-Reset-After, so the wait is a guess on the safe side).
+ * A request blocks for its answer as http.c's calls do (its waits give the machine its turn: pf_idle).
+ */
+#include <stdio.h>
+#include <string.h>
+#include "dc.h"
+#include "http.h"
+
+#define DC_UA "DiscordBot (https://aera.yaary.music, 0.1)"	/* http_user_agent holds 47 characters */
+
+static int after(unsigned long now, unsigned long t)
+{
+	return (long)(now - t) >= 0;
+}
+
+int dc_rest_get(DC_REST *r, unsigned long now, const char *path, SBUF *body, long max, long *wait_ms,
+		char *err, int errlen)
+{
+	HTTPREQ q;
+	HTTPRESP rs;
+	char url[320];
+	int n;
+	if (!after(now, r->next_ok)) {
+		*wait_ms = (long)(r->next_ok - now);
+		return DC_REST_DEFER;
+	}
+	if (r->have_last && now - r->last < 100) {
+		*wait_ms = (long)(100 - (now - r->last));
+		return DC_REST_DEFER;
+	}
+	r->have_last = 1;
+	r->last = now;
+	n = snprintf(url, sizeof url, "%s://%s", r->tls ? "https" : "http", r->host);
+	if (r->port && !((r->tls && r->port == 443) || (!r->tls && r->port == 80)))
+		n += snprintf(url + n, sizeof url - (size_t)n, ":%u", r->port);
+	snprintf(url + n, sizeof url - (size_t)n, "/api/v10%s", path);
+	memset(&q, 0, sizeof q);
+	q.url = url;
+	q.auth = r->auth;
+	q.auth_host = r->host;
+	q.timeout_ms = 20000;
+	strcpy(http_user_agent, DC_UA);
+	if (!http_request(&q, body, max, &rs, err, errlen))
+		return 0;
+	if (rs.status == 429) {
+		long ms = 1000;
+		JS j;
+		char key[24];
+		js_init(&j, body->s ? body->s : "", body->len);
+		if (js_peek(&j) == '{') {
+			js_obj(&j);
+			while (js_key(&j, key, sizeof key)) {
+				if (!strcmp(key, "retry_after"))
+					ms = js_num_ms(&j);
+				else
+					js_skip(&j);
+			}
+		}
+		if (ms < 100)
+			ms = 100;
+		if (ms > 600000L)
+			ms = 600000L;	/* (ten minutes: a ban's, no use waiting in a loop) */
+		r->next_ok = now + (unsigned long)ms;
+		*wait_ms = ms;
+	} else if (rs.rate_left == 0) {
+		r->next_ok = now + 1000;
+	}
+	return rs.status;
+}

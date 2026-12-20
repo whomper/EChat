@@ -1,0 +1,546 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 AERA | Erez Yaary */
+/*
+ * dclive.c - the Discord adapter (src/net/discord) driven through net.h as the window drives it, against
+ * tests/standin/discord_standin.py over plain HTTP and WebSocket on 127.0.0.1 (no Discord, no TLS, only the
+ * stand-in's fake token). tests/discord/run.py starts the stand-in with the options a scenario needs and
+ * checks its log afterwards.
+ *   usage: dclive PORT SCENARIO
+ *   SCENARIO: basic push resume badtoken kept big pad429 limit noack
+ * Prints "ok   ..." and "FAIL ..." lines; the exit status is the number of failures.
+ */
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+#include "../../src/net/net.h"
+
+void hostplat_drop(void);	/* hostplat.c: every open socket shut down (a link lost) */
+
+static int fails;
+static void check(int ok, const char *what)
+{
+	printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+	fails += !ok;
+}
+
+static unsigned short port;
+static char server[32];
+
+/* ---- the host's calls ---- */
+static unsigned long h_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (unsigned long)(ts.tv_sec * 1000UL + ts.tv_nsec / 1000000UL);
+}
+static int64_t h_now(void) { return (int64_t)time(0); }
+static int h_open(const char *host, int p) { (void)host; (void)p; return -1; }
+static long h_read(int h, void *b, long m) { (void)h; (void)b; (void)m; return -1; }
+static long h_write(int h, const void *b, long n) { (void)h; (void)b; (void)n; return -1; }
+static void h_close(int h) { (void)h; }
+
+static char kept_name[8][16];
+static char kept[8][160];
+static long kept_len[8];
+static char *h_load(const char *name, long *len)
+{
+	int i;
+	for (i = 0; i < 8; i++)
+		if (kept_len[i] && !strcmp(kept_name[i], name)) {
+			char *b = malloc((size_t)kept_len[i]);
+			memcpy(b, kept[i], (size_t)kept_len[i]);
+			*len = kept_len[i];
+			return b;
+		}
+	return 0;
+}
+static int h_save(const char *name, const void *d, long len)
+{
+	int i, f = -1;
+	for (i = 0; i < 8; i++) {
+		if (kept_len[i] && !strcmp(kept_name[i], name)) {
+			f = i;
+			break;
+		}
+		if (!kept_len[i] && f < 0)
+			f = i;
+	}
+	if (f < 0 || len <= 0 || len > (long)sizeof kept[0])
+		return -1;
+	snprintf(kept_name[f], sizeof kept_name[f], "%s", name);
+	memcpy(kept[f], d, (size_t)len);
+	kept_len[f] = len;
+	return 0;
+}
+
+static char logbuf[1 << 16];
+static size_t loglen;
+static void h_log(const char *line)
+{
+	size_t k = strlen(line);
+	if (loglen + k + 2 < sizeof logbuf) {
+		memcpy(logbuf + loglen, line, k);
+		loglen += k;
+		logbuf[loglen++] = '\n';
+		logbuf[loglen] = 0;
+	}
+}
+static const char *h_setting(const char *name) { return !strcmp(name, "server") ? server : ""; }
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, 0, 0 };
+
+/* ---- the events seen ---- */
+typedef struct {
+	int type, ask, code, seconds;
+	char hint[64], text[160];
+	ECN_CHAT chat;
+	char mchat[48], mid[48], msender[64], mtext[512];
+	int64_t mtime;
+	unsigned mflags;
+} REC;
+#define NREC 1024
+static REC rec[NREC];
+static int nrec;
+
+static const ECN_NET *net;
+static ECN *ac;
+
+static void drain(void)
+{
+	ECN_EVENT ev;
+	while (net->poll(ac, &ev)) {
+		REC *r;
+		if (nrec >= NREC)
+			continue;
+		r = &rec[nrec++];
+		memset(r, 0, sizeof *r);
+		r->type = ev.type, r->ask = ev.ask, r->code = ev.code, r->seconds = ev.seconds;
+		snprintf(r->hint, sizeof r->hint, "%s", ev.hint);
+		snprintf(r->text, sizeof r->text, "%s", ev.text);
+		r->chat = ev.chat;
+		snprintf(r->mchat, sizeof r->mchat, "%s", ev.msg.chat);
+		snprintf(r->mid, sizeof r->mid, "%s", ev.msg.id);
+		snprintf(r->msender, sizeof r->msender, "%s", ev.msg.sender);
+		if (ev.type == ECN_EV_MESSAGE && ev.msg.text)
+			snprintf(r->mtext, sizeof r->mtext, "%s", ev.msg.text);
+		r->mtime = ev.msg.time;
+		r->mflags = ev.msg.flags;
+	}
+}
+
+/* step for up to ms (or until pred says so, from rec[from..]) */
+static int pump(int ms, int (*pred)(int from), int from)
+{
+	unsigned long t0 = h_ms();
+	while (h_ms() - t0 < (unsigned long)ms) {
+		net->step(ac, 20);
+		drain();
+		if (pred && pred(from))
+			return 1;
+		usleep(2000);
+	}
+	return pred ? pred(from) : 0;
+}
+
+static int count_type(int from, int type)
+{
+	int i, n = 0;
+	for (i = from; i < nrec; i++)
+		n += rec[i].type == type;
+	return n;
+}
+static int find_status(int from, const char *s)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_STATUS && !strncmp(rec[i].text, s, strlen(s)))
+			return i;
+	return -1;
+}
+static REC *chat_row(int from, const char *title_has)
+{
+	int i;
+	REC *last = 0;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_CHAT && strstr(rec[i].chat.title, title_has))
+			last = &rec[i];
+	return last;
+}
+static REC *msg_with(int from, const char *text)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_MESSAGE && strstr(rec[i].mtext, text))
+			return &rec[i];
+	return 0;
+}
+
+static int p_online(int from) { return find_status(from, "Online") >= 0; }
+static int p_token(int from)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_SIGNIN && rec[i].ask == ECN_ASK_TOKEN)
+			return 1;
+	return 0;
+}
+static int p_page(int from) { return count_type(from, ECN_EV_PAGE) > 0; }
+static int p_rows2(int from) { return count_type(from, ECN_EV_CHAT) >= 2; }
+
+#define GENERAL "700000000000000002"
+#define HARDWARE "700000000000000003"
+
+static void start(void)
+{
+	nrec = 0;
+	ac = net->create(&host);
+	check(ac != 0, "create");
+	net->start(ac);
+}
+
+static void sign_in(const char *tok)
+{
+	int r;
+	pump(1500, p_token, 0);
+	r = net->sign_in(ac, ECN_ASK_TOKEN, tok);
+	check(r == ECN_OK, "sign_in accepts the token step");
+}
+
+/* the privacy rule: no token, name, message text or id in what the adapter logged */
+static void check_log(void)
+{
+	static const char *const bad[] = { "fake-bot-token", "wrong-token", "Studio", "general", "hardware", "Falcon", "Tinkerer",
+					   "Blitter", "Welcome", "Pushed", "while away", "board.png", "echat-standin", 0 };
+	int i, run = 0, ok = 1;
+	size_t k;
+	for (i = 0; bad[i]; i++)
+		if (strstr(logbuf, bad[i])) {
+			printf("     the log has \"%s\"\n", bad[i]);
+			ok = 0;
+		}
+	for (k = 0; k < loglen; k++) {
+		run = isdigit((unsigned char)logbuf[k]) ? run + 1 : 0;
+		if (run >= 10) {
+			printf("     the log has a long number\n");
+			ok = 0;
+			break;
+		}
+	}
+	check(ok, "the log has no token, name, message or id");
+	check(loglen > 0, "the adapter logged something (counts and codes)");
+}
+
+/* a message posted to the stand-in over REST (the other person's side of a test) */
+static void post_msg(const char *chat, const char *text, int as_user)
+{
+	struct sockaddr_in a;
+	char req[512], body[200], buf[1024];
+	int s = socket(AF_INET, SOCK_STREAM, 0), n;
+	memset(&a, 0, sizeof a);
+	a.sin_family = AF_INET;
+	a.sin_port = htons(port);
+	inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+	if (connect(s, (struct sockaddr *)&a, sizeof a) < 0) {
+		check(0, "post_msg connects");
+		return;
+	}
+	snprintf(body, sizeof body, "{\"content\":\"%s\"}", text);
+	n = snprintf(req, sizeof req, "POST /api/v10/channels/%s/messages HTTP/1.1\r\nHost: x\r\nAuthorization: Bot fake-bot-token\r\n"
+		     "%sContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", chat,
+		     as_user ? "X-Standin-Author: 100000000000000003\r\n" : "", (int)strlen(body), body);
+	if (write(s, req, (size_t)n) < 0)
+		check(0, "post_msg writes");
+	while (read(s, buf, sizeof buf) > 0)
+		;
+	close(s);
+}
+
+static void basic(void)
+{
+	REC *g, *h, *m;
+	int i, mark, last = -1, ordered = 1;
+	start();
+	check(pump(2000, p_token, 0), "no token yet: the sign-in asks for one (ECN_ASK_TOKEN)");
+	check(net->sign_in(ac, ECN_ASK_PHONE, "1") == ECN_E_NOTSUP, "a phone number is not a Discord step");
+	check(net->sign_in(ac, ECN_ASK_TOKEN, "short") == ECN_OK && pump(300, p_token, 1), "a token that is too short asks again");
+	mark = nrec;
+	net->sign_in(ac, ECN_ASK_TOKEN, "fake-bot-token");
+	check(pump(5000, p_online, mark), "Online after the token (HELLO, IDENTIFY, READY)");
+	check(pump(2000, p_rows2, mark), "the guild's channels come as chat rows");
+	g = chat_row(mark, "#general");
+	h = chat_row(mark, "#hardware");
+	check(g && h, "rows #general and #hardware");
+	if (g && h) {
+		check(!strcmp(g->chat.guild, "Studio Atari") && !strcmp(g->chat.category, "Text"), "guild and category on the row");
+		check(!strcmp(g->chat.id, GENERAL) && !strcmp(h->chat.id, HARDWARE), "ids stay strings");
+		check((g->chat.flags & ECN_CHAT_GROUP) && (g->chat.flags & ECN_CHAT_READONLY), "a group, read only (no sending yet)");
+		check(g->chat.time > 1500000000, "the row's time from the last message id");
+	}
+	{
+		int k, n = 0;
+		for (k = mark; k < nrec; k++)
+			n += rec[k].type == ECN_EV_SIGNIN && rec[k].ask == ECN_ASK_NONE;
+		check(n == 1, "signed in (ECN_ASK_NONE) once");
+	}
+	/* the history of #general: oldest first, four messages, a reply, a reaction */
+	mark = nrec;
+	check(net->open(ac, GENERAL, "", 40) == ECN_OK, "open #general");
+	check(pump(5000, p_page, mark), "its page comes whole (ECN_EV_PAGE)");
+	check(count_type(mark, ECN_EV_MESSAGE) == 4, "four messages");
+	for (i = mark; i < nrec; i++)
+		if (rec[i].type == ECN_EV_MESSAGE) {
+			if (last >= 0 && !(strlen(rec[last].mid) < strlen(rec[i].mid) || strcmp(rec[last].mid, rec[i].mid) < 0))
+				ordered = 0;
+			last = i;
+		}
+	check(ordered, "oldest first");
+	m = msg_with(mark, "Welcome to the studio");
+	check(m && !strcmp(m->msender, "Falcon Fan") && m->mtime > 1700000000, "sender's name and the time");
+	m = msg_with(mark, "[re ");
+	check(m && strstr(m->mtext, "Anyone running") && strstr(m->mtext, "rock solid"), "a reply: its quote line, then its text");
+	m = msg_with(mark, "Great, thanks");
+	check(m && strstr(m->mtext, "[\xf0\x9f\x91\x8d 2]"), "a reaction chip as text");
+	i = 0;
+	for (last = mark; last < nrec; last++)
+		if (rec[last].type == ECN_EV_PAGE)
+			i = rec[last].code == 4 && rec[last].seconds == 40 && rec[last].ask == ECN_PAGE_NEWEST && !strcmp(rec[last].mchat, GENERAL);
+	check(i, "the page says its chat, its way and its count");
+	/* older than the second message: only the first */
+	mark = nrec;
+	check(net->open(ac, GENERAL, "600000000000000002", 40) == ECN_OK && pump(5000, p_page, mark), "an older page (before=)");
+	check(count_type(mark, ECN_EV_MESSAGE) == 1 && msg_with(mark, "Welcome"), "before= keeps what is older");
+	/* #hardware: an attachment as a line */
+	mark = nrec;
+	net->open(ac, HARDWARE, "", 40);
+	pump(5000, p_page, mark);
+	m = msg_with(mark, "Board photo");
+	check(m && strstr(m->mtext, "[board.png]"), "an attachment as a [name] line");
+	check(net->send_text(ac, GENERAL, "", "x") == ECN_E_NOTSUP, "sending waits for the next step");
+	check(net->list(ac, 0, 50) == ECN_OK && net->list(ac, 1, 50) == ECN_E_END, "list: the rows again, then the end");
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_unread1(int from)
+{
+	REC *g = chat_row(from, "#general");
+	return g && g->chat.unread == 1;
+}
+static int p_away(int from) { return msg_with(from, "while away") != 0; }
+static int p_live(int from) { return msg_with(from, "live while open") != 0; }
+
+static void push(void)
+{
+	REC *g;
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	mark = nrec;
+	check(pump(6000, p_unread1, 0), "a pushed message in a chat that is not open: its row has unread 1");
+	g = chat_row(mark, "#general");
+	check(g && !strcmp(g->chat.preview, "Pushed hello from the stand-in."), "and its preview");
+	check(count_type(0, ECN_EV_MESSAGE) == 0, "no message event for a chat that is not open");
+	mark = nrec;
+	net->open(ac, GENERAL, "", 40);
+	pump(5000, p_page, mark);
+	check(msg_with(mark, "Pushed hello") != 0, "its history has the pushed message");
+	g = chat_row(mark, "#general");
+	check(g && g->chat.unread == 0, "opening clears the unread count");
+	mark = nrec;
+	post_msg(GENERAL, "live while open", 1);
+	post_msg(GENERAL, "bot talking", 0);
+	check(pump(4000, p_live, mark), "MESSAGE_CREATE in the open chat arrives as a message");
+	{
+		REC *m = msg_with(mark, "live while open");
+		check(m && !(m->mflags & ECN_MSG_OUT) && !strcmp(m->msender, "Blitter Bob"), "another person's message: not out, named");
+		m = msg_with(mark, "bot talking");
+		check(m && (m->mflags & ECN_MSG_OUT) != 0, "the bot's own message is marked out");
+	}
+	net->destroy(ac);
+	check_log();
+}
+
+static void resume(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0) && pump(3000, p_rows2, 0), "online, with its rows");
+	net->open(ac, GENERAL, "", 40);
+	check(pump(5000, p_page, 0), "history");
+	mark = nrec;
+	hostplat_drop();
+	pump(300, 0, 0);
+	post_msg(GENERAL, "while away", 1);
+	check(pump(12000, p_away, mark), "the message posted while the link was down comes after the resume");
+	pump(2000, p_online, mark);
+	check(find_status(mark, "Reconnecting") >= 0, "the status said Reconnecting");
+	check(find_status(mark, "Online") >= 0, "and Online again");
+	check(strstr(logbuf, "sent resume") != 0, "a RESUME was sent");
+	check(count_type(mark, ECN_EV_SIGNIN) == 0, "no new sign-in question");
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_second_token(int from)
+{
+	int i, n = 0;
+	for (i = from; i < nrec; i++)
+		n += rec[i].type == ECN_EV_SIGNIN && rec[i].ask == ECN_ASK_TOKEN;
+	return n;
+}
+
+static void badtoken(void)
+{
+	int mark;
+	start();
+	sign_in("wrong-token-here");
+	mark = nrec;
+	check(pump(6000, p_token, mark), "Discord closes 4004: the token is asked for again");
+	{
+		int k, hint = 0;
+		for (k = mark; k < nrec; k++)
+			hint |= rec[k].type == ECN_EV_SIGNIN && strstr(rec[k].hint, "did not accept") != 0;
+		check(hint && count_type(mark, ECN_EV_ERROR) == 0, "with a hint, not an alert");
+	}
+	(void)p_second_token;
+	mark = nrec;
+	net->sign_in(ac, ECN_ASK_TOKEN, "fake-bot-token");
+	check(pump(6000, p_online, mark), "the right token goes online");
+	net->destroy(ac);
+	/* the refused token was not kept: a new start asks */
+	nrec = 0;
+	{
+		long len;
+		char *t = h_load("DCTOKEN", &len);
+		check(t && len == 14 && !memcmp(t, "fake-bot-token", 14), "the good token is kept");
+		free(t);
+	}
+	check_log();
+}
+
+static void kept_run(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0), "first start: online");
+	net->destroy(ac);
+	start();
+	check(pump(5000, p_online, 0), "second start: online with the kept token");
+	check(!p_token(0), "no token question");
+	net->sign_out(ac);
+	net->destroy(ac);
+	start();
+	check(pump(2000, p_token, 0), "after sign out the token is asked for again");
+	net->destroy(ac);
+	check_log();
+}
+
+static void big(void)
+{
+	int mark = 0;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(6000, p_online, 0), "online though GUILD_CREATE is too big for the buffer");
+	pump(1500, 0, 0);
+	check(count_type(mark, ECN_EV_CHAT) == 0, "its channels are not shown");
+	check(strstr(logbuf, "too big") != 0, "the skip was counted in the log");
+	check(count_type(0, ECN_EV_ERROR) == 0, "and is no error");
+	net->destroy(ac);
+	check_log();
+}
+
+static void pad(void)
+{
+	start();
+	sign_in("fake-bot-token");
+	check(pump(8000, p_rows2, 0), "a 100 KB GUILD_CREATE still fits the 128 KB buffer: two rows");
+	check(strstr(logbuf, "too big") == 0, "nothing skipped");
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_wait(int from) { return count_type(from, ECN_EV_WAIT) > 0; }
+
+static void limit(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	pump(5000, p_online, 0);
+	pump(3000, p_rows2, 0);
+	mark = nrec;
+	check(net->open(ac, GENERAL, "", 40) == ECN_OK, "open");
+	check(pump(5000, p_wait, mark), "a 429 on the history: ECN_EV_WAIT");
+	{
+		int i;
+		for (i = mark; i < nrec; i++)
+			if (rec[i].type == ECN_EV_WAIT) {
+				check(rec[i].seconds == 1, "the wait is retry_after (0.4 s) rounded up");
+				break;
+			}
+	}
+	check(count_type(mark, ECN_EV_ERROR) == 0, "no alert for it");
+	check(pump(6000, p_page, mark), "the page comes after the wait");
+	check(count_type(mark, ECN_EV_MESSAGE) == 4, "with its four messages");
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_reconnecting(int from) { return find_status(from, "Reconnecting") >= 0; }
+
+static void noack(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0), "online");
+	mark = nrec;
+	check(pump(9000, p_reconnecting, mark), "no ACK for a heartbeat: the link is called dead and reconnected");
+	check(strstr(logbuf, "no heartbeat ack") != 0, "logged");
+	mark = nrec;
+	check(pump(8000, p_online, mark), "Online again after the back-off, by RESUME");
+	check(strstr(logbuf, "sent resume") != 0, "a RESUME was sent");
+	net->destroy(ac);
+	check_log();
+}
+
+int main(int argc, char **argv)
+{
+	const char *sc;
+	if (argc < 3) {
+		fprintf(stderr, "usage: dclive PORT SCENARIO\n");
+		return 2;
+	}
+	port = (unsigned short)atoi(argv[1]);
+	sc = argv[2];
+	snprintf(server, sizeof server, "127.0.0.1:%u", port);
+	net = ecn_find("discord");
+	if (!net) {
+		printf("FAIL no discord network registered\n");
+		return 1;
+	}
+	if (!strcmp(sc, "basic")) basic();
+	else if (!strcmp(sc, "push")) push();
+	else if (!strcmp(sc, "resume")) resume();
+	else if (!strcmp(sc, "badtoken")) badtoken();
+	else if (!strcmp(sc, "kept")) kept_run();
+	else if (!strcmp(sc, "big")) big();
+	else if (!strcmp(sc, "pad")) pad();
+	else if (!strcmp(sc, "limit")) limit();
+	else if (!strcmp(sc, "noack")) noack();
+	else {
+		fprintf(stderr, "no scenario %s\n", sc);
+		return 2;
+	}
+	if (getenv("DCLIVE_LOG"))
+		printf("--- the adapter's log ---\n%s", logbuf);
+	printf("%s: %d failure(s)\n", sc, fails);
+	return fails;
+}
