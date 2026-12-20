@@ -34,6 +34,9 @@
 #define INTENTS 37377		/* GUILDS 1, GUILD_MESSAGES 1<<9, DIRECT_MESSAGES 1<<12, MESSAGE_CONTENT 1<<15 */
 #define DM 255			/* a channel's guild: none */
 #define TOKFILE "DCTOKEN"
+#define MSG_CHARS 2000		/* Discord's limit for a bot's message, in characters (not bytes) */
+#define SENT_N 8		/* ids of our own sent messages, to drop the gateway's echo of them */
+#define SEND_TRIES 5		/* a send answered 429 is asked again this many times */
 
 enum { S_IDLE, S_NEEDTOKEN, S_WAIT, S_CONNECT, S_HS, S_LIVE, S_FAILED };
 
@@ -48,6 +51,7 @@ typedef struct {
 	int unread;
 	unsigned char guild;	/* GUILD index, DM */
 	unsigned char used, dirty, gone;
+	unsigned char nowrite;	/* a 403 on a send: the bot may not post here (the row turns read only) */
 } CHAN;
 typedef struct { ECN_EVENT ev; char text[DC_TEXT]; } QE;
 
@@ -86,7 +90,14 @@ struct ECN {
 	int hn, hnext, hdir, hcount;
 	char hchat[DC_SNOW];
 	QE out;			/* the event poll() last gave: its text lives here */
+	/* a message to send (one at a time), and the ids of the last ones sent */
+	struct { int on, tries; char chat[DC_SNOW], reply[DC_SNOW]; char *json; } snd;
+	char sent[SENT_N][DC_SNOW];
+	int sent_i;
 };
+
+static void snd_free(ECN *n);
+static void send_run(ECN *n);
 
 static void dlog(ECN *n, const char *fmt, ...)
 {
@@ -328,8 +339,8 @@ static void make_row(ECN *n, CHAN *c, ECN_CHAT *r)
 	r->time = c->time;
 	r->unread = c->unread;
 	dc_copy(r->preview, (int)sizeof r->preview, c->preview);
-	/* read only for now (no sending yet): the core shows no input line */
-	r->flags = ECN_CHAT_READONLY;
+	/* writable until Discord says 403 for it (no input line then) */
+	r->flags = c->nowrite ? ECN_CHAT_READONLY : 0;
 	if (c->guild == DM) {
 		dc_copy(r->title, (int)sizeof r->title, c->name[0] ? c->name : "Direct message");
 	} else {
@@ -455,7 +466,9 @@ static void emit_online(ECN *n)
 	status(n, "Online");
 }
 
-static void on_message_create(ECN *n, JS *d, int update)
+/* from_rest: our own send's answer (the message is shown from it, its id remembered); else the gateway's:
+   what we sent already shows, so its echo is dropped */
+static void on_message_create(ECN *n, JS *d, int update, int from_rest)
 {
 	ECN_MSG m;
 	DC_MX x;
@@ -466,6 +479,16 @@ static void on_message_create(ECN *n, JS *d, int update)
 		return;
 	if (update && !(m.flags & ECN_MSG_EDITED))
 		return;			/* (an embed resolved, a pin: nothing to show) */
+	if (!update && !from_rest && (m.flags & ECN_MSG_OUT)) {
+		int i;
+		for (i = 0; i < SENT_N; i++)
+			if (n->sent[i][0] && !strcmp(n->sent[i], m.id))
+				return;	/* (the echo of what we sent: shown already) */
+	}
+	if (!update && from_rest) {
+		dc_copy(n->sent[n->sent_i], DC_SNOW, m.id);
+		n->sent_i = (n->sent_i + 1) % SENT_N;
+	}
 	c = find_ch(n, m.chat);
 	if (!c && !x.guild[0] && m.chat[0]) {
 		c = new_ch(n, m.chat);	/* a direct message: its row appears with its first message */
@@ -630,9 +653,9 @@ static void dispatch(ECN *n, const char *t, JS *d)
 			if (n->ch[i].used && n->ch[i].guild == g)
 				n->ch[i].gone = 1;
 	} else if (!strcmp(t, "MESSAGE_CREATE"))
-		on_message_create(n, d, 0);
+		on_message_create(n, d, 0, 0);
 	else if (!strcmp(t, "MESSAGE_UPDATE"))
-		on_message_create(n, d, 1);
+		on_message_create(n, d, 1, 0);
 	else if (!strcmp(t, "MESSAGE_DELETE"))
 		on_message_delete(n, d);
 }
@@ -911,6 +934,7 @@ static void dc_destroy(ECN *n)
 	if (!n)
 		return;
 	gw_drop(n);
+	snd_free(n);
 	sb_free(&n->hbody);
 	memset(n->token, 0, sizeof n->token);
 	memset(n->rest.auth, 0, sizeof n->rest.auth);
@@ -1003,7 +1027,9 @@ static void dc_step(ECN *n, unsigned ms)
 	default:
 		break;
 	}
-	if (n->hist.on && n->token[0] && n->qn < QN - 1)
+	if (n->snd.on && n->token[0] && n->qn < QN - 2)
+		send_run(n);
+	else if (n->hist.on && n->token[0] && n->qn < QN - 1)
 		hist_run(n);
 }
 
@@ -1108,6 +1134,7 @@ static int dc_sign_in(ECN *n, int ask, const char *text)
 static int dc_sign_out(ECN *n)
 {
 	gw_drop(n);
+	snd_free(n);
 	memset(n->token, 0, sizeof n->token);
 	memset(n->rest.auth, 0, sizeof n->rest.auth);
 	n->h->save(TOKFILE, "-", 1);
@@ -1167,10 +1194,139 @@ static int dc_mark_read(ECN *n, const char *chat, const char *upto)
 	return ECN_OK;
 }
 
+/* ---- sending ---- */
+
+static int all_digits(const char *s)
+{
+	int i;
+	for (i = 0; s[i]; i++)
+		if (s[i] < '0' || s[i] > '9')
+			return 0;
+	return i > 0 && i < DC_SNOW;
+}
+
+static void snd_free(ECN *n)
+{
+	free(n->snd.json);
+	memset(&n->snd, 0, sizeof n->snd);
+}
+
+/* the send waits for step(): the POST is made there, with the rate limits */
 static int dc_send_text(ECN *n, const char *chat, const char *reply_to, const char *utf8)
 {
-	(void)n; (void)chat; (void)reply_to; (void)utf8;
-	return ECN_E_NOTSUP;		/* the next step */
+	static const char tail[] = "\"fail_if_not_exists\":false}";
+	const char *p;
+	char *js;
+	long chars = 0, cap;
+	int k, blank = 1;
+	CHAN *c;
+	if (n->state != S_LIVE || !n->token[0])
+		return ECN_E_STATE;
+	if (n->snd.on)
+		return ECN_E_NOTYET;	/* the last one is still on its way: the text stays in the field */
+	c = find_ch(n, chat);
+	if (!c || !all_digits(chat) || !utf8)
+		return ECN_E_STATE;
+	if (c->nowrite) {
+		status(n, "Discord: the bot may not post in this channel");
+		return ECN_E_NOTSUP;
+	}
+	for (p = utf8; *p; p++) {
+		chars += ((unsigned char)*p & 0xC0) != 0x80;
+		if ((unsigned char)*p > ' ')
+			blank = 0;
+	}
+	if (blank)
+		return ECN_E_STATE;
+	if (chars > MSG_CHARS) {	/* never cut silently: it stays in the field, the words say how much */
+		char m[96];
+		snprintf(m, sizeof m, "Too long for Discord: %ld characters, 2000 at most", chars);
+		status(n, m);
+		return ECN_E_NOTSUP;
+	}
+	cap = (long)strlen(utf8) * 6 + 160;
+	js = malloc((size_t)cap);
+	if (!js)
+		return ECN_E_MEMORY;
+	k = snprintf(js, (size_t)cap, "{\"allowed_mentions\":{\"parse\":[]},\"content\":");
+	k = js_put8(js, k, (int)cap, utf8);
+	if (k < 0) {
+		free(js);
+		return ECN_E_MEMORY;
+	}
+	if (reply_to && reply_to[0] && all_digits(reply_to)) {
+		k += snprintf(js + k, (size_t)(cap - k), ",\"message_reference\":{\"message_id\":\"%s\",%s", reply_to, tail);
+		dc_copy(n->snd.reply, (int)sizeof n->snd.reply, reply_to);
+	}
+	if (k + 2 >= cap) {
+		free(js);
+		return ECN_E_MEMORY;
+	}
+	js[k++] = '}';
+	js[k] = 0;
+	n->snd.json = js;
+	n->snd.on = 1;
+	n->snd.tries = 0;
+	dc_copy(n->snd.chat, (int)sizeof n->snd.chat, chat);
+	return ECN_OK;
+}
+
+static void send_run(ECN *n)
+{
+	char path[64], err[160], m[100];
+	long wait = 0;
+	int st;
+	SBUF b;
+	CHAN *c;
+	sb_init(&b);
+	err[0] = 0;
+	snprintf(path, sizeof path, "/channels/%s/messages", n->snd.chat);
+	st = dc_rest_post(&n->rest, n->h->ms(), path, n->snd.json, &b, HIST_BODY, &wait, err, sizeof err);
+	if (st == DC_REST_DEFER) {
+		sb_free(&b);
+		return;
+	}
+	if (st == 429) {
+		dlog(n, "send rate limited, %ld ms", wait);
+		sb_free(&b);
+		if (++n->snd.tries >= SEND_TRIES) {
+			status(n, "Discord is rate limiting: the message was not sent");
+			snd_free(n);
+			return;
+		}
+		{
+			QE *e = qpush(n);
+			if (e) {
+				e->ev.type = ECN_EV_WAIT;
+				e->ev.seconds = (int)((wait + 999) / 1000);
+				dc_copy(e->ev.text, (int)sizeof e->ev.text, "Discord asks to wait a moment");
+			}
+		}
+		return;			/* kept: asked again once next_ok has passed */
+	}
+	if (st == 200 || st == 201) {
+		JS j;
+		js_init(&j, b.s ? b.s : "", b.len);
+		on_message_create(n, &j, 0, 1);
+		dlog(n, "sent");
+	} else if (!st) {
+		dlog(n, "send failed: no answer");
+		say(n, ECN_EV_ERROR, "Can't reach Discord: the message was not sent");
+	} else if (st == 403) {
+		dlog(n, "send refused: 403");
+		c = find_ch(n, n->snd.chat);
+		if (c) {
+			c->nowrite = 1;
+			c->dirty = 1;
+		}
+		status(n, "Discord: the bot may not post in this channel");
+	} else {
+		dlog(n, "send refused: %d", st);
+		snprintf(m, sizeof m, "Discord answered %d: the message was not sent", st);
+		status(n, m);
+	}
+	sb_free(&b);
+	snd_free(n);
 }
 
 static int dc_get_photo(ECN *n, const char *chat, const char *msg, int big)

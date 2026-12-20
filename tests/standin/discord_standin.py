@@ -25,10 +25,13 @@ Logs (stderr, or --log FILE) carry no message text, no names and no token: only 
 method, the route's shape, the status and opcode numbers.
 
 usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
-                          [--heartbeat-ms N] [--pad-guild BYTES] [--limit429 N] [--no-ack]
+                          [--heartbeat-ms N] [--pad-guild BYTES] [--limit429 N] [--post403]
+                          [--post429 N] [--no-ack]
   --pad-guild BYTES  GUILD_CREATE carries a description that long (a big server: the
                      adapter's buffer skips what it can't hold)
   --limit429 N       the first N message-list requests are answered 429 (retry_after 0.4)
+  --post403          the bot's POSTs to a channel are answered 403 (Missing Permissions, code 50013)
+  --post429 N        the first N of the bot's POSTs are answered 429 (retry_after 0.4)
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
   prints "discord-standin http PORT" when it listens (PORT 0 = any free port).
   TLS is not done here; run behind a TLS terminator if a client insists (--tls
@@ -115,6 +118,7 @@ class State:
                                   "content_type": "image/png", "width": 640, "height": 480}]))
         h.append(mk(600000000000000012, CH_HARDWARE, "100000000000000003", "Nice, is that the new revision?", 5))
         self.limit_left = getattr(OPTS, "limit429", 0) or 0
+        self.post429_left = getattr(OPTS, "post429", 0) or 0
         self.sessions = {}      # session_id -> Session (kept after the socket closes, for RESUME)
         self.live = set()       # Sessions with a socket
         self.nsess = 0
@@ -137,7 +141,7 @@ class State:
                 "members": [], "roles": [], "presences": [], "threads": [],
                 "description": "x" * (getattr(OPTS, "pad_guild", 0) or 0)}
 
-    def post(self, ch, content, uid=None):
+    def post(self, ch, content, uid=None, ref=None):
         """a new message, the bot's own (what a REST POST by the bot makes) or, with uid, a user's
         (the other side of a test: POST with the header X-Standin-Author: a user's id)"""
         with self.lock:
@@ -145,6 +149,11 @@ class State:
             m = mk(self.next_id, ch, "100000000000000001", content, 10)
             m["author"] = USERS[uid] if uid in USERS else BOT
             m["timestamp"] = snowflake_ts(int(time.time() * 1000))
+            if ref:
+                src = next((x for x in self.messages[ch] if x["id"] == ref), None)
+                m["type"] = 19
+                m["message_reference"] = {"message_id": ref, "channel_id": ch, "guild_id": GUILD_ID}
+                m["referenced_message"] = src
             self.messages[ch].append(m)
         self.dispatch("MESSAGE_CREATE", dict(m, guild_id=GUILD_ID))
         return m
@@ -352,15 +361,30 @@ class H(BaseHTTPRequestHandler):
                         ms = [x for x in STATE.messages[ch] if before is None or int(x["id"]) < before]
                     code, obj = 200, list(reversed(ms))[:lim]
             else:
-                try:
-                    d = json.loads(body or b"{}")
-                    c = d.get("content")
-                    if not isinstance(c, str) or not c or len(c) > 2000:
-                        raise ValueError
-                except ValueError:
-                    code, obj = 400, {"message": "Cannot send an empty message", "code": 50006}
+                bot = self.headers.get("X-Standin-Author") not in USERS
+                if bot and getattr(OPTS, "post403", False):
+                    code, obj = 403, {"message": "Missing Permissions", "code": 50013}
+                elif bot and STATE.post429_left > 0:
+                    STATE.post429_left -= 1
+                    code, obj = 429, {"message": "You are being rate limited.", "retry_after": 0.4, "global": False}
                 else:
-                    code, obj = 200, STATE.post(ch, c, self.headers.get("X-Standin-Author"))
+                    try:
+                        d = json.loads(body.decode("utf-8") or "{}")
+                        c = d.get("content")
+                        if not isinstance(c, str) or not c.strip():
+                            raise ValueError
+                        ref = d.get("message_reference")
+                        ref = ref.get("message_id") if isinstance(ref, dict) else None
+                        if len(c) > 2000:
+                            code, obj = 400, {"message": "Invalid Form Body", "code": 50035,
+                                              "errors": {"content": {"_errors": [{"code": "BASE_TYPE_MAX_LENGTH"}]}}}
+                            raise OverflowError
+                    except OverflowError:
+                        pass
+                    except ValueError:
+                        code, obj = 400, {"message": "Cannot send an empty message", "code": 50006}
+                    else:
+                        code, obj = 200, STATE.post(ch, c, self.headers.get("X-Standin-Author"), ref)
         log("%s %s -> %d" % (method, shape, code))
         self._json(code, obj)
 
@@ -482,6 +506,8 @@ def main():
     ap.add_argument("--heartbeat-ms", type=int, default=41250)
     ap.add_argument("--pad-guild", type=int, default=0)
     ap.add_argument("--limit429", type=int, default=0)
+    ap.add_argument("--post403", action="store_true")
+    ap.add_argument("--post429", type=int, default=0)
     ap.add_argument("--no-ack", action="store_true")
     ap.add_argument("--tls", action="store_true", help="reserved: not implemented")
     OPTS = ap.parse_args()

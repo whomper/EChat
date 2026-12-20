@@ -6,7 +6,7 @@
  * stand-in's fake token). tests/discord/run.py starts the stand-in with the options a scenario needs and
  * checks its log afterwards.
  *   usage: dclive PORT SCENARIO
- *   SCENARIO: basic push resume badtoken kept big pad429 limit noack
+ *   SCENARIO: basic push resume badtoken kept big pad limit noack send hebrew toolong send403 send429
  * Prints "ok   ..." and "FAIL ..." lines; the exit status is the number of failures.
  */
 #include <arpa/inet.h>
@@ -279,7 +279,7 @@ static void basic(void)
 	if (g && h) {
 		check(!strcmp(g->chat.guild, "Studio Atari") && !strcmp(g->chat.category, "Text"), "guild and category on the row");
 		check(!strcmp(g->chat.id, GENERAL) && !strcmp(h->chat.id, HARDWARE), "ids stay strings");
-		check((g->chat.flags & ECN_CHAT_GROUP) && (g->chat.flags & ECN_CHAT_READONLY), "a group, read only (no sending yet)");
+		check((g->chat.flags & ECN_CHAT_GROUP) && !(g->chat.flags & ECN_CHAT_READONLY), "a group, writable until Discord says otherwise");
 		check(g->chat.time > 1500000000, "the row's time from the last message id");
 	}
 	{
@@ -321,7 +321,6 @@ static void basic(void)
 	pump(5000, p_page, mark);
 	m = msg_with(mark, "Board photo");
 	check(m && strstr(m->mtext, "[board.png]"), "an attachment as a [name] line");
-	check(net->send_text(ac, GENERAL, "", "x") == ECN_E_NOTSUP, "sending waits for the next step");
 	check(net->list(ac, 0, 50) == ECN_OK && net->list(ac, 1, 50) == ECN_E_END, "list: the rows again, then the end");
 	net->destroy(ac);
 	check_log();
@@ -511,6 +510,152 @@ static void noack(void)
 	check_log();
 }
 
+
+/* ---- sending ---- */
+static int count_msgs(int from, const char *text)
+{
+	int i, n = 0;
+	for (i = from; i < nrec; i++)
+		n += rec[i].type == ECN_EV_MESSAGE && !strcmp(rec[i].mtext, text);
+	return n;
+}
+static int count_status(int from, const char *s)
+{
+	int i, n = 0;
+	for (i = from; i < nrec; i++)
+		n += rec[i].type == ECN_EV_STATUS && !strncmp(rec[i].text, s, strlen(s));
+	return n;
+}
+static int p_two_status(int from) { return count_status(from, "Discord:") + count_status(from, "Too long") > 0; }
+
+/* online, rows, #general open with its history */
+static int ready_open(void)
+{
+	int mark;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0), "online");
+	pump(3000, p_rows2, 0);
+	mark = nrec;
+	check(net->open(ac, GENERAL, "", 40) == ECN_OK && pump(5000, p_page, mark), "#general open");
+	return nrec;
+}
+
+static const char *HEB = "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d \xd7\xa2\xd7\x95\xd7\x9c\xd7\x9d";	/* shalom olam */
+static const char *TRICKY = "say \"hi\" \\ back, a control \x01 byte\nanother line, {\"json\":1}, \xf0\x9f\x91\x8d";
+static int p_hello(int from) { return count_msgs(from, "hello from echat") > 0; }
+static int p_heb(int from) { return count_msgs(from, HEB) > 0; }
+static int p_tricky(int from) { return count_msgs(from, TRICKY) > 0; }
+static int p_reply(int from) { return msg_with(from, "a reply from echat") != 0; }
+
+static void send_ok(void)
+{
+	int mark;
+	REC *m;
+	mark = ready_open();
+	check(net->send_text(ac, GENERAL, "", "hello from echat") == ECN_OK, "send_text accepts it");
+	check(net->send_text(ac, GENERAL, "", "second at once") == ECN_E_NOTYET, "a second one at once waits (the text stays in the field)");
+	check(pump(5000, p_hello, mark), "the sent message comes back as a message in the open chat");
+	m = msg_with(mark, "hello from echat");
+	check(m && (m->mflags & ECN_MSG_OUT) && !strcmp(m->mchat, GENERAL), "marked out, in its chat");
+	pump(1500, 0, 0);
+	check(count_msgs(mark, "hello from echat") == 1, "the gateway's echo adds no second line");
+	m = chat_row(mark, "#general");
+	check(m && !strcmp(m->chat.preview, "hello from echat") && !(m->chat.flags & ECN_CHAT_READONLY), "the row's preview is it, still writable");
+	/* a reply: the quote line first, then the text */
+	mark = nrec;
+	check(net->send_text(ac, GENERAL, "600000000000000002", "a reply from echat") == ECN_OK, "a reply to a message");
+	check(pump(5000, p_reply, mark), "it comes back");
+	m = msg_with(mark, "a reply from echat");
+	check(m && strstr(m->mtext, "[re ") && strstr(m->mtext, "Anyone running"), "as a reply: the quoted message in its first line");
+	pump(1000, 0, 0);
+	check(count_type(mark, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
+static void hebrew(void)
+{
+	int mark;
+	mark = ready_open();
+	check(net->send_text(ac, GENERAL, "", HEB) == ECN_OK, "Hebrew text accepted");
+	check(pump(5000, p_heb, mark), "it comes back byte for byte (UTF-8 intact)");
+	mark = nrec;
+	check(net->send_text(ac, GENERAL, "", TRICKY) == ECN_OK, "quotes, backslash, control byte, newline, braces and an emoji accepted");
+	check(pump(5000, p_tricky, mark), "they come back as typed");
+	{	/* 2000 two-byte letters: 4000 bytes but 2000 characters, so it goes */
+		static char big[4100];
+		int i;
+		for (i = 0; i < 2000; i++)
+			memcpy(big + 2 * i, "\xd7\x90", 2);
+		big[4000] = 0;
+		mark = nrec;
+		check(net->send_text(ac, GENERAL, "", big) == ECN_OK, "2000 Hebrew letters (4000 bytes) are within the limit");
+		pump(5000, 0, 0);
+		check(count_type(mark, ECN_EV_MESSAGE) == 1 && count_type(mark, ECN_EV_ERROR) == 0, "and arrive");
+	}
+	net->destroy(ac);
+	check_log();
+}
+
+static void toolong(void)
+{
+	static char big[2100];
+	int mark;
+	mark = ready_open();
+	memset(big, 'x', 2001);
+	big[2001] = 0;
+	mark = nrec;
+	check(net->send_text(ac, GENERAL, "", big) == ECN_E_NOTSUP, "2001 characters: refused, so the text stays in the field");
+	check(pump(500, p_two_status, mark) && count_status(mark, "Too long for Discord: 2001") == 1, "a clear status says how many");
+	check(count_type(mark, ECN_EV_ERROR) == 0 && count_type(mark, ECN_EV_MESSAGE) == 0, "no alert, nothing sent or cut");
+	big[2000] = 0;
+	check(net->send_text(ac, GENERAL, "", big) == ECN_OK, "2000 go");
+	check(pump(5000, 0, 0) == 0 && count_type(mark, ECN_EV_MESSAGE) == 1, "and arrive whole");
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_row_ro(int from)
+{
+	REC *g = chat_row(from, "#general");
+	return g && (g->chat.flags & ECN_CHAT_READONLY);
+}
+
+static void send403(void)
+{
+	int mark;
+	REC *g;
+	mark = ready_open();
+	mark = nrec;
+	check(net->send_text(ac, GENERAL, "", "not allowed") == ECN_OK, "accepted for sending");
+	check(pump(5000, p_row_ro, mark), "a 403: the row turns read only");
+	check(count_status(mark, "Discord: the bot may not post") == 1, "with one short status line");
+	check(count_type(mark, ECN_EV_ERROR) == 0 && count_type(mark, ECN_EV_MESSAGE) == 0, "no alert, no message");
+	g = chat_row(mark, "#hardware");
+	check(!g || !(g->chat.flags & ECN_CHAT_READONLY), "other channels stay writable");
+	mark = nrec;
+	check(net->send_text(ac, GENERAL, "", "again") == ECN_E_NOTSUP, "a second try is refused at once");
+	pump(300, 0, 0);
+	check(count_status(mark, "Discord: the bot may not post") == 1 && count_type(mark, ECN_EV_ERROR) == 0, "one status again, still no alert");
+	net->destroy(ac);
+	check_log();
+}
+
+static void send429(void)
+{
+	int mark;
+	mark = ready_open();
+	mark = nrec;
+	check(net->send_text(ac, GENERAL, "", "hello from echat") == ECN_OK, "accepted");
+	check(pump(5000, p_wait, mark), "a 429 on the POST: ECN_EV_WAIT (not an alert)");
+	check(pump(6000, p_hello, mark), "the message goes after retry_after and is shown");
+	pump(1000, 0, 0);
+	check(count_msgs(mark, "hello from echat") == 1 && count_type(mark, ECN_EV_ERROR) == 0, "once, no alert");
+	net->destroy(ac);
+	check_log();
+}
+
 int main(int argc, char **argv)
 {
 	const char *sc;
@@ -535,6 +680,11 @@ int main(int argc, char **argv)
 	else if (!strcmp(sc, "pad")) pad();
 	else if (!strcmp(sc, "limit")) limit();
 	else if (!strcmp(sc, "noack")) noack();
+	else if (!strcmp(sc, "send")) send_ok();
+	else if (!strcmp(sc, "hebrew")) hebrew();
+	else if (!strcmp(sc, "toolong")) toolong();
+	else if (!strcmp(sc, "send403")) send403();
+	else if (!strcmp(sc, "send429")) send429();
 	else {
 		fprintf(stderr, "no scenario %s\n", sc);
 		return 2;

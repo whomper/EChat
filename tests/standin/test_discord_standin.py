@@ -169,6 +169,31 @@ def main():
     check(w.recv() == ("close", 4004), "bad token -> close 4004")
     w.s.close()
 
+    # sending: Hebrew intact, a reply's reference, the 2000-character limit
+    heb = "\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd"
+    st, m = rest(port, "POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL, {"content": heb})
+    check(st == 200 and m["content"] == heb, "Hebrew text round-trips")
+    st, m = rest(port, "POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL,
+                 {"content": "re", "message_reference": {"message_id": "600000000000000002"}})
+    check(st == 200 and m["type"] == 19 and m["message_reference"]["message_id"] == "600000000000000002" and
+          m["referenced_message"]["id"] == "600000000000000002", "a POST with message_reference is a reply")
+    st, _ = rest(port, "POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL, {"content": "x" * 2000})
+    check(st == 200, "2000 characters are taken")
+    st, e = rest(port, "POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL, {"content": "x" * 2001})
+    check(st == 400 and e["code"] == 50035, "2001 characters -> 400")
+
+    srv.shutdown()
+    srv, port = D.make_server(0, heartbeat_ms=1000, post403=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    st, e = rest(port, "POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL, {"content": "no"})
+    check(st == 403 and e["code"] == 50013, "--post403: the bot's POST -> 403")
+    srv.shutdown()
+    srv, port = D.make_server(0, heartbeat_ms=1000, post429=1)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    st, e = rest(port, "POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL, {"content": "no"})
+    check(st == 429 and e["retry_after"] == 0.4, "--post429: the first POST -> 429")
+    st, _ = rest(port, "POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL, {"content": "yes"})
+    check(st == 200, "and the next one goes")
     srv.shutdown()
     log = open(logf.name).read()
     os.unlink(logf.name)
