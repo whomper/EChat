@@ -259,8 +259,7 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   `make check060` and `make firebee`. **Not run: the Hatari rigs** (the window rig, the token dialog and a Discord row in
   the list are untried), real Discord, TLS to discord.com (never tried: needs the probe, risk 1 of the feasibility study).
   Patches for the hub: `patches/0001` (ws.c) and `patches/0002` (json.c: `keep_nl`, `js_num_ms`, `js_put8`).
-  Left: the tree in the list (DMs first, then guilds and their categories folding; titles are "Guild #channel" until then),
-  photos and attachments (step 5), mention names (`<@id>` stays raw), thread and
+  Left: photos and attachments (step 5) (the tree in the list is built: see "The window" below), mention names (`<@id>` stays raw), thread and
   forum channels, the channel order Discord intends (rows come as the Gateway lists them), an unread count from Discord's own
   read state (a bot has none: ours alone), `zlib-stream` (needs a resumable inflate), a non-blocking connect and REST (they
   wait as `conn.c` and `http.c` do, through `pf_idle`), a session kept across EChat's starts, and the speed rows with
@@ -282,6 +281,26 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   (`send`, `hebrew`, `toolong`, `send403`, `send429`: 14 scenarios), `make test`. Not run: the Hatari rigs, real Discord, TLS.
   Left: the reply quote as `ECN_MSG.reply_to` (it is still the inline "[re Name: ...]" line), editing and deleting our messages,
   typing indicator, permission-aware rows, sending to a DM the bot has not been messaged in.
+- **The window for several services (DESIGN 15, layout A): built (20 Dec), against the stand-ins only** (branch `discord-ui`,
+  `ui/echat.c`). `items[]` still holds every service's rows; `order_items` puts the rows that show first (the active service's,
+  in its guild's tree) with their headings among them (`nvis` rows are the list, `nitems` the whole), so the Telegram-only list is
+  the same code path as 0.7's. A row is filed by `ECN_CHAT`'s `guild` and `category` (a service that gives one is a tree:
+  `svc_tree`): direct messages first (newest first), then the picked guild's channels by category, in the order the service
+  gave them; a category's heading folds on a click (Left and Right in the list's keys), a folded one's unread count is on its
+  heading; the heading of the list opens the server picker (the latest used first), and a service without servers opens the
+  service choice there. **The rail and the Service menu exist only while two or more services are on** (so Telegram alone is
+  0.7's window, pixel for pixel: checked on Falcon-4, TT mono and the speed rows); the rail (46 pixels, a square for each
+  service, its letter, the active one framed heavily, the unread count on a red box) only on a colour screen of 640 pixels or
+  more; Alt+1, Alt+2 and Alt+Tab wherever two are on; on mono and small screens the Service menu (between Chat and Options)
+  is the way and the list's heading shows "D 5" (letter and unread count). Each service keeps its list position and the chat it
+  had open; the status bar gives every link's words ("Telegram: Signed in  Discord: Online"; a job's fraction alone while one
+  runs); the window's title names the service on show. The rigs: `tests/hatari/window/standin_rig.py WORK --discord MACHINE`
+  (both stand-ins, `discord_standin.py --world`: a second server, a second category and a direct message): the rail or its
+  lack, Alt+1/2/Tab, the tree, a category folded and opened, a chat opened and a message sent, the picker, and Discord
+  switched on and off in Settings with the window going back to Telegram alone.
+  Left: a "+" square (Settings does it), the rail's link ring (the status bar has it), voice channels (not listed), the guild
+  and the folds kept between starts, the service on show kept between starts, a heading's own keys (Left and Right are on
+  the cursor's row), the list's unread bar on a heading.
 - Native on the Falcon and up (TLS 1.2 or newer). To check first: whether tls.ovl takes Discord's certificate chain, a
   WebSocket upgrade, zlib inflate, and JSON in the memory left beside Telegram.
 - **The account: a bot account first; the owner's own account is considered later (decided 19 Dec 2026, changed from "own account first").** A bot is the route Discord allows: it sees only the servers it was added to, and no personal DMs. What follows applies if a personal account is taken up later: all servers and DMs, so EChat would log in as a user. Discord's

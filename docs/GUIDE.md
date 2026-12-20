@@ -262,6 +262,36 @@ list wider or narrower (EChat keeps the width), and **View > Hide chat
 list** (Shift+^S) gives the chat the whole window; the item then reads
 **Show chat list**.
 
+### Two or more services
+
+With one service switched on (Settings > Services) the window is as
+described below. With two or more, each is one place you switch between,
+and the list and the chat belong to the one on show; the others stay
+connected and go on counting their unread messages:
+
+- **the rail** (a colour screen of 640 pixels or more): a column at the
+  window's left with a square for each service, its first letter in white
+  on the service's colour, the one on show in a heavy frame, its unread
+  messages on a red badge at its corner. Click a square to switch;
+- **Alt+1**, **Alt+2** (the services in the order they are listed) and
+  **Alt+Tab** (the next) switch from the keyboard; the same are in the
+  **Service** menu, which is there whatever the screen. On a monochrome or
+  small screen there is no rail, and the Service menu is the way; the
+  list's heading then shows the service's letter and its unread count at
+  the right ("D 5").
+
+Each service keeps its own list position and the chat it had open; a
+service with no chat open shows an empty pane.
+
+A service whose chats live in servers (Discord) fills its list as a tree.
+The heading names the server on show, with a triangle: click it to pick
+another (the one used last comes first). Under it come the **direct
+messages**, then the server's channels in their **categories**, each
+category a grey heading with a triangle. Click a heading (or press Left
+or Right with the keys in the list) to fold or open it; a folded
+category's unread messages are counted on its heading. A channel is
+opened as any chat.
+
 ### The chat list
 
 Its heading is **Chats**, white on blue in colour, as the open chat's
@@ -365,8 +395,11 @@ the service's own, as it goes:
 | Offline: no memory | not enough memory to start the service |
 | No service switched on: Options > Settings > Services | every service is unticked |
 
-With more than one service on, the words start with the service's name
-("Telegram: Online"). The bar stays while the chat list is hidden.
+With more than one service on, the bar gives each service's words in
+turn ("Telegram: Signed in  Discord: Online"), so a link that drops shows
+in it whichever service is on the screen; while a job runs (a photo
+sent), its service's words with the job's fraction come alone. The bar
+stays while the chat list is hidden.
 
 Iconified, the window shows EChat's icon, with "offline" under it while
 EChat isn't online.
