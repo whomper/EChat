@@ -42,6 +42,33 @@ void dc_cut8(char *s, int n);
 /* s copied into d (n bytes, always ended), cut at a character boundary */
 void dc_copy(char *d, int n, const char *s);
 
+/* ---- dc_perm.c: may the bot send in a channel? ---- */
+
+#define DC_P_ADMIN 0x00000008u
+#define DC_P_VIEW 0x00000400u		/* VIEW_CHANNEL */
+#define DC_P_SEND 0x00000800u		/* SEND_MESSAGES */
+#define DC_MAXROLES 24			/* the bot's roles kept for a guild (as 32-bit values: see dc_perm.c) */
+typedef struct {
+	char gid[DC_SNOW];		/* the guild's id (also @everyone's role id) */
+	uint32_t base;			/* the bot's permissions in the guild, from its roles (low 32 bits) */
+	uint32_t role[DC_MAXROLES];	/* its roles' ids, as dc_low32 */
+	unsigned char nroles, have_member, have_roles, owner, all, known;
+	/* known: its roles and the guild's are known, so a channel's answer is worth giving; all: the owner, or an
+	   administrator: every channel */
+} DC_GP;
+uint32_t dc_low32(const char *decimal);		/* a decimal string's value modulo 2^32 */
+/* a guild object (GUILD_CREATE's d) at d: its id, owner, the bot's own member (my_id: the bot's id) and the roles */
+void dc_guild_perms(const JS *d, const char *my_id, DC_GP *g);
+/* a member object at j (a guild's members[] item, a member answer, GUILD_MEMBER_UPDATE's d): when it is the bot's, its
+   roles go into g; 1 then */
+int dc_member_roles(JS *j, const char *my_id, DC_GP *g);
+/* a roles array at j into g->base (g->role: the bot's roles, g->gid set); then dc_guild_done */
+void dc_roles_base(JS *j, DC_GP *g);
+void dc_guild_done(DC_GP *g);
+/* a permission_overwrites array at j: the bot's permissions in that channel (g->base as the start) */
+uint32_t dc_overwrites(JS *j, const DC_GP *g, const char *my_id);
+int dc_can_send(const DC_GP *g, uint32_t perms);
+
 /* ---- dc_zlib.c: the Gateway's compress=zlib-stream ---- */
 
 typedef struct DCZ DCZ;

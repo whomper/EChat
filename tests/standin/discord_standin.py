@@ -7,6 +7,7 @@ be tested without an account, a token or any contact with Discord. Python
 stdlib only; fixed fake data only (guild "Studio Atari", #general, #hardware).
 
 REST (header "Authorization: Bot fake-bot-token", else 401):
+  GET  /api/v10/guilds/{id}/roles, /guilds/{id}/members/{user}   what the bot's permissions are made of
   GET  /api/v10/users/@me                      the bot
   GET  /api/v10/users/@me/guilds               the guild (partial)
   GET  /api/v10/users/@me/channels             [] (a bot has no DMs)
@@ -41,6 +42,10 @@ usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
   --op7-after S      the same with a RECONNECT (op 7) instead of a close
   --resume-invalid N the first N RESUMEs are answered INVALID_SESSION with d false (a new IDENTIFY follows)
   --resume-invalid-true N  the first N RESUMEs are answered INVALID_SESSION with d true (resumable: asked again)
+  --perms            two more channels: #rules (@everyone may not send: read only) and #staff (the bot's role may)
+  --no-member        GUILD_CREATE does not carry the bot's own member (the adapter asks for it)
+  --channel-update-after S   S seconds after a session starts: CHANNEL_UPDATE, #hardware now denies @everyone sending
+  --role-update-after S      the same with GUILD_ROLE_UPDATE: @everyone loses SEND_MESSAGES everywhere
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
   prints "discord-standin http PORT" when it listens (PORT 0 = any free port).
   TLS is not done here; run behind a TLS terminator if a client insists (--tls
@@ -68,6 +73,11 @@ GUILD_ID = "800000000000000001"
 CAT_ID = "700000000000000001"
 CH_GENERAL = "700000000000000002"
 CH_HARDWARE = "700000000000000003"
+CH_RULES = "700000000000000004"     # --perms: @everyone may not send here: read only for the bot
+CH_STAFF = "700000000000000005"     # --perms: @everyone may not send, the bot's role may: writable
+ROLE_BOT = "600000000000000501"     # the bot's role (it has no permissions of its own)
+SEND = 2048
+VIEW = 1024
 
 USERS = {
     "100000000000000001": {"id": "100000000000000001", "username": "falcon_fan", "discriminator": "0",
@@ -106,7 +116,7 @@ class State:
     def __init__(self):
         self.lock = threading.Lock()
         self.next_id = 600000000000000100
-        self.messages = {CH_GENERAL: [], CH_HARDWARE: []}
+        self.messages = {CH_GENERAL: [], CH_HARDWARE: [], CH_RULES: [], CH_STAFF: []}
         g = self.messages[CH_GENERAL]
         g.append(mk(600000000000000001, CH_GENERAL, "100000000000000001", "Welcome to the studio, ST fans.", 0))
         g.append(mk(600000000000000002, CH_GENERAL, "100000000000000002", "Anyone running a Falcon with a CT60?", 1))
@@ -131,13 +141,19 @@ class State:
         self.resume_invalid = getattr(OPTS, "resume_invalid", 0) or 0
         self.resume_invalid_true = getattr(OPTS, "resume_invalid_true", 0) or 0
         self.scripted = True    # --close-after and --op7-after act once, on the first session
+        self.everyone = 1071698660929     # @everyone's permissions: view, send, and the usual rest
+        self.hw_deny = False
         self.breaks_left = 1    # --break-zlib damages one connection's frame only
         self.sessions = {}      # session_id -> Session (kept after the socket closes, for RESUME)
         self.live = set()       # Sessions with a socket
         self.nsess = 0
 
+    def ow(self, rid, allow=0, deny=0, typ=0):
+        return {"id": rid, "type": typ, "allow": str(allow), "deny": str(deny)}
+
     def channels(self):
-        return [
+        hw_ow = [self.ow(GUILD_ID, 0, SEND)] if self.hw_deny else []
+        ch = [
             {"id": CAT_ID, "type": 4, "guild_id": GUILD_ID, "name": "Text", "position": 0,
              "parent_id": None, "permission_overwrites": []},
             {"id": CH_GENERAL, "type": 0, "guild_id": GUILD_ID, "name": "general", "position": 0,
@@ -145,13 +161,33 @@ class State:
              "permission_overwrites": []},
             {"id": CH_HARDWARE, "type": 0, "guild_id": GUILD_ID, "name": "hardware", "position": 1,
              "parent_id": CAT_ID, "topic": "Boards and repairs", "nsfw": False,
-             "last_message_id": "600000000000000012", "permission_overwrites": []},
+             "last_message_id": "600000000000000012", "permission_overwrites": hw_ow},
         ]
+        if getattr(OPTS, "perms", False):
+            ch += [
+                {"id": CH_RULES, "type": 0, "guild_id": GUILD_ID, "name": "rules", "position": 2,
+                 "parent_id": CAT_ID, "topic": "Read only", "nsfw": False, "last_message_id": None,
+                 "permission_overwrites": [self.ow(GUILD_ID, 0, SEND)]},
+                {"id": CH_STAFF, "type": 0, "guild_id": GUILD_ID, "name": "staff", "position": 3,
+                 "parent_id": CAT_ID, "topic": "Bots allowed", "nsfw": False, "last_message_id": None,
+                 "permission_overwrites": [self.ow(GUILD_ID, 0, SEND), self.ow(ROLE_BOT, SEND, 0)]},
+            ]
+        return ch
+
+    def roles(self):
+        return [{"id": GUILD_ID, "name": "@everyone", "permissions": str(self.everyone), "position": 0},
+                {"id": ROLE_BOT, "name": "echat-standin", "permissions": "0", "position": 1, "managed": True},
+                {"id": "600000000000000502", "name": "Admins", "permissions": "8", "position": 2}]
+
+    def members(self):
+        return [{"user": USERS["100000000000000001"], "roles": ["600000000000000502"], "joined_at": snowflake_ts(T0)},
+                {"user": BOT, "roles": [ROLE_BOT], "joined_at": snowflake_ts(T0)}]
 
     def guild_create(self):
         return {"id": GUILD_ID, "name": "Studio Atari", "icon": None, "owner_id": USERS["100000000000000001"]["id"],
                 "member_count": 4, "large": False, "unavailable": False, "channels": self.channels(),
-                "members": [], "roles": [], "presences": [], "threads": [],
+                "members": [] if getattr(OPTS, "no_member", False) else self.members(), "roles": self.roles(),
+                "presences": [], "threads": [],
                 "description": self.pad()}
 
     def pad(self):
@@ -360,6 +396,13 @@ class H(BaseHTTPRequestHandler):
             code, obj, shape = 200, [GUILD], "users/@me/guilds"
         elif method == "GET" and p == "/users/@me/channels":
             code, obj, shape = 200, [], "users/@me/channels"
+        elif method == "GET" and (m := re.fullmatch(r"/guilds/(\d+)/roles", p)):
+            shape = "guilds/:id/roles"
+            code, obj = (200, STATE.roles()) if m.group(1) == GUILD_ID else (404, {"message": "Unknown Guild", "code": 10004})
+        elif method == "GET" and (m := re.fullmatch(r"/guilds/(\d+)/members/(\d+)", p)):
+            shape = "guilds/:id/members/:id"
+            mem = next((x for x in STATE.members() if x["user"]["id"] == m.group(2)), None)
+            code, obj = (200, mem) if mem and m.group(1) == GUILD_ID else (404, {"message": "Unknown Member", "code": 10007})
         elif method == "GET" and (m := re.fullmatch(r"/guilds/(\d+)/channels", p)):
             shape = "guilds/:id/channels"
             if m.group(1) == GUILD_ID:
@@ -496,6 +539,16 @@ class H(BaseHTTPRequestHandler):
                           "session_id": sid, "resume_gateway_url": "ws://%s/" % self.headers.get("Host", "127.0.0.1"),
                           "application": {"id": BOT_ID, "flags": 0}, "shard": [0, 1]})
         s.event("GUILD_CREATE", STATE.guild_create())
+        if getattr(OPTS, "channel_update_after", None) is not None:
+            def chan_update():
+                STATE.hw_deny = True        # #hardware now denies @everyone the right to send
+                STATE.dispatch("CHANNEL_UPDATE", next(x for x in STATE.channels() if x["id"] == CH_HARDWARE))
+            threading.Timer(OPTS.channel_update_after, chan_update).start()
+        if getattr(OPTS, "role_update_after", None) is not None:
+            def role_update():
+                STATE.everyone = VIEW       # @everyone loses the right to send, everywhere
+                STATE.dispatch("GUILD_ROLE_UPDATE", {"guild_id": GUILD_ID, "role": STATE.roles()[0]})
+            threading.Timer(OPTS.role_update_after, role_update).start()
         if STATE.scripted and (getattr(OPTS, "close_after", None) or getattr(OPTS, "op7_after", None) is not None):
             STATE.scripted = False
             if getattr(OPTS, "op7_after", None) is not None:
@@ -554,6 +607,10 @@ def main():
     ap.add_argument("--post403", action="store_true")
     ap.add_argument("--post429", type=int, default=0)
     ap.add_argument("--no-ack", action="store_true")
+    ap.add_argument("--perms", action="store_true")
+    ap.add_argument("--no-member", action="store_true")
+    ap.add_argument("--channel-update-after", type=float)
+    ap.add_argument("--role-update-after", type=float)
     ap.add_argument("--close-after")
     ap.add_argument("--op7-after", type=float)
     ap.add_argument("--resume-invalid", type=int, default=0)

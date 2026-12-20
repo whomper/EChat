@@ -46,6 +46,12 @@ SCENARIOS = [
     ("reconn-4003", ["--close-after", "1.0:4003"], [("gateway op 6", 0, 0), ("gateway op 2", 2, 2)]),
     ("reconn-op7", ["--op7-after", "1.0"], [("gateway op 6", 1, 1), ("gateway op 2", 1, 1)]),
     ("fatal", ["--close-after", "1.0:4014"], [("gateway open", 1, 1)]),
+    ("perms", ["--perms"], [("POST channels/:id/messages -> 200", 1, 1), ("-> 403", 0, 0), ("guilds/:id/roles", 0, 0)]),
+    ("permchan", ["--channel-update-after", "1.5"], [("-> 403", 0, 0), ("guilds/:id/roles", 0, 0)]),
+    ("permrole", ["--perms", "--role-update-after", "1.5"],
+     [("GET guilds/:id/members/:id -> 200", 1, 1), ("GET guilds/:id/roles -> 200", 1, 1), ("GET guilds/:id/channels -> 200", 1, 1)]),
+    ("nomember", ["--perms", "--no-member"],
+     [("GET guilds/:id/members/:id -> 200", 1, 1), ("GET guilds/:id/roles -> 200", 1, 1), ("GET guilds/:id/channels -> 200", 1, 1)]),
     ("noack", ["--heartbeat-ms", "300", "--no-ack"], [("gateway op 6", 1, 99)]),
 ]
 

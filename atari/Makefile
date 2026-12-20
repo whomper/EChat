@@ -36,7 +36,7 @@ LDFLAGS := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(COMMON)/
 
 # the network core: the networks, Telegram's adapter and MTProto
 NET     := nets tg_net tg_chats tg_srp tg_thumb tg_link mtp mtp_keys mtp_pq mtp_pq_nw tl tl_gen \
-           dc_net dc_msg dc_rest dc_zlib ws http json charset
+           dc_net dc_msg dc_rest dc_zlib dc_perm ws http json charset
 # the Atari's: the host for the networks, files, TCP, TLS.OVL
 ATARI   := echat_host plat_tos libc tos net_tos sting tls_ovl ovl conn util secret ctime futil bigbuf inflate ll64
 OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI)))
