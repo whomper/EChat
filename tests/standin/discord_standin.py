@@ -26,13 +26,16 @@ method, the route's shape, the status and opcode numbers.
 
 usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
                           [--heartbeat-ms N] [--pad-guild BYTES] [--limit429 N] [--post403]
-                          [--post429 N] [--no-ack]
+                          [--post429 N] [--no-ack] [--world]
   --pad-guild BYTES  GUILD_CREATE carries a description that long (a big server: the
                      adapter's buffer skips what it can't hold)
   --limit429 N       the first N message-list requests are answered 429 (retry_after 0.4)
   --post403          the bot's POSTs to a channel are answered 403 (Missing Permissions, code 50013)
   --post429 N        the first N of the bot's POSTs are answered 429 (retry_after 0.4)
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
+  --world            more to show a window (DESIGN 15's tree): a second category (Announcements, #news)
+                     in the guild, a second guild "Retro Lab" (category Bench, #bench) and a direct
+                     message pushed 1 s after the IDENTIFY (from falcon_fan, "Hello in a direct message.")
   prints "discord-standin http PORT" when it listens (PORT 0 = any free port).
   TLS is not done here; run behind a TLS terminator if a client insists (--tls
   is reserved for that and refused for now).
@@ -59,6 +62,13 @@ GUILD_ID = "800000000000000001"
 CAT_ID = "700000000000000001"
 CH_GENERAL = "700000000000000002"
 CH_HARDWARE = "700000000000000003"
+# --world's: a second category and channel, a second guild, a direct message channel
+CAT_ANN = "700000000000000021"
+CH_NEWS = "700000000000000022"
+GUILD2_ID = "800000000000000002"
+CAT_BENCH = "700000000000000031"
+CH_BENCH = "700000000000000032"
+CH_DM = "700000000000000099"
 
 USERS = {
     "100000000000000001": {"id": "100000000000000001", "username": "falcon_fan", "discriminator": "0",
@@ -73,6 +83,8 @@ BOT = {"id": BOT_ID, "username": "echat-standin", "discriminator": "0", "global_
 
 GUILD = {"id": GUILD_ID, "name": "Studio Atari", "icon": None, "owner": False,
          "permissions": "1024", "features": []}
+GUILD2 = {"id": GUILD2_ID, "name": "Retro Lab", "icon": None, "owner": False,
+          "permissions": "1024", "features": []}
 
 
 def snowflake_ts(ms):
@@ -117,13 +129,40 @@ class State:
                                   "proxy_url": "http://127.0.0.1/attachments/board.png",
                                   "content_type": "image/png", "width": 640, "height": 480}]))
         h.append(mk(600000000000000012, CH_HARDWARE, "100000000000000003", "Nice, is that the new revision?", 5))
+        if getattr(OPTS, "world", False):
+            self.messages[CH_NEWS] = [mk(600000000000000021, CH_NEWS, "100000000000000001", "The studio opens on Monday.", 6)]
+            self.messages[CH_BENCH] = [mk(600000000000000031, CH_BENCH, "100000000000000003", "Soldering iron is hot.", 7)]
+            self.messages[CH_DM] = []
         self.limit_left = getattr(OPTS, "limit429", 0) or 0
         self.post429_left = getattr(OPTS, "post429", 0) or 0
         self.sessions = {}      # session_id -> Session (kept after the socket closes, for RESUME)
         self.live = set()       # Sessions with a socket
         self.nsess = 0
 
-    def channels(self):
+    def world(self):
+        return bool(getattr(OPTS, "world", False))
+
+    def guilds(self):
+        return [GUILD, GUILD2] if self.world() else [GUILD]
+
+    def channels(self, gid=GUILD_ID):
+        if gid == GUILD2_ID:
+            return [
+                {"id": CAT_BENCH, "type": 4, "guild_id": GUILD2_ID, "name": "Bench", "position": 0,
+                 "parent_id": None, "permission_overwrites": []},
+                {"id": CH_BENCH, "type": 0, "guild_id": GUILD2_ID, "name": "bench", "position": 0,
+                 "parent_id": CAT_BENCH, "topic": "Tools", "nsfw": False,
+                 "last_message_id": "600000000000000031", "permission_overwrites": []},
+            ]
+        extra = []
+        if self.world():
+            extra = [
+                {"id": CAT_ANN, "type": 4, "guild_id": GUILD_ID, "name": "Announcements", "position": 1,
+                 "parent_id": None, "permission_overwrites": []},
+                {"id": CH_NEWS, "type": 0, "guild_id": GUILD_ID, "name": "news", "position": 0,
+                 "parent_id": CAT_ANN, "topic": "News", "nsfw": False,
+                 "last_message_id": "600000000000000021", "permission_overwrites": []},
+            ]
         return [
             {"id": CAT_ID, "type": 4, "guild_id": GUILD_ID, "name": "Text", "position": 0,
              "parent_id": None, "permission_overwrites": []},
@@ -133,13 +172,24 @@ class State:
             {"id": CH_HARDWARE, "type": 0, "guild_id": GUILD_ID, "name": "hardware", "position": 1,
              "parent_id": CAT_ID, "topic": "Boards and repairs", "nsfw": False,
              "last_message_id": "600000000000000012", "permission_overwrites": []},
-        ]
+        ] + extra
 
-    def guild_create(self):
-        return {"id": GUILD_ID, "name": "Studio Atari", "icon": None, "owner_id": USERS["100000000000000001"]["id"],
-                "member_count": 4, "large": False, "unavailable": False, "channels": self.channels(),
+    def guild_create(self, gid=GUILD_ID):
+        name = "Retro Lab" if gid == GUILD2_ID else "Studio Atari"
+        return {"id": gid, "name": name, "icon": None, "owner_id": USERS["100000000000000001"]["id"],
+                "member_count": 4, "large": False, "unavailable": False, "channels": self.channels(gid),
                 "members": [], "roles": [], "presences": [], "threads": [],
                 "description": "x" * (getattr(OPTS, "pad_guild", 0) or 0)}
+
+    def dm(self, content, uid="100000000000000001"):
+        """a direct message to the bot, pushed to the gateway (no guild_id): its first makes the adapter's row"""
+        with self.lock:
+            self.next_id += 1
+            m = mk(self.next_id, CH_DM, uid, content, 11)
+            m["timestamp"] = snowflake_ts(int(time.time() * 1000))
+            self.messages[CH_DM].append(m)
+        self.dispatch("MESSAGE_CREATE", dict(m))
+        return m
 
     def post(self, ch, content, uid=None, ref=None):
         """a new message, the bot's own (what a REST POST by the bot makes) or, with uid, a user's
@@ -155,7 +205,8 @@ class State:
                 m["message_reference"] = {"message_id": ref, "channel_id": ch, "guild_id": GUILD_ID}
                 m["referenced_message"] = src
             self.messages[ch].append(m)
-        self.dispatch("MESSAGE_CREATE", dict(m, guild_id=GUILD_ID))
+        gid = None if ch == CH_DM else GUILD2_ID if ch == CH_BENCH else GUILD_ID
+        self.dispatch("MESSAGE_CREATE", dict(m, guild_id=gid) if gid else dict(m))
         return m
 
     def dispatch(self, name, data):
@@ -329,13 +380,13 @@ class H(BaseHTTPRequestHandler):
         if method == "GET" and p == "/users/@me":
             code, obj, shape = 200, BOT, "users/@me"
         elif method == "GET" and p == "/users/@me/guilds":
-            code, obj, shape = 200, [GUILD], "users/@me/guilds"
+            code, obj, shape = 200, STATE.guilds(), "users/@me/guilds"
         elif method == "GET" and p == "/users/@me/channels":
             code, obj, shape = 200, [], "users/@me/channels"
         elif method == "GET" and (m := re.fullmatch(r"/guilds/(\d+)/channels", p)):
             shape = "guilds/:id/channels"
-            if m.group(1) == GUILD_ID:
-                code, obj = 200, STATE.channels()
+            if m.group(1) in (GUILD_ID, GUILD2_ID) and (m.group(1) == GUILD_ID or STATE.world()):
+                code, obj = 200, STATE.channels(m.group(1))
             else:
                 obj = {"message": "Unknown Guild", "code": 10004}
         elif m := re.fullmatch(r"/channels/(\d+)/messages", p):
@@ -456,10 +507,13 @@ class H(BaseHTTPRequestHandler):
             s = Session(STATE, sid)
             STATE.sessions[sid] = s
         s.conn = c
-        s.event("READY", {"v": 10, "user": BOT, "guilds": [{"id": GUILD_ID, "unavailable": True}],
+        s.event("READY", {"v": 10, "user": BOT, "guilds": [{"id": g["id"], "unavailable": True} for g in STATE.guilds()],
                           "session_id": sid, "resume_gateway_url": "ws://%s/" % self.headers.get("Host", "127.0.0.1"),
                           "application": {"id": BOT_ID, "flags": 0}, "shard": [0, 1]})
-        s.event("GUILD_CREATE", STATE.guild_create())
+        for g in STATE.guilds():
+            s.event("GUILD_CREATE", STATE.guild_create(g["id"]))
+        if STATE.world():
+            threading.Timer(1.0, lambda: STATE.dm("Hello in a direct message.")).start()
         if OPTS.push_after is not None:
             threading.Timer(OPTS.push_after, lambda: STATE.post(CH_GENERAL, "Pushed hello from the stand-in.", "100000000000000002")).start()
         return s
@@ -509,6 +563,7 @@ def main():
     ap.add_argument("--post403", action="store_true")
     ap.add_argument("--post429", type=int, default=0)
     ap.add_argument("--no-ack", action="store_true")
+    ap.add_argument("--world", action="store_true")
     ap.add_argument("--tls", action="store_true", help="reserved: not implemented")
     OPTS = ap.parse_args()
     if OPTS.tls:
