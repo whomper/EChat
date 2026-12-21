@@ -1,7 +1,7 @@
 # EChat
 
 A chat app for the Atari TT and Falcon, written in C for GEM. Its networks are services you switch on in
-Settings; Telegram is the first. This is phase 1a: the Direct connection, on a TT or Falcon (or another
+Settings; Telegram and Discord are there, side by side. This is phase 1a: the Direct connection, on a TT or Falcon (or another
 Atari with a 68020 or better). The Gateway, for the ST and STE, comes next.
 
 ![EChat on a Falcon030 in 256 colours: the chat list on the left, a conversation in pale grey speech bubbles with a photo on the right](docs/echat-window.png)
@@ -16,8 +16,13 @@ Atari with a 68020 or better). The Gateway, for the ST and STE, comes next.
   Atari shows the chats.
 - **Chats and photos:** the chat list, a chat's history, replies, photos in a viewer; sign-in with a
   code, a QR code or a 2FA password.
-- **Services:** each network is a service switched on and set up in Settings; Telegram is the first, and
-  others can follow.
+- **Discord** *(new in 0.8, a bot account; Falcon or better)*: servers as a folding tree of categories and
+  channels, direct messages the bot has, text, replies and photos in both directions. Make a bot in
+  Discord's developer portal, switch on its Message Content intent and paste its token (the guide has the
+  steps). Tried against a stand-in server only so far; a personal account is not supported.
+- **Several services in one window:** each network is a service switched on and set up in Settings. With
+  two on, a rail of service squares with unread counts appears on a colour screen (Alt+1, Alt+2, Alt+Tab);
+  on mono and small screens a Service menu does the same. With one on, the window is as it was.
 - **Modern but Atari:** windows, menus and dialogs of the AERA family, right-click menus, help in
   EHypView or ST-Guide.
 - **Hebrew**, in the Atari character set, with the family's fonts.
@@ -86,7 +91,9 @@ docs/               the design (DESIGN.md) and phase 0's report (PHASE0.md)
 `make test` runs the networks' interface checks, the TL codec on 20,000 random objects against the
 schema, and MTProto's crypto and message layer against Python's reference vectors, through BearSSL
 and through common's `tlscrypto.c`. `tests/tgbench/run.py WORK Falcon-4 TT` runs TGBENCH on the
-family's Hatari machines with real TOS.
+family's Hatari machines with real TOS. `make test-discord-standin` and the Discord scenarios of
+`make itest` check the Discord adapter against `tests/standin/discord_standin.py`, a stand-in for tests
+only: no real Discord account or token is used.
 
 ## Licence
 
