@@ -630,6 +630,12 @@ A tick for each service:
   shows.") and Settings stays open. Empty both to take them away.
   Changed, Telegram connects again and signs in with them.
 
+### The Discord page
+
+The same two lines as Telegram's page, **Connect** (Direct; Gateway is greyed) and **Use the DSP for the key
+exchange**, and no API ID or hash: Discord's one secret is the bot's token, asked for when the service is
+switched on ([Connecting EChat](#connecting-echat)).
+
 ### Notices
 
 - **Ring a bell for a new message**: the family's bell. On by default.
@@ -715,18 +721,23 @@ TLS, which the ST can't do), and the service is off until you switch it on.
 ### Connecting EChat
 
 Tick **Discord** in **Options > Settings... > Services** (it is off until you do) and EChat asks for
-**the bot's token** in a box that shows stars as you type. Enter the token and press Return. EChat keeps
+**the bot's token**: a "Sign in to Discord" box with the line "The bot's token (developer portal, Bot page):"
+and a **Token** field that shows stars as you type. Enter the token and choose **Sign in** (Return). EChat keeps
 it encrypted next to the program (the same way it keeps your Telegram API ID and hash), never in
 `ECHAT.INF`, never in the log. When Discord accepts it the status bar says "Online" for Discord, as it
-does for Telegram. **Options > Account...** signs the bot out again and forgets the token.
+does for Telegram. **Options > Account...** signs the bot out again and forgets the token (with Telegram
+signed in too, it asks about Telegram first; switch the service off in Settings and choose Account... for the other).
 
-A token Discord doesn't accept is asked for again with "Discord did not accept that token".
+A token Discord doesn't accept is asked for again with "Discord did not accept that token"; one that is
+too short to be a token, with "That does not look like a bot token".
 
 ### What you see
 
-- Each channel of each server the bot is in is a chat in the list, titled "Server #channel", with
-  the unread count and the newest message's start. EChat's unread count is EChat's own: a bot has none
-  at Discord. A person's message to the bot in a direct message makes its chat appear when it comes.
+- The list is a tree ([Several services in one window](#two-or-more-services)): the server on
+  show in the heading, then the direct messages, then its channels under their categories. A channel
+  is a chat titled "#channel", with the unread count and the newest message's start. EChat's unread
+  count is EChat's own: a bot has none at Discord. A person's message to the bot in a direct message
+  makes its chat appear when it comes.
 - Text channels and announcement channels. Threads, forum channels and voice channels are not shown yet.
 - A message shows its sender's name and its text. A **reply** shows the message it answers as a quote
   line above it. A picture attached to a message (JPEG, PNG, GIF or WebP) is shown as a photo, as
@@ -983,9 +994,8 @@ EChat is being built. What it doesn't do yet:
 
 - **Through the Gateway**, and so on an ST or STE: later.
 - **Discord** is a bot account: only the servers it is invited to, and no one's private
-  messages. Threads and forum channels, changing or deleting what the bot sent, and a
-  server tree in the list (the chats are "Server #channel", in the order Discord sends
-  them) are still to come ([Discord](#discord)).
+  messages. Threads and forum channels, and changing or deleting what the bot sent,
+  are still to come ([Discord](#discord)).
 - **Stickers, voice messages, videos and files** are only named ("[Voice
   message]"): they can't be played, shown or saved. The chat list shows
   "[Attachment]" for them.
