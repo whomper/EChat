@@ -6832,9 +6832,12 @@ static void net_event(short i, const ECN_EVENT *ev)
 		} else {
 			/* asked from the main loop, not from inside the services'
 			   turn (which a press or a dialog may be in) */
+			char lg[64];
 			ask_pending = ev->ask;
 			ask_svc = i;
 			to_atari(ev->hint, ask_hint, sizeof(ask_hint), 0);
+			snprintf(lg, sizeof(lg), "service %s: asks (kind %d)", svc[i].net->name, (int)ev->ask);
+			elog(lg);
 		}
 		break;
 	case ECN_EV_CHAT:
@@ -7761,12 +7764,21 @@ static void svc_keys_load(short i)
 static void svc_start(short i)
 {
 	short k;
+	char lg[64];
 	if (svc[i].acct || !svc[i].on)
 		return;
-	if (!tcp_ok())
+	snprintf(lg, sizeof(lg), "service %s: starting", svc[i].net->name);
+	elog(lg);
+	if (!tcp_ok()) {
+		snprintf(lg, sizeof(lg), "service %s: no TCP/IP stack", svc[i].net->name);
+		elog(lg);
 		return;
-	if ((svc[i].net->caps & ECN_CAP_DIRECT) && !svc[i].gateway && !crypto_ready())
+	}
+	if ((svc[i].net->caps & ECN_CAP_DIRECT) && !svc[i].gateway && !crypto_ready()) {
+		snprintf(lg, sizeof(lg), "service %s: TLS.OVL not loaded", svc[i].net->name);
+		elog(lg);
 		return;
+	}
 	secret_ready();
 	svc_keys_load(i);
 	for (k = 0; k < svc[i].nset; k++) {
@@ -7787,6 +7799,8 @@ static void svc_start(short i)
 		return;
 	}
 	svc[i].net->start(svc[i].acct);
+	snprintf(lg, sizeof(lg), "service %s: started", svc[i].net->name);
+	elog(lg);
 }
 
 /* service i stopped: its account let go, its chats out of the list */
