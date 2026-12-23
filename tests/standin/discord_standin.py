@@ -22,6 +22,12 @@ Gateway (GET /?v=10&encoding=json[&compress=zlib-stream], Upgrade: websocket):
   closes with 4004. With compress=zlib-stream the frames are binary: one zlib
   stream per connection, each message ends in a Z_SYNC_FLUSH (00 00 ff ff).
 
+--user: the stand-in of a person's own account instead of a bot (what is known of Discord's side of it is from
+memory, not verified): "Authorization: fake-user-token" (bare: "Bot ..." is refused), an IDENTIFY with capabilities
+and properties and no intents, a READY with private_channels (a direct message, two group chats), guilds (their
+channels inside, no GUILD_CREATE after it), read_state, and no members or roles to compute permissions from. The
+REST calls are watched for their spacing ("REST gap short" in the log when two come less than 0.9 s apart).
+
 Logs (stderr, or --log FILE) carry no message text, no names and no token: only the
 method, the route's shape, the status and opcode numbers.
 
@@ -29,6 +35,7 @@ usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
                           [--heartbeat-ms N] [--pad-guild BYTES] [--pad-random] [--break-zlib N] [--limit429 N] [--post403]
                           [--post429 N] [--no-ack] [--world]
                           [--close-after S:CODE] [--op7-after S] [--resume-invalid N] [--resume-invalid-true N]
+                          [--user] [--invalid-always] [--post-check] [--post-captcha] [--extra-guilds N]
   --pad-guild BYTES  GUILD_CREATE carries a description that long (a big server: the
                      adapter's buffer skips what it can't hold)
   --pad-random       with --pad-guild: the padding is random hex, which packs to about half its size
@@ -47,6 +54,12 @@ usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
   --channel-update-after S   S seconds after a session starts: CHANNEL_UPDATE, #hardware now denies @everyone sending
   --role-update-after S      the same with GUILD_ROLE_UPDATE: @everyone loses SEND_MESSAGES everywhere
   --no-proxy         the media proxy (proxy_url) answers 404: the adapter must fall back to the original (url)
+  --user             a person's own account (above)
+  --invalid-always   (with --user) every IDENTIFY is answered INVALID_SESSION false and no READY follows: an account
+                     that needs a check; the adapter must stop asking and say what to do
+  --post-check       (with --user) the POSTs are answered 403, code 40002 ("verify your account")
+  --post-captcha     (with --user) the POSTs are answered 400 with captcha_key (a captcha is wanted)
+  --extra-guilds N   (with --user) N more servers in the READY, 30 channels each, newer the higher the number
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
   --world            more to show a window (DESIGN 15's tree): a second category (Announcements, #news)
                      in the guild, a second guild "Retro Lab" (category Bench, #bench) and a direct
@@ -70,6 +83,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 TOKEN = "fake-bot-token"
+USER_TOKEN = "fake-user-token"     # --user: the person's own account's token (sent bare, as Authorization)
 HOST = "127.0.0.1"          # "host:port" the attachments' urls name: set when the server listens (the urls say @@HOST@@)
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -86,6 +100,9 @@ GUILD2_ID = "800000000000000002"
 CAT_BENCH = "700000000000000031"
 CH_BENCH = "700000000000000032"
 CH_DM = "700000000000000099"
+CH_GDM = "700000000000000098"       # --user: a named group chat
+CH_GDM2 = "700000000000000097"      # --user: a group chat without a name (its members' names make one)
+ME_ID = "900000000000000002"
 CH_RULES = "700000000000000004"     # --perms: @everyone may not send here: read only for the bot
 CH_STAFF = "700000000000000005"     # --perms: @everyone may not send, the bot's role may: writable
 ROLE_BOT = "600000000000000501"     # the bot's role (it has no permissions of its own)
@@ -100,6 +117,8 @@ USERS = {
     "100000000000000003": {"id": "100000000000000003", "username": "blitter_bob", "discriminator": "0",
                            "global_name": "Blitter Bob", "avatar": None, "bot": False},
 }
+ME = {"id": ME_ID, "username": "spare_acct", "discriminator": "0", "global_name": "Spare Account",
+      "avatar": None, "bot": False, "verified": True, "mfa_enabled": False, "flags": 0}
 BOT = {"id": BOT_ID, "username": "echat-standin", "discriminator": "0", "global_name": None,
        "avatar": None, "bot": True, "verified": True, "mfa_enabled": False, "flags": 0}
 
@@ -191,7 +210,14 @@ class State:
         h.append(mk(600000000000000013, CH_HARDWARE, "100000000000000002", "Datasheet attached.", 6,
                     attachments=[{"id": "500000000000000002", "filename": "notes.pdf", "size": 2048,
                                   "url": "http://@@HOST@@/attachments/notes.pdf", "content_type": "application/pdf"}]))
+        if getattr(OPTS, "user", False):
+            self.messages[CH_DM] = [
+                mk(600000000000000041, CH_DM, "100000000000000001", "Hi, this is a direct message.", 8),
+                mk(600000000000000042, CH_DM, "100000000000000001", "Are you coming on Saturday?", 9)]
+            self.messages[CH_GDM] = [mk(600000000000000051, CH_GDM, "100000000000000002", "Group chat opens.", 8)]
+            self.messages[CH_GDM2] = [mk(600000000000000061, CH_GDM2, "100000000000000003", "Unnamed group.", 7)]
         self.files = {}         # uploaded: message id -> (filename, bytes)
+        self.last_rest = None   # --user: when the last REST call came (their spacing is watched)
         self.limit_left = getattr(OPTS, "limit429", 0) or 0
         self.post429_left = getattr(OPTS, "post429", 0) or 0
         self.resume_invalid = getattr(OPTS, "resume_invalid", 0) or 0
@@ -206,6 +232,62 @@ class State:
 
     def world(self):
         return bool(getattr(OPTS, "world", False))
+
+    def user(self):
+        return bool(getattr(OPTS, "user", False))
+
+    def me(self):
+        return ME if self.user() else BOT
+
+    def private_channels(self):
+        u = USERS
+        return [
+            {"id": CH_DM, "type": 1, "last_message_id": self.messages[CH_DM][-1]["id"],
+             "recipients": [u["100000000000000001"]]},
+            {"id": CH_GDM, "type": 3, "name": "Atari club", "last_message_id": self.messages[CH_GDM][-1]["id"],
+             "recipients": [u["100000000000000002"], u["100000000000000003"]], "owner_id": ME_ID},
+            {"id": CH_GDM2, "type": 3, "name": None, "last_message_id": self.messages[CH_GDM2][-1]["id"],
+             "recipients": [u["100000000000000002"], u["100000000000000003"]], "owner_id": ME_ID},
+        ]
+
+    def read_state(self):
+        """what the person has read: #general up to its second message (two unread), #hardware all, the direct
+        message not at all (it also has two mentions), and entries for channels this account does not show"""
+        return {"version": 1, "partial": False, "entries": [
+            {"id": CH_GENERAL, "last_message_id": "600000000000000002", "mention_count": 0},
+            {"id": CH_HARDWARE, "last_message_id": "600000000000000013", "mention_count": 0},
+            {"id": CH_DM, "last_message_id": "600000000000000010", "mention_count": 2},
+            {"id": "700000000000000777", "last_message_id": "600000000000000001", "mention_count": 0},
+            {"id": CH_GDM, "last_message_id": None, "mention_count": 0}]}
+
+    def extra_guilds(self):
+        """--extra-guilds N: N more servers in an own account's READY, 30 text channels each; the higher the number,
+        the newer their messages (the adapter takes the newest servers first, and its table holds 256 rows)"""
+        out = []
+        for k in range(1, (getattr(OPTS, "extra_guilds", 0) or 0) + 1):
+            base = 600000000000000000 + k * 10 ** 13
+            cat = "70%02d00000000000000" % k
+            chans = [{"id": cat, "type": 4, "name": "Cat", "position": 0, "parent_id": None,
+                      "permission_overwrites": []}]
+            for i in range(30):
+                chans.append({"id": "71%02d%03d0000000000" % (k, i), "type": 0, "name": "c%d" % i, "position": i,
+                              "parent_id": cat, "last_message_id": str(base + i), "permission_overwrites": []})
+            g = {"id": "80%02d00000000000000" % k, "channels": chans, "roles": [], "owner_id": "1"}
+            if k % 2:
+                g["properties"] = {"name": "Extra %d" % k}
+            else:
+                g["name"] = "Extra %d" % k
+            out.append(g)
+        return out
+
+    def user_guild(self, gid):
+        """a guild as an own account's READY carries it: its channels inside; guild 1's name under properties"""
+        g = self.guild_create(gid)
+        for k in ("members", "presences", "threads", "unavailable"):
+            g.pop(k, None)
+        if gid == GUILD_ID:
+            g["properties"] = {"name": g.pop("name"), "icon": None}
+        return g
 
     def guilds(self):
         return [GUILD, GUILD2] if self.world() else [GUILD]
@@ -300,7 +382,7 @@ class State:
         with self.lock:
             self.next_id += 1
             m = mk(self.next_id, ch, "100000000000000001", content, 10)
-            m["author"] = USERS[uid] if uid in USERS else BOT
+            m["author"] = USERS[uid] if uid in USERS else self.me()
             m["timestamp"] = snowflake_ts(int(time.time() * 1000))
             if ref:
                 src = next((x for x in self.messages[ch] if x["id"] == ref), None)
@@ -317,7 +399,7 @@ class State:
                                      "content_type": "image/jpeg" if data[:2] == b"\xff\xd8" else "image/png",
                                      "width": w, "height": h}]
             self.messages[ch].append(m)
-        gid = None if ch == CH_DM else GUILD2_ID if ch == CH_BENCH else GUILD_ID
+        gid = None if ch in (CH_DM, CH_GDM, CH_GDM2) else GUILD2_ID if ch == CH_BENCH else GUILD_ID
         self.dispatch("MESSAGE_CREATE", dict(m, guild_id=gid) if gid else dict(m))
         return m
 
@@ -488,7 +570,7 @@ class H(BaseHTTPRequestHandler):
 
     def _auth(self):
         a = self.headers.get("Authorization", "")
-        if a != "Bot " + TOKEN:
+        if a != (USER_TOKEN if STATE.user() else "Bot " + TOKEN):
             self._json(401, {"message": "401: Unauthorized", "code": 0})
             return False
         return True
@@ -549,12 +631,17 @@ class H(BaseHTTPRequestHandler):
             return
         code, obj, shape = 404, {"message": "404: Not Found", "code": 0}, "unknown"
         m = None
+        if STATE.user():        # an own account is watched for its spacing: no two calls under 0.9 s apart
+            now = time.monotonic()
+            if STATE.last_rest is not None and now - STATE.last_rest < 0.9:
+                log("REST gap short")
+            STATE.last_rest = now
         if method == "GET" and p == "/users/@me":
-            code, obj, shape = 200, BOT, "users/@me"
+            code, obj, shape = 200, STATE.me(), "users/@me"
         elif method == "GET" and p == "/users/@me/guilds":
             code, obj, shape = 200, STATE.guilds(), "users/@me/guilds"
         elif method == "GET" and p == "/users/@me/channels":
-            code, obj, shape = 200, [], "users/@me/channels"
+            code, obj, shape = 200, (STATE.private_channels() if STATE.user() else []), "users/@me/channels"
         elif method == "GET" and (m := re.fullmatch(r"/guilds/(\d+)/roles", p)):
             shape = "guilds/:id/roles"
             code, obj = (200, STATE.roles()) if m.group(1) == GUILD_ID else (404, {"message": "Unknown Guild", "code": 10004})
@@ -596,7 +683,13 @@ class H(BaseHTTPRequestHandler):
                     code, obj = 200, list(reversed(ms))[:lim]
             else:
                 bot = self.headers.get("X-Standin-Author") not in USERS
-                if bot and getattr(OPTS, "post403", False):
+                if bot and getattr(OPTS, "post_check", False):
+                    code, obj = 403, {"message": "You need to verify your account in order to perform this action.",
+                                      "code": 40002}
+                elif bot and getattr(OPTS, "post_captcha", False):
+                    code, obj = 400, {"captcha_key": ["captcha-required"], "captcha_sitekey": "x",
+                                      "captcha_service": "hcaptcha"}
+                elif bot and getattr(OPTS, "post403", False):
                     code, obj = 403, {"message": "Missing Permissions", "code": 50013}
                 elif bot and STATE.post429_left > 0:
                     STATE.post429_left -= 1
@@ -665,15 +758,28 @@ class H(BaseHTTPRequestHandler):
                         c.send_json({"op": 11})
                 elif code == 2:
                     d = msg.get("d") or {}
-                    if d.get("token") != TOKEN:
+                    if d.get("token") != (USER_TOKEN if STATE.user() else TOKEN):
                         c.send_close(4004)
                         break
+                    if STATE.user():
+                        pres = d.get("presence") or {}
+                        if "intents" not in d and isinstance(d.get("capabilities"), int) and \
+                                isinstance(d.get("properties"), dict) and pres.get("status") == "invisible":
+                            log("user ident ok")
+                        else:
+                            log("user ident WRONG")
+                        if getattr(OPTS, "invalid_always", False):
+                            c.send_json({"op": 9, "d": False})
+                            continue
                     if sess:
                         c.send_close(4005)
                         break
                     sess = self.start_session(c, d)
                 elif code == 6:
                     d = msg.get("d") or {}
+                    if STATE.user() and getattr(OPTS, "invalid_always", False):
+                        c.send_json({"op": 9, "d": False})
+                        continue
                     if STATE.resume_invalid_true > 0:
                         STATE.resume_invalid_true -= 1
                         c.send_json({"op": 9, "d": True})
@@ -705,11 +811,18 @@ class H(BaseHTTPRequestHandler):
             s = Session(STATE, sid)
             STATE.sessions[sid] = s
         s.conn = c
-        s.event("READY", {"v": 10, "user": BOT, "guilds": [{"id": g["id"], "unavailable": True} for g in STATE.guilds()],
-                          "session_id": sid, "resume_gateway_url": "ws://%s/" % self.headers.get("Host", "127.0.0.1"),
-                          "application": {"id": BOT_ID, "flags": 0}, "shard": [0, 1]})
-        for g in STATE.guilds():
-            s.event("GUILD_CREATE", STATE.guild_create(g["id"]))
+        if STATE.user():
+            s.event("READY", {"v": 10, "user": ME, "users": [], "relationships": [], "user_settings": {},
+                              "guilds": [STATE.user_guild(g["id"]) for g in STATE.guilds()] + STATE.extra_guilds(),
+                              "private_channels": STATE.private_channels(), "read_state": STATE.read_state(),
+                              "merged_members": [], "session_id": sid,
+                              "resume_gateway_url": "ws://%s/" % self.headers.get("Host", "127.0.0.1")})
+        else:
+            s.event("READY", {"v": 10, "user": BOT, "guilds": [{"id": g["id"], "unavailable": True} for g in STATE.guilds()],
+                              "session_id": sid, "resume_gateway_url": "ws://%s/" % self.headers.get("Host", "127.0.0.1"),
+                              "application": {"id": BOT_ID, "flags": 0}, "shard": [0, 1]})
+            for g in STATE.guilds():
+                s.event("GUILD_CREATE", STATE.guild_create(g["id"]))
         if STATE.world():
             threading.Timer(1.0, lambda: STATE.dm("Hello in a direct message.")).start()
         if getattr(OPTS, "channel_update_after", None) is not None:
@@ -734,7 +847,7 @@ class H(BaseHTTPRequestHandler):
         return s
 
     def resume(self, c, d):
-        if d.get("token") != TOKEN:
+        if d.get("token") != (USER_TOKEN if STATE.user() else TOKEN):
             c.send_close(4004)
             return None
         s = STATE.sessions.get(d.get("session_id"))
@@ -783,6 +896,11 @@ def main():
     ap.add_argument("--post429", type=int, default=0)
     ap.add_argument("--no-ack", action="store_true")
     ap.add_argument("--world", action="store_true")
+    ap.add_argument("--user", action="store_true")
+    ap.add_argument("--extra-guilds", type=int, default=0)
+    ap.add_argument("--invalid-always", action="store_true")
+    ap.add_argument("--post-check", action="store_true")
+    ap.add_argument("--post-captcha", action="store_true")
     ap.add_argument("--no-proxy", action="store_true")
     ap.add_argument("--perms", action="store_true")
     ap.add_argument("--no-member", action="store_true")

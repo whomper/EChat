@@ -7,6 +7,8 @@
  * checks its log afterwards.
  *   usage: dclive PORT SCENARIO
  *   SCENARIO: (add -plain: no zlib-stream) basic push zlib zlibresume zlibbig zlibbad resume badtoken kept big pad limit noack send hebrew toolong send403 send429
+ *   and, for the person's own account (the stand-in with --user; "user" is set as the account's kind): user userbad
+ *   userinvalid usercheck usercaptcha userbig userlimit
  * Prints "ok   ..." and "FAIL ..." lines; the exit status is the number of failures.
  */
 #include <arpa/inet.h>
@@ -93,10 +95,13 @@ static void h_log(const char *line)
 	}
 }
 static int plain;	/* the scenario's name ends in -plain: no zlib-stream */
+static int user;	/* the scenario's name begins with "user": the person's own account, not a bot */
 static const char *h_setting(const char *name)
 {
 	if (!strcmp(name, "compress"))
 		return plain ? "0" : "1";
+	if (!strcmp(name, "account"))
+		return user ? "user" : "bot";
 	return !strcmp(name, "server") ? server : "";
 }
 /* the files a photo is sent from: the real file, except "big.jpg" which says it is 9 MB */
@@ -265,8 +270,9 @@ static void sign_in(const char *tok)
 /* the privacy rule: no token, name, message text or id in what the adapter logged */
 static void check_log(void)
 {
-	static const char *const bad[] = { "fake-bot-token", "wrong-token", "Studio", "general", "hardware", "Falcon", "Tinkerer",
-					   "Blitter", "Welcome", "Pushed", "while away", "board.png", "echat-standin", 0 };
+	static const char *const bad[] = { "fake-bot-token", "fake-user-token", "wrong-token", "Studio", "general", "hardware", "Falcon",
+					   "Tinkerer", "Blitter", "Welcome", "Pushed", "while away", "board.png", "echat-standin", "spare_acct",
+					   "Spare Account", "Atari club", "Unnamed", "Hi, this", "Extra", "me@", 0 };
 	int i, run = 0, ok = 1;
 	size_t k;
 	for (i = 0; bad[i]; i++)
@@ -1039,6 +1045,247 @@ static void sendphoto(void)
 	check_log();
 }
 
+
+/* ---- the person's own account (the stand-in with --user) ---- */
+
+#define UDM "700000000000000099"
+#define UGDM "700000000000000098"
+#define UGDM2 "700000000000000097"
+#define UTOK "fake-user-token"
+
+static int count_err(int from, const char *has)
+{
+	int i, n = 0;
+	for (i = from; i < nrec; i++)
+		n += rec[i].type == ECN_EV_ERROR && strstr(rec[i].text, has) != 0;
+	return n;
+}
+static int p_check_err(int from) { return count_err(from, "wants a check") > 0; }
+static int p_ugen_unread2(int from)
+{
+	REC *g = chat_row(from, "#general");
+	return g && g->chat.unread == 2;
+}
+static int p_usent(int from) { return msg_with(from, "sent as myself") != 0; }
+
+static void user_basic(void)
+{
+	REC *r, *d, *g2;
+	int mark, i, groups = 0;
+	start();
+	check(pump(2000, p_token, 0), "no token yet: the sign-in asks for one");
+	mark = nrec;
+	check(net->sign_in(ac, ECN_ASK_TOKEN, "me@example.com-and-a-long-password") == ECN_OK && pump(300, p_token, mark), "an e-mail address asks again");
+	check(strstr(rec[nrec - 1].hint, "password") != 0, "and says a password won't do");
+	mark = nrec;
+	check(net->sign_in(ac, ECN_ASK_TOKEN, "short") == ECN_OK && pump(300, p_token, mark) && strstr(rec[nrec - 1].hint, "account token"), "a short one: not an account token");
+	mark = nrec;
+	net->sign_in(ac, ECN_ASK_TOKEN, "\"" UTOK "\"");	/* (copied with its quotes) */
+	check(pump(5000, p_online, mark), "Online after the token, quotes taken off (HELLO, IDENTIFY, READY)");
+	check(pump(2500, p_rows2, mark), "rows come");
+	pump(500, 0, 0);
+	d = chat_row(mark, "Falcon Fan");
+	r = chat_row(mark, "Atari club");
+	g2 = chat_row(mark, "ST Tinkerer, Blitter Bob");
+	check(d && r && g2, "a direct message, a named group chat and an unnamed one (its members' names)");
+	check(d && !strcmp(d->chat.id, UDM) && !d->chat.guild[0] && !(d->chat.flags & ECN_CHAT_READONLY), "the DM: no server, writable");
+	check(d && d->chat.unread == 2, "its unread: the two mentions of the read state");
+	check(r && r->chat.unread == 1, "a group chat never read: unread 1");
+	check(g2 && g2->chat.unread == 0, "no read state entry: not unread");
+	r = chat_row(mark, "#general");
+	check(r && !strcmp(r->chat.guild, "Studio Atari") && !strcmp(r->chat.category, "Text") && (r->chat.flags & ECN_CHAT_GROUP), "a server channel: the guild's name from properties, its category");
+	check(r && r->chat.unread == 1 && !(r->chat.flags & ECN_CHAT_READONLY), "#general: one unread against the read state, writable (no permission maths)");
+	r = chat_row(mark, "#hardware");
+	check(r && r->chat.unread == 0, "#hardware: read");
+	for (i = mark; i < nrec; i++)
+		if (rec[i].type == ECN_EV_CHAT && !rec[i].chat.guild[0])
+			groups++;
+	check(groups >= 3, "the direct chats come as rows");
+	/* a direct message's history */
+	mark = nrec;
+	check(net->open(ac, UDM, "", 40) == ECN_OK && pump(5000, p_page, mark), "open the DM");
+	check(count_type(mark, ECN_EV_MESSAGE) == 2 && msg_with(mark, "Hi, this is") && msg_with(mark, "Saturday"), "its two messages");
+	check(msg_with(mark, "Saturday") && !strcmp(msg_with(mark, "Saturday")->msender, "Falcon Fan"), "from the other person, named");
+	d = chat_row(mark, "Falcon Fan");
+	check(d && d->chat.unread == 0, "opening clears its unread");
+	/* the server channel, the pushed message and a send as myself */
+	mark = nrec;
+	check(net->open(ac, GENERAL, "", 40) == ECN_OK && pump(5000, p_page, mark), "open #general");
+	check(net->send_text(ac, GENERAL, "", "sent as myself") == ECN_OK, "send_text");
+	check(pump(6000, p_usent, mark), "it comes back from the POST");
+	r = msg_with(mark, "sent as myself");
+	check(r && (r->mflags & ECN_MSG_OUT), "marked out (the account's own id came from READY)");
+	pump(1500, 0, 0);
+	check(count_msgs(mark, "sent as myself") == 1, "the gateway's echo adds no second line");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	{	/* the token kept is the account's own file, not the bot's */
+		long len;
+		char *t = h_load("DCUTOKEN", &len), *b = h_load("DCTOKEN", &len);
+		check(t != 0 && b == 0, "kept under its own name (DCUTOKEN), the bot's token file untouched");
+		free(t);
+		free(b);
+	}
+	check_log();
+}
+
+static int p_ugen2(int from) { return p_ugen_unread2(from); }
+
+static void user_push(void)
+{
+	start();
+	sign_in(UTOK);
+	check(pump(8000, p_ugen2, 0), "a pushed message in a chat that is not open: the row's unread goes from 1 to 2");
+	net->destroy(ac);
+	check_log();
+}
+
+static void user_bad(void)
+{
+	int mark;
+	start();
+	sign_in("wrong-token-that-is-long-enough");	/* long enough to be tried: Discord does not know it */
+	mark = nrec;
+	check(pump(6000, p_token, mark), "Discord closes 4004: the token is asked for again");
+	{
+		int k, hint = 0;
+		for (k = mark; k < nrec; k++)
+			hint |= rec[k].type == ECN_EV_SIGNIN && strstr(rec[k].hint, "did not accept") != 0;
+		check(hint && count_type(mark, ECN_EV_ERROR) == 0, "with a hint, not an alert");
+	}
+	{
+		long len;
+		char *t = h_load("DCUTOKEN", &len);
+		check(!t || (len == 1 && t[0] == '-'), "the refused token is not kept");
+		free(t);
+	}
+	mark = nrec;
+	net->sign_in(ac, ECN_ASK_TOKEN, UTOK);
+	check(pump(6000, p_online, mark), "the right one goes online");
+	net->destroy(ac);
+	check_log();
+}
+
+static void user_invalid(void)
+{
+	int mark;
+	start();
+	sign_in(UTOK);
+	mark = nrec;
+	check(pump(40000, p_check_err, mark), "an account that is never given a session: after three tries, an alert");
+	check(count_err(mark, "discord.com") == 1, "that says what to do (a check, on discord.com)");
+	pump(7000, 0, 0);
+	check(count_err(0, "wants a check") == 1, "once, and no more IDENTIFYs");
+	check(find_status(0, "Online") < 0, "never Online");
+	net->destroy(ac);
+	check_log();
+}
+
+static void user_check(void)
+{
+	int mark;
+	start();
+	sign_in(UTOK);
+	check(pump(5000, p_online, 0), "online");
+	pump(2500, p_rows2, 0);
+	mark = nrec;
+	check(net->send_text(ac, GENERAL, "", "wants a check") == ECN_OK, "a send");
+	check(pump(8000, p_check_err, mark), "the answer asks for a check: one alert saying so");
+	pump(1500, 0, 0);
+	{
+		REC *r = chat_row(mark, "#general");
+		check(!r || !(r->chat.flags & ECN_CHAT_READONLY), "the row does not turn read only");
+	}
+	mark = nrec;
+	check(net->send_text(ac, GENERAL, "", "again") == ECN_OK, "a second send");
+	pump(4000, 0, 0);
+	check(count_err(mark, "wants a check") == 0, "no second alert in the session");
+	net->destroy(ac);
+	check_log();
+}
+
+static void user_big(void)
+{
+	int mark = 0;
+	REC *d;
+	start();
+	sign_in(UTOK);
+	check(pump(8000, p_online, 0), "online though READY is too big for the buffer");
+	check(pump(8000, p_rows2, 0) || chat_row(0, "Falcon Fan") != 0, "the direct messages come by REST");
+	pump(1500, 0, 0);
+	d = chat_row(mark, "Falcon Fan");
+	check(d && !strcmp(d->chat.id, UDM), "the direct message is a row");
+	check(chat_row(mark, "#general") == 0, "the servers are not shown");
+	check(find_status(0, "Online: too much data for servers") >= 0, "and a status line says so");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	check(strstr(logbuf, "ready too big") != 0, "the log says the READY was skipped");
+	/* its id was fetched: a message of ours is marked out */
+	net->destroy(ac);
+	check_log();
+}
+
+static int p_limit(int from)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_STATUS && !strncmp(rec[i].text, "Online: ", 8) && strstr(rec[i].text, "don't fit"))
+			return 1;
+	return 0;
+}
+
+static void user_limit(void)
+{
+	int i, rows = 0, gd = 0, dm = 0, mark;
+	char seen[40][40];
+	start();
+	sign_in(UTOK);
+	check(pump(8000, p_online, 0), "online");
+	check(pump(6000, p_limit, 0), "a status line says that servers and chats don't fit");
+	pump(1500, 0, 0);
+	for (i = 0; i < nrec; i++)
+		if (rec[i].type == ECN_EV_CHAT) {
+			rows++;
+			if (!rec[i].chat.guild[0])
+				dm++;
+			else {
+				int k, f = 0;
+				for (k = 0; k < gd && !f; k++)
+					f = !strcmp(seen[k], rec[i].chat.guild);
+				if (!f && gd < 40)
+					snprintf(seen[gd++], sizeof seen[0], "%s", rec[i].chat.guild);
+			}
+		}
+	printf("     %d rows, %d direct, %d servers\n", rows, dm, gd);
+	check(rows <= 256 && rows >= 200, "the table is full, no more than 256 rows");
+	check(dm == 3, "the direct chats first (all three)");
+	check(chat_row(0, "#general") == 0, "the servers with the oldest messages are the ones left out");
+	{
+		int newest = 0;
+		for (i = 0; i < nrec; i++)
+			newest |= rec[i].type == ECN_EV_CHAT && !strcmp(rec[i].chat.guild, "Extra 30");
+		check(newest, "the server with the newest messages is shown");
+	}
+	mark = nrec;
+	check(net->open(ac, UDM, "", 40) == ECN_OK && pump(5000, p_page, mark), "a chat still opens");
+	net->destroy(ac);
+	check_log();
+}
+
+static void user_scenario(const char *sc)
+{
+	if (!strcmp(sc, "user")) user_basic();
+	else if (!strcmp(sc, "userpush")) user_push();
+	else if (!strcmp(sc, "userbad")) user_bad();
+	else if (!strcmp(sc, "userinvalid")) user_invalid();
+	else if (!strcmp(sc, "usercheck") || !strcmp(sc, "usercaptcha")) user_check();
+	else if (!strcmp(sc, "userbig")) user_big();
+	else if (!strcmp(sc, "userlimit")) user_limit();
+	else {
+		fprintf(stderr, "no scenario %s\n", sc);
+		fails++;
+	}
+}
+
 int main(int argc, char **argv)
 {
 	const char *sc;
@@ -1063,7 +1310,9 @@ int main(int argc, char **argv)
 		printf("FAIL no discord network registered\n");
 		return 1;
 	}
+	user = !strncmp(sc, "user", 4);
 	if (!strcmp(sc, "basic")) basic();
+	else if (user) user_scenario(sc);
 	else if (!strcmp(sc, "push") || !strcmp(sc, "zlib")) push();
 	else if (!strcmp(sc, "resume") || !strcmp(sc, "zlibresume")) resume();
 	else if (!strcmp(sc, "invalid")) invalid();

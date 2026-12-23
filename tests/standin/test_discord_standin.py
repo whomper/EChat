@@ -13,6 +13,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -106,6 +107,88 @@ def handshake(port, zs):
     check(gc["t"] == "GUILD_CREATE" and gc["s"] == 2 and gc["d"]["name"] == "Studio Atari" and
           len(gc["d"]["channels"]) == 3, "GUILD_CREATE")
     return w, ready["d"]["session_id"]
+
+
+def user_mode():
+    """--user: a person's own account: its token sent bare, a user READY, direct messages, a read state, no intents"""
+    global fails
+    logf = tempfile.NamedTemporaryFile("w+", suffix=".log", delete=False)
+    logf.close()
+    srv, port = D.make_server(0, heartbeat_ms=1000, logfile=logf.name, user=True, extra_guilds=2)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def urest(path, tok=D.USER_TOKEN, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        h = {"Authorization": tok} if tok else {}
+        if body is not None:
+            h["Content-Type"] = "application/json"
+            body = json.dumps(body)
+        c.request("POST" if body is not None else "GET", path, body, h)
+        r = c.getresponse()
+        d = json.loads(r.read())
+        c.close()
+        return r.status, d
+
+    st, me = urest("/api/v10/users/@me")
+    check(st == 200 and me["id"] == D.ME_ID and me["bot"] is False, "--user: GET /users/@me is the account, not a bot")
+    st, _ = urest("/api/v10/users/@me", "Bot " + D.TOKEN)
+    check(st == 401, "--user: the bot's \"Bot ...\" form is refused")
+    st, _ = urest("/api/v10/users/@me", D.TOKEN)
+    check(st == 401, "--user: the bot's token bare is refused")
+    st, dm = urest("/api/v10/users/@me/channels")
+    check(st == 200 and [c["type"] for c in dm] == [1, 3, 3] and dm[0]["recipients"][0]["username"] == "falcon_fan",
+          "--user: /users/@me/channels lists a direct message and two group chats")
+    st, ms = urest("/api/v10/channels/%s/messages?limit=5" % D.CH_DM)
+    check(st == 200 and len(ms) == 2, "--user: a direct message has its history")
+    st, m = urest("/api/v10/channels/%s/messages" % D.CH_DM, body={"content": "from me"})
+    check(st == 200 and m["author"]["id"] == D.ME_ID and not m["author"]["bot"], "--user: a POST is the account's own message")
+    time.sleep(1.0)
+    for zs in (False, True):
+        w = WS(port, zs)
+        w.recv()
+        w.send({"op": 2, "d": {"token": D.USER_TOKEN, "capabilities": 16365, "properties": {"os": "x"},
+                               "presence": {"status": "invisible", "since": 0, "activities": [], "afk": False}}})
+        r = w.recv()
+        d = r["d"]
+        names = [g.get("name") or g.get("properties", {}).get("name") for g in d["guilds"]]
+        check(r["t"] == "READY" and d["user"]["id"] == D.ME_ID and d["session_id"], "--user: READY (zlib=%d)" % zs)
+        check(len(d["private_channels"]) == 3 and d["private_channels"][1]["name"] == "Atari club" and
+              d["private_channels"][2]["name"] is None, "--user: READY has private_channels, one group chat without a name")
+        check(names == ["Studio Atari", "Extra 1", "Extra 2"] and all("channels" in g for g in d["guilds"]) and
+              "name" not in d["guilds"][0] and "properties" in d["guilds"][0], "--user: READY has the guilds with their channels, Studio Atari's name under properties")
+        check(d["read_state"]["entries"][0]["id"] == D.CH_GENERAL and d["read_state"]["entries"][2]["mention_count"] == 2,
+              "--user: READY has a read state with entries")
+        w.s.close()
+    w = WS(port)
+    w.recv()
+    w.send({"op": 2, "d": {"token": D.TOKEN, "intents": 1}})
+    check(w.recv() == ("close", 4004), "--user: the bot's token is refused at the gateway")
+    w.s.close()
+    time.sleep(0.2)
+    srv.shutdown()
+    log = open(logf.name).read()
+    os.unlink(logf.name)
+    check("user ident WRONG" not in log and log.count("user ident ok") == 2, "--user: both IDENTIFYs were what a client sends")
+    check("REST gap short" in log, "--user: calls less than 0.9 s apart are logged")
+    bad = [t for t in ("from me", "falcon_fan", "spare_acct", "Spare Account", "Atari club", D.USER_TOKEN) if t in log]
+    check(not bad, "--user: the log carries no text, names or token %s" % bad)
+    srv2, port2 = D.make_server(0, heartbeat_ms=1000, user=True, invalid_always=True)
+    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    w = WS(port2)
+    w.recv()
+    w.send({"op": 2, "d": {"token": D.USER_TOKEN, "capabilities": 1, "properties": {}}})
+    check(w.recv() == {"op": 9, "d": False}, "--invalid-always: INVALID_SESSION, no READY")
+    w.s.close()
+    srv2.shutdown()
+    srv3, port3 = D.make_server(0, heartbeat_ms=1000, user=True, post_check=True)
+    threading.Thread(target=srv3.serve_forever, daemon=True).start()
+    c = http.client.HTTPConnection("127.0.0.1", port3, timeout=5)
+    c.request("POST", "/api/v10/channels/%s/messages" % D.CH_DM, json.dumps({"content": "x"}),
+              {"Authorization": D.USER_TOKEN, "Content-Type": "application/json"})
+    r = c.getresponse()
+    e = json.loads(r.read())
+    check(r.status == 403 and e["code"] == 40002, "--post-check: a POST is answered 403, code 40002")
+    srv3.shutdown()
 
 
 def main():
@@ -239,6 +322,7 @@ def main():
     st, _ = rest(port, "POST", "/api/v10/channels/%s/messages" % D.CH_GENERAL, {"content": "yes"})
     check(st == 200, "and the next one goes")
     srv.shutdown()
+    user_mode()
     log = open(logf.name).read()
     os.unlink(logf.name)
     bad = [t for t in ("pushed test text", "missed text", "Falcon", "falcon_fan", "Studio", D.TOKEN, "Tinkerer")

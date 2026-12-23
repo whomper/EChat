@@ -4,7 +4,7 @@
 """run.py - the Discord adapter against the stand-in (make itest): build/dclive's scenarios, each with a stand-in
 started the way it needs, plain HTTP and WebSocket on 127.0.0.1 only, the stand-in's fake token only. Afterwards
 the stand-in's own log is checked for what the adapter did on the wire (one IDENTIFY, a RESUME, heartbeats).
-usage: run.py build/dclive"""
+usage: run.py build/dclive [scenario ...]   (no names: all of them)"""
 import os
 import subprocess
 import sys
@@ -59,6 +59,20 @@ SCENARIOS = [
     ("sendphoto", ["--perms"], [("POST channels/:id/messages (multipart) -> 200", 1, 1), ("-> 403", 0, 0),
                                  ("GET proxy attachment -> 200", 1, 1)]),
     ("noack", ["--heartbeat-ms", "300", "--no-ack"], [("gateway op 6", 1, 99)]),
+    # the person's own account (the stand-in with --user): the bare token, an IDENTIFY a client would send, a READY
+    # with direct messages, servers and a read state, REST calls a second or more apart and only the ones a window
+    # makes (no permission calls, nothing unknown: no typing sign, no acknowledgement)
+    ("user", ["--user", "--heartbeat-ms", "400"],
+     [("user ident ok", 1, 1), ("user ident WRONG", 0, 0), ("gateway op 2", 1, 1), ("auth -> 401", 0, 0), ("REST gap short", 0, 0),
+      ("unknown", 0, 0), ("guilds/:id/roles", 0, 0), ("guilds/:id/members", 0, 0), ("POST channels/:id/messages -> 200", 1, 1)]),
+    ("userpush", ["--user", "--push-after", "1.0", "--heartbeat-ms", "400"], [("user ident ok", 1, 1), ("REST gap short", 0, 0)]),
+    ("userbad", ["--user"], [("user ident ok", 1, 1), ("gateway op 2", 2, 2)]),
+    ("userinvalid", ["--user", "--invalid-always"], [("gateway op 2", 3, 3), ("gateway open", 1, 1)]),
+    ("usercheck", ["--user", "--post-check"], [("POST channels/:id/messages -> 403", 2, 2), ("REST gap short", 0, 0)]),
+    ("usercaptcha", ["--user", "--post-captcha"], [("POST channels/:id/messages -> 400", 2, 2)]),
+    ("userbig", ["--user", "--pad-guild", "400000"],
+     [("GET users/@me -> 200", 1, 1), ("GET users/@me/channels -> 200", 1, 1), ("REST gap short", 0, 0), ("unknown", 0, 0)]),
+    ("userlimit", ["--user", "--extra-guilds", "30"], [("gateway op 2", 1, 1), ("unknown", 0, 0), ("REST gap short", 0, 0)]),
 ]
 
 
@@ -99,7 +113,7 @@ def run(dclive, name, opts, expect):
         print("%s %s: the stand-in saw \"%s\" %d time(s)" % ("ok  " if ok else "FAIL", name, sub, n))
         bad += not ok
     # the stand-in's log (its own rule): no text, names or token
-    for secret in ("fake-bot-token", "Welcome", "Falcon", "Studio"):
+    for secret in ("fake-bot-token", "fake-user-token", "Welcome", "Falcon", "Studio", "spare_acct", "Spare Account"):
         if secret in log:
             print("FAIL %s: the stand-in's log has %s" % (name, secret))
             bad += 1
@@ -112,11 +126,13 @@ JPEG = ""
 
 def main():
     global JPEG
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2:
         sys.exit(__doc__)
     JPEG = jpeg_file()
     bad = 0
     for name, opts, expect in SCENARIOS:
+        if len(sys.argv) > 2 and name not in sys.argv[2:]:
+            continue
         bad += run(os.path.abspath(sys.argv[1]), name, opts, expect)
     os.unlink(JPEG)
     print("discord itest: %s" % ("all passed" if not bad else "%d failure(s)" % bad))

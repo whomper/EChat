@@ -1125,10 +1125,10 @@ DC_TOKEN = "fake-bot-token"            # the Discord stand-in's own (tests/stand
 DC_STANDIN = os.path.join(ROOT, "tests", "standin", "discord_standin.py")
 
 
-def dc_standin(work):
+def dc_standin(work, *more):
     """the Discord stand-in with its --world (a second server, a second category, a direct message), plain HTTP
-    and WebSocket on 127.0.0.1; (process, port)"""
-    p = subprocess.Popen([sys.executable, "-I", DC_STANDIN, "--port", "0", "--world",
+    and WebSocket on 127.0.0.1 (more: its other options, --user for a person's own account); (process, port)"""
+    p = subprocess.Popen([sys.executable, "-I", DC_STANDIN, "--port", "0", "--world", *more,
                           "--log", os.path.join(work, "discord-standin.log")], stdout=subprocess.PIPE, text=True)
     return p, int(p.stdout.readline().split()[-1])
 
@@ -1306,6 +1306,90 @@ def run_discord(work, spec, transport):
     return r.ok
 
 
+INF_DCU = INF_DC.replace("[DISCORD]\r\n", "[DISCORD]\r\nACCOUNT=user\r\n")
+DC_USER_TOKEN = "fake-user-token"      # the stand-in's --user account's (no real one)
+
+
+def run_discord_user(work, spec, transport):
+    """Telegram and Discord with the person's own account (the stand-in with --user, ACCOUNT=user): the sign-in
+    dialog in its words, the direct messages and group chats first in the tree, a DM opened and a message sent, and
+    Settings' Discord page with its account choice (shots to look at)"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-discord-user")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    tcp, http = standin.serve()
+    dcp, dcport = dc_standin(w, "--user")
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http, INF_DCU % (transport, tcp if transport == "tcp" else http, dcport))
+    print("ECHATT on %s, %s to the stand-ins, Discord (the person's own account) on port %d" % (r.m.describe(), transport, dcport))
+    r.start()
+    try:
+        done = set()
+        while len(done) < 2:
+            l = r.wait(lambda l: l.startswith("ECHAT ask phone") or l.startswith("ECHAT ask token"), 600)
+            if not l:
+                break
+            if "token" in l:
+                time.sleep(1)
+                r.shot("u1-token")                  # "Your account token:" to be read in it
+                r.type(DC_USER_TOKEN)
+                r.key(RETURN)
+                done.add("discord")
+            else:
+                tg_after_phone(r)
+                done.add("telegram")
+        r.expect(len(done) == 2, "Telegram's phone and Discord's token both asked for")
+        r.wait(lambda l: l.startswith("ECHAT row telegram "), 60)
+        time.sleep(6)
+        rows = [l for l in r.lines() if l.startswith("ECHAT row discord ")]
+        r.expect(any(l.endswith(" #hardware") for l in rows), "Discord's #hardware row")
+        for who in ("Falcon Fan", "Atari club", "ST Tinkerer, Blitter Bob"):
+            r.expect(any(who in l for l in rows), "the direct row %s" % who)
+        mono = spec.endswith("mono")
+        r.alt_key(SCAN["2"])
+        r.expect(r.wait(lambda l: l == "ECHAT service discord", 20), "Alt+2: Discord")
+        time.sleep(1.5)
+        v = last_view(r, "discord")
+        r.shot("u2-discord")
+        names = [n for k, n, _ in v] if v else []
+        r.expect(names[:1] == ["DIRECT MESSAGES"] and {"Falcon Fan", "Atari club"} <= set(names[1:4]) and "#general" in names,
+                 "the tree: the direct chats first, then the server's channels: %s" % names)
+        at = [l for l in r.lines() if l.startswith("ECHAT list at ")][-1].split()
+        lx, ly, lw, lh = (int(x) for x in at[3:7])
+        png = os.path.join(r.shots, "u2-discord.png")
+        idx = [i for i, (k, n, _) in enumerate(v) if n == "Falcon Fan"][0]
+        r.click(lx + lw // 2, ly + idx * lh + lh // 2, png)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open discord 700000000000000099"), 30), "the direct message opened")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and "Hi, this is a direct message" in l, 40), "its messages came")
+        time.sleep(2)
+        r.type("Hello from my account")
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT sent", 30), "a message sent")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " out " in l and "Hello from my account" in l, 40), "it came back as ours")
+        time.sleep(2)
+        r.shot("u3-sent")
+        # Settings, Discord's page: the account choice
+        n0 = len(r.lines())
+        r.cmd("hatari-event keydown 29")
+        r.key(SCAN[","])
+        r.cmd("hatari-event keyup 29")
+        l = r.wait(lambda l: l.startswith("ECHAT settings account discord tab "), 30)
+        r.expect(l, "Settings has Discord's account choice")
+        if l:
+            f = l.split()
+            r.click(int(f[5]), int(f[6]), png)
+            time.sleep(1)
+            r.shot("u4-settings-discord")
+        r.key(ESC)
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        dcp.terminate()
+        dcp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def set_service(r, name, png):
     """Settings (^,) opened, the service's tick clicked and OK: the Services page's ticks and OK as the window says
     where they are"""
@@ -1429,7 +1513,8 @@ def main():
     if "--discord" in specs:        # only DESIGN 15's scenario (Telegram and Discord together): --discord MACHINE...
         specs = [s for s in specs if s != "--discord"] or ["Falcon-4"]
         bad = [s for s in specs if not (run_discord(sys.argv[1], s, transport) &
-                                        run_discord_toggle(sys.argv[1], s, transport))]
+                                        run_discord_toggle(sys.argv[1], s, transport) &
+                                        run_discord_user(sys.argv[1], s, transport))]
         print("window with the stand-ins, Discord: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
         sys.exit(1 if bad else 0)
     bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport) &

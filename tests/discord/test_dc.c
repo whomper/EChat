@@ -212,6 +212,27 @@ int main(void)
 	check(dc_time("2024-02-29T12:30:45.5Z") == 1709209845, "a leap day, a fraction, Z (no offset)");
 	check(dc_time("garbage") == 0 && dc_time("") == 0 && dc_time("2026-13-01T00:00:00+00:00") == 0, "not a time");
 
+	/* snowflakes as numbers (a read state: is the channel's newest message newer than the one read) */
+	check(dc_snow_cmp("600000000000000002", "600000000000000002") == 0, "the same snowflake");
+	check(dc_snow_cmp("600000000000000004", "600000000000000002") > 0 && dc_snow_cmp("600000000000000002", "600000000000000004") < 0, "by digits");
+	check(dc_snow_cmp("1000000000000000000", "999999999999999999") > 0 && dc_snow_cmp("9", "10") < 0, "the longer is the bigger");
+	check(dc_snow_cmp("", "1") < 0 && dc_snow_cmp("", "") == 0, "an empty one is the smallest");
+	/* a user object: a direct message's recipient */
+	{
+		const char *u = "{\"id\":\"5\",\"username\":\"user_name\",\"global_name\":\"Shown Name\",\"unknown\":[1,2]}";
+		js_init(&j, u, (long)strlen(u));
+		dc_user_name(&j, out, sizeof out);
+		check(!strcmp(out, "Shown Name") && !j.bad, "a recipient: the global name first");
+		u = "{\"id\":\"5\",\"username\":\"user_name\",\"global_name\":null}";
+		js_init(&j, u, (long)strlen(u));
+		dc_user_name(&j, out, sizeof out);
+		check(!strcmp(out, "user_name"), "else the user name");
+		u = "{}";
+		js_init(&j, u, (long)strlen(u));
+		dc_user_name(&j, out, sizeof out);
+		check(!out[0], "none: empty (missing fields are defaulted)");
+	}
+
 	/* a plain message */
 	check(msg("{\"id\":\"600000000000000001\",\"channel_id\":\"700000000000000002\",\"guild_id\":\"8\","
 		  "\"author\":{\"id\":\"1\",\"username\":\"u\",\"global_name\":\"G Name\",\"bot\":false},"
