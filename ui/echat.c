@@ -456,6 +456,7 @@ static struct {
 	short on;			/* switched on ([SERVICES] NAME=1) */
 	short dsp;			/* Settings > its page: the DSP for the key exchange */
 	short gateway;			/* through the Gateway (phase 1b): 0 for now */
+	short kind;			/* ECN_CAP_ACCOUNTS: 0 a bot's account, 1 the person's own (Settings, [NAME] ACCOUNT=) */
 	short online, signed_in;
 	char status[64];		/* its own words, Atari characters */
 	char why[64];			/* its last error, until it is online (Account...) */
@@ -7497,12 +7498,17 @@ again_phone:
 		cancel = db_button(&b, 52 - 24, 9, 10, "Cancel", EXIT);
 		ok = db_button(&b, 52 - 12, 9, 10, "Sign in", EXIT | DEFAULT);
 		break;
-	case ECN_ASK_TOKEN:		/* a bot token (Discord's), masked as a password is */
+	case ECN_ASK_TOKEN:		/* a bot's or an account's token (Discord's), masked as a password is */
 		snprintf(line2, sizeof(line2), "%s", ask_hint);
 		db_begin(&b, 56, 11);
 		signin_band(&b, 56, title);
-		db_text(&b, 2, 2, n->about);
-		db_text(&b, 2, 3, "The bot's token (developer portal, Bot page):");
+		if ((n->caps & ECN_CAP_ACCOUNTS) && svc[i].kind) {
+			db_text(&b, 2, 2, "An unofficial client for your own Discord account.");
+			db_text(&b, 2, 3, "Your account token:");
+		} else {
+			db_text(&b, 2, 2, n->about);
+			db_text(&b, 2, 3, "The bot's token (developer portal, Bot page):");
+		}
 		if (ask_hint[0])
 			db_text(&b, 2, 4, line2);
 		db_text(&b, 2, 6, "Token");
@@ -7777,6 +7783,8 @@ static void svc_start(short i)
 		low[j] = 0;
 		echat_set(i, low, svc[i].val[k]);
 	}
+	if (svc[i].net->caps & ECN_CAP_ACCOUNTS)
+		echat_set(i, "account", svc[i].kind ? "user" : "bot");
 	tls_ovl_dsp(0, svc[i].dsp);
 	svc[i].online = svc[i].signed_in = 0;
 	svc[i].acct = svc[i].net->create(&echat_hosts[i]);
@@ -8049,9 +8057,9 @@ static short inf_name(short sect, short k, char *name)
 			return 0;
 		svc_upper(k, name, 16);
 	} else {
-		if (k)
+		if (k > ((svc[sect - 2].net->caps & ECN_CAP_ACCOUNTS) ? 1 : 0))
 			return 0;
-		strcpy(name, "DSP");
+		strcpy(name, k ? "ACCOUNT" : "DSP");
 	}
 	return 1;
 }
@@ -8066,6 +8074,11 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 	if (sect == 1) {
 		snprintf(note, nn, "%s: 1 on, 0 off (Settings > Services)", svc[k].net->title);
 		snprintf(v, vn, "%d", svc[k].on);
+		return 1;
+	}
+	if (sect >= 2 && k == 1) {
+		strlcpy_(note, "bot: a bot's account; user: your own account (Settings > its page)", nn);
+		strlcpy_(v, svc[sect - 2].kind ? "user" : "bot", vn);
 		return 1;
 	}
 	if (sect >= 2) {
@@ -8208,6 +8221,10 @@ static void inf_line(const char *l)
 		i = inf_sect - 2;
 		if (inf_key(l, "DSP", &v)) {
 			svc[i].dsp = inf_num(&v) != 0;
+			return;
+		}
+		if (inf_key(l, "ACCOUNT", &v) && (svc[i].net->caps & ECN_CAP_ACCOUNTS)) {
+			svc[i].kind = (*v == 'u' || *v == 'U');		/* "user": the person's own; anything else, a bot */
 			return;
 		}
 		if (inf_key(l, "API_ID", &v) || inf_key(l, "API_HASH", &v))
@@ -10254,9 +10271,10 @@ static void move_cursor(short d)
  * service this build has, its own line under it; then a page for each,
  * with its connection: Direct, or through the Gateway (greyed until phase
  * 1b), and the DSP for the key exchange. OK starts or stops what changed */
-static short sd_on[NSVC], sd_dsp[NSVC], sd_way[NSVC], sd_page;
+static short sd_on[NSVC], sd_dsp[NSVC], sd_way[NSVC], sd_kind[NSVC], sd_kind_obj[NSVC], sd_page;
 /* the page Settings opens at (Account..., the pair's alert: the service's), then 0 */
 static const char *const sd_ways[2] = { "Direct", "Gateway" };
+static const char *const sd_kinds[2] = { "Bot", "My account" };	/* a service with ECN_CAP_ACCOUNTS (Discord) */
 
 static SETTINGS *sd_s;		/* the dialog being built */
 
@@ -10289,6 +10307,10 @@ static void sd_service(SETTINGS *s, short x, short y, void *user)
 	if (g)
 		set_radio_enable(s, g, 1, 0);	/* the Gateway: phase 1b */
 	set_tick(s, x, set_y(s, 3), "Use the DSP for the key exchange", &sd_dsp[i]);
+	if (svc[i].net->caps & ECN_CAP_ACCOUNTS) {
+		set_text(s, x, set_y(s, 5), "Account:");
+		sd_kind_obj[i] = set_radio(s, x, set_y(s, 6), 13, sd_kinds, 2, &sd_kind[i]);
+	}
 	if (svc_keys_file(i) && sd_keys_svc < 0) {
 		sd_keys_svc = i;
 		sd_s = s;
@@ -10357,6 +10379,14 @@ static void sd_drawn(OBJECT *tree, short band)
 			NF_LINE("ECHAT settings notices tab %d %d bell %d %d\n", tx + 8, ty + 4, ix + 8, iy + 4);
 			break;
 		}
+	for (i = 0; i < nsvc; i++)	/* (the rigs: a service's account choice, its page's tab and its two buttons) */
+		if ((svc[i].net->caps & ECN_CAP_ACCOUNTS) && sd_kind_obj[i] > 0) {
+			objc_offset(tree, set_obj_tab(sd_s, i + 1), &tx, &ty);
+			objc_offset(tree, sd_kind_obj[i], &ix, &iy);
+			objc_offset(tree, sd_kind_obj[i] + 1, &hx, &hy);
+			NF_LINE("ECHAT settings account %s tab %d %d bot %d %d own %d %d\n", svc[i].net->name, tx + 8, ty + 4, ix + 8,
+				iy + 4, hx + 8, hy + 4);
+		}
 	if (sd_keys_svc < 0)
 		return;
 	objc_offset(tree, set_obj_tab(sd_s, sd_keys_svc + 1), &tx, &ty);
@@ -10395,6 +10425,7 @@ static void settings_open(void)
 		sd_on[i] = svc[i].on;
 		sd_dsp[i] = svc[i].dsp;
 		sd_way[i] = svc[i].gateway;
+		sd_kind[i] = svc[i].kind;
 		pages[i + 1].name = svc[i].net->title;
 		pages[i + 1].build = sd_service;
 	}
@@ -10405,6 +10436,7 @@ static void settings_open(void)
 	sd_muted = opt_muted;
 	sd_page = 0;
 	sd_keys_svc = -1;
+	memset(sd_kind_obj, 0, sizeof(sd_kind_obj));
 	sd_s = 0;
 	for (i = 0; i < nsvc && !svc_keys_file(i); i++)
 		;
@@ -10466,8 +10498,23 @@ static void settings_open(void)
 		title_count();
 	}
 	for (i = 0; i < nsvc; i++) {
+		short again = 0;
 		svc[i].dsp = sd_dsp[i];
 		svc[i].gateway = sd_way[i];
+		if ((svc[i].net->caps & ECN_CAP_ACCOUNTS) && sd_kind[i] != svc[i].kind) {
+			/* the bot's account and the person's own are two sign-ins: the one running stops, the other starts.
+			   Choosing the own account says once what Discord's terms may mean (decided 23 Dec 2026) */
+			if (sd_kind[i] && alert(2, "[2][Discord may not allow EChat|on a regular account, and may|end an account that uses it.|Try a spare account first.|Use My account anyway?][Use it|Cancel]") != 1)
+				sd_kind[i] = svc[i].kind;
+			else {
+				svc[i].kind = sd_kind[i];
+				if (svc[i].acct) {
+					svc_stop(i);
+					again = 1;
+				}
+				NF_LINE("ECHAT account %s %s\n", svc[i].net->name, svc[i].kind ? "user" : "bot");
+			}
+		}
 		if (sd_on[i] != svc[i].on) {
 			svc[i].on = sd_on[i];
 			set_on = 1;
@@ -10475,7 +10522,9 @@ static void settings_open(void)
 				svc_start(i);
 			else
 				svc_stop(i);
-		} else if (svc[i].acct)
+		} else if (again && svc[i].on)
+			svc_start(i);
+		else if (svc[i].acct)
 			tls_ovl_dsp(0, svc[i].dsp);	/* the next key exchange's */
 	}
 	if (set_on) {
