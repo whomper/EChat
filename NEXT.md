@@ -351,7 +351,65 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
     against the UI agent's build.
 - Native on the Falcon and up (TLS 1.2 or newer). To check first: whether tls.ovl takes Discord's certificate chain, a
   WebSocket upgrade, zlib inflate, and JSON in the memory left beside Telegram.
-- **The account: a bot account first; the owner's own account is considered later (decided 19 Dec 2026, changed from "own account first").** A bot is the route Discord allows: it sees only the servers it was added to, and no personal DMs. What follows applies if a personal account is taken up later: all servers and DMs, so EChat would log in as a user. Discord's
+- **The person's own account: prepared (decided 23 Dec 2026), against the stand-in only, NOT released, never run against Discord; it waits for a
+  first live check.** Branch `discord-user`. Everything about Discord's side of a user account below is from memory, not fetched or verified,
+  and marked **[K]**; the code ignores unknown fields and defaults missing ones. Bot stays the default.
+  - *Choice*: `ECN_CAP_ACCOUNTS` (net.h), Settings > Discord > Account: **Bot** or **My account** (`[DISCORD] ACCOUNT=bot|user`, default bot,
+    handed to the adapter as the setting `account`). Choosing My account and OK shows the family's question alert once (Discord may not
+    allow EChat on a regular account, may end it, try a spare one first; Use it / Cancel, Cancel the default); changing the kind stops the
+    service and starts it again. The token is kept as `DCUTOKEN` (the bot's `DCTOKEN` stays), encrypted by the host, typed into the
+    window's dialog ("Sign in to Discord", "Your account token:"), never in a file, the log or a message.
+  - *Adapter* (`src/net/discord/dc_net.c`): REST `Authorization` is the bare token and the User-Agent says what EChat is
+    (`EChat/0.8 (...)`, not `DiscordBot`); IDENTIFY: `capabilities` 16365 [K] (the usual client's 16381 without DEDUPE_USER_OBJECTS,
+    so a DM's recipients stay inline), `properties` os/browser/device, `presence` invisible [K], no intents; `compress=zlib-stream` kept.
+    READY [K]: `user`, `session_id`, `resume_gateway_url`, `private_channels` (type 1 DM, type 3 group chat with `recipients`; an unnamed
+    group chat is titled with its members' names; `recipient_ids` without `recipients` would give "Direct message": untried), `guilds`
+    (each with its `channels`; the name at `name` or `properties.name`), `read_state` (`{entries: [...]}` or an array; an entry's
+    `last_message_id` against the channel's newest, and `mention_count`: unread is 1, or the mentions, no true count exists). No
+    permission maths and no permission REST calls: rows start writable and a 403 on a send turns one read only (the same
+    mechanism as before). `CHANNEL_UNREAD_UPDATE` [K] makes a server channel's row newer and one more unread; MESSAGE_CREATE is as in bot mode.
+  - *The tables*: 256 rows stay. An own account takes up to 64 direct chats (the newest by `last_message_id`), then the servers with
+    the newest messages (their newest channel message; up to 24 servers, up to 40 rows of one server, 512 servers looked at), and one
+    status line says what did not fit ("Online: N servers and M chats don't fit and are left out"; the counts go to the log, nothing else
+    of it). Not done: choosing channels inside a server by recency, a way to pick which servers show.
+  - *A READY too big for the buffer* (an own account's buffers are 256 KB and 64 KB for the packed message, a bot's 128 KB and 32 KB):
+    the first message after the IDENTIFY that is skipped is taken for the READY; the account's id (`GET /users/@me`) and its direct
+    chats (`GET /users/@me/channels`) come by REST, one call a turn, no session to resume, the servers are not shown, status "Online: too
+    much data for servers: direct messages only". A packed READY over 64 KB breaks the zlib stream, so the adapter connects again
+    without compression first (two IDENTIFYs, 5 s apart): the levers are `U_ZIN` and `U_GWBUF`.
+  - *Slow and quiet*: REST calls at least 1 s apart and at most 30 a minute (a bot: 100 ms), 429's `retry_after` honoured as before, the
+    IDENTIFY spacing of 5 s as before; a history page only for a chat that is opened; no typing sign, no acknowledgement of reading
+    (opening a chat clears the mark in EChat only), no subscription (op 14), no presence but invisible. **The first run is read-only until
+    the person sends something**: a session makes the gateway handshake and GETs only; the one POST is a send the person made.
+  - *Refusals*: a token the gateway (4004) or REST (401) does not take is asked for again (hint "Discord did not accept that token", the
+    file cleared); an e-mail address typed in place of the token, a token under 12 characters or with spaces, are refused with a hint;
+    INVALID_SESSION without a READY three times in a row [K: what an account that needs a check gets] stops the session with one alert
+    ("Discord wants a check (code, captcha or unusual login) EChat can't do. Do it on discord.com, then sign in again."); a REST
+    refusal (400 or 403) that says `captcha`, `40002` or `verify` [K] gives that alert once a session, then a status line; close codes
+    4010 to 4014 give "Discord refused EChat's connection for this account. Its client protocol may have changed."
+  - *Checked*: `make test` (`test-dc` 81 checks; the stand-in's own test with `--user`), `make itest` (eight scenarios more: `user`, `userpush`,
+    `userbad`, `userinvalid`, `usercheck`, `usercaptcha`, `userbig`, `userlimit`; they check the stand-in's log for the bare
+    Authorization, one IDENTIFY of a client's form, no REST call but the ones a window makes, no gap under 0.9 s), `make -C atari`,
+    `make check060`, and the window rig (`standin_rig.py WORK --discord Falcon-4`: `run_discord_user` signs in with the stand-in's `--user`
+    account, reads the tree, opens a DM, sends, and shows Settings' Discord page).
+  - *Stand-in*: `discord_standin.py --user` (fake token `fake-user-token`; READY with `private_channels`, `guilds`, `read_state`; DMs with a
+    history; the bare Authorization; spacing watched), `--invalid-always`, `--post-check`, `--post-captcha`, `--extra-guilds N`.
+  - *Memory*: the adapter's code grew by some 7 KB (to about 41 KB); with the service on, a bot's adapter is about 285 KB (the account
+    struct 90 KB, 128 + 32 KB buffers, 35 KB of inflate state) and an own account's about 445 KB (256 + 64 KB buffers), plus a 4 KB scan
+    while its READY is read and the transient bodies (a history page up to 160 KB, a photo).
+  - *To look at first on a live test (a spare account, read only)*: (1) whether the gateway accepts the IDENTIFY at all, and what close
+    code or INVALID_SESSION it gives otherwise; (2) the READY's real shape: its size (skipped? the log says "ready too big"), where the
+    guilds' names and channels are, whether `private_channels` has `recipients` or only `recipient_ids`, the read state's form, and
+    whether guilds come in READY or as GUILD_CREATE after it (the code takes both); (3) the direct messages in the tree and their names,
+    the unread marks against what Discord's app shows; (4) whether a server channel's new message arrives live; (5) the REST answers with
+    the bare token, a history page of a DM, and one send as the account to a chat of one's own (the first POST); (6) the log's counts
+    (rows left out, servers and chats). Watch the account for a warning from Discord.
+  - *Risks*: Discord may end the account (the terms, read 19 Dec; its Developer Policy is unread); the capability bits and the READY
+    shape are guesses and a wrong one can mean an empty list or a big READY; a heavy account's READY is likely over the buffers, so the
+    fallback (direct messages only) may be the normal case, and then the answer is a streaming READY reader or bigger buffers; server
+    channels' live messages are unlikely without op 14, which EChat does not send on purpose; the User-Agent and properties are honest
+    (not a browser's), which Discord may treat differently; nothing here has been run over TLS.
+- **The account: a bot account first; the owner's own account is considered later (decided 19 Dec 2026, changed from "own account first"; the own account is prepared 23 Dec 2026, see above, and bot stays the default).** A bot is the route Discord allows: it sees only the servers it was added to, and no personal DMs. What follows applies if a personal account is taken up later: all servers and DMs, so EChat would log in as a user. Discord's
   Terms (read 19 Dec; effective 15 Dec 2026) do not name this, but forbid "using any unauthorized software designed to
   modify the services" and scraping, and let Discord end an account that breaches them; its help article on
   automated user accounts and its Developer Policy could not be fetched (403), so they are unread. A bot needs none of this; for a personal

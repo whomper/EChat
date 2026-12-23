@@ -610,8 +610,10 @@ A tick for each service:
 - **Telegram**: an unofficial client that uses Telegram's API.
   Ticked, EChat connects to Telegram and signs in; unticked (and OK),
   EChat closes the connection and its chats leave the list.
-- **Discord**: an unofficial client that uses Discord's bot API. Off until
-  you tick it; EChat then asks for the bot's token ([Discord](#discord)).
+- **Discord**: an unofficial client. By default it signs in as a bot
+  ([Discord](#discord)); **My account** on its page signs in as you
+  ([Using your own account](#using-your-own-account)). Off until you tick
+  it; EChat then asks for the bot's token, or your account's.
 
 ### Telegram
 
@@ -633,8 +635,14 @@ A tick for each service:
 ### The Discord page
 
 The same two lines as Telegram's page, **Connect** (Direct; Gateway is greyed) and **Use the DSP for the key
-exchange**, and no API ID or hash: Discord's one secret is the bot's token, asked for when the service is
+exchange**, and no API ID or hash: Discord's one secret is the token, asked for when the service is
 switched on ([Connecting EChat](#connecting-echat)).
+
+Under them, **Account**: **Bot** (the default: a bot you made, [Making the bot](#making-the-bot-once-on-a-computer-with-a-browser))
+or **My account** (your own, [Using your own account](#using-your-own-account)). Choosing My account and OK shows a
+short alert first: Discord's terms may not allow a program like EChat on a regular account, and may end an account that
+uses one; it suggests a spare account, and **Cancel** (the default) keeps Bot. Changing the choice signs the
+service in again, with the token of the new kind (EChat keeps the two apart, so changing back needs no new token).
 
 ### Notices
 
@@ -678,7 +686,7 @@ changed. Most of it is set from the menus; a few lines only here:
 | `TZ=Europe/London` | the time zone, for the messages' times and the country guess; empty: the system's TZ, else UTC |
 | `[SERVICES]` | the services, each `NAME=1` (on) or `0` (off): `TELEGRAM=1` (Settings > Services) |
 | `DISCORD=0` | in `[SERVICES]` too: 1 switches Discord on (Settings > Services); its token is kept encrypted, not here |
-| `[DISCORD]` | Discord's own settings: `COMPRESS=0` (the Gateway's compression off) and `SERVER=host:port` (a stand-in, for testing) |
+| `[DISCORD]` | Discord's own settings: `ACCOUNT=bot` (a bot) or `ACCOUNT=user` (your own account; Settings > Discord > Account), `COMPRESS=0` (the Gateway's compression off) and `SERVER=host:port` (a stand-in, for testing) |
 | `[TELEGRAM]` | Telegram's own settings: |
 | `DSP=1` | the DSP for the key exchange (Settings > Telegram) |
 | `TRANSPORT=http` | MTProto's HTTP transport on port 80; left out, TCP on port 443 |
@@ -697,7 +705,8 @@ section.
 EChat can show a Discord server's channels beside your Telegram chats, with a **bot account**: a bot is
 the way Discord lets a program like EChat in. It sees only the servers you invite it to, and no one's
 private messages, yours included. It needs a Falcon or better (Discord's connection is encrypted with
-TLS, which the ST can't do), and the service is off until you switch it on.
+TLS, which the ST can't do), and the service is off until you switch it on. A bot is the safer route.
+To see your own servers and private messages instead, see [Using your own account](#using-your-own-account).
 
 ### Making the bot (once, on a computer with a browser)
 
@@ -771,9 +780,73 @@ too short to be a token, with "That does not look like a bot token".
 | Discord is rate limiting: the message was not sent | wait a moment and send it again |
 | Can't reach Discord... | the connection is down: check the network; EChat tries again by itself |
 
-In `ECHAT.INF` the `[DISCORD]` section may hold `COMPRESS=0` (the Gateway's compression off: on by
+In `ECHAT.INF` the `[DISCORD]` section may hold `ACCOUNT=user` (your own account: [Using your own
+account](#using-your-own-account); `bot` or nothing: a bot), `COMPRESS=0` (the Gateway's compression off: on by
 default, as it makes a big server's start much lighter on the Atari) and `SERVER=host:port` (a stand-in
 for testing EChat).
+
+### Using your own account
+
+**Settings > Discord > Account > My account** makes EChat sign in as you, not as a bot: your direct messages
+and group chats, and all your servers, as in Discord's own app. This part of EChat is prepared against a
+stand-in Discord only and has not been tried on a real account; what is said here about Discord's side is from
+memory and not verified (marked **[K]**).
+
+**Read this first.** Discord's terms may not allow a program like EChat on a regular account, and Discord may end
+an account that uses one **[K]**. It is your choice and your risk. **Use a spare account first**, not the one that
+matters. A bot ([Making the bot](#making-the-bot-once-on-a-computer-with-a-browser)) is the safer route, and sees
+less: no private messages. EChat says this in a short alert when you choose My account.
+
+**The token.** EChat asks for **the account's token**: a "Sign in to Discord" box with the line "Your account token:"
+and a **Token** field that shows stars. The token is the account's password in another form: whoever has it is you,
+without a password or a code. **Never share it, never put it in a file or a message, never send it to anyone.**
+EChat keeps it encrypted next to the program, as it keeps the bot's token (apart from it), and never writes it
+in `ECHAT.INF` or the log. Discord shows no screen that gives it: it is a key your browser keeps once you are signed in
+to Discord there, and fetching it is a step you take yourself, in your own browser, at your own risk. This guide
+doesn't give the steps. If it leaks, change the account's password in Discord: the old token stops working **[K]**.
+
+EChat doesn't sign in with an e-mail address and a password, and can't answer what Discord asks of a login: a
+code from your phone (two-step verification), a captcha, or a check of an unusual login. Typing an e-mail address
+gives "A password won't do: EChat needs the token". If Discord wants such a check from the account (EChat then
+says "Discord wants a check (code, captcha or unusual login) EChat can't do. Do it on discord.com, then sign in
+again."), do it on discord.com or in Discord's own app, then sign in to EChat again. A token Discord doesn't
+accept (changed password, ended account) is asked for again with "Discord did not accept that token".
+
+**What you see.** Direct messages and group chats first (a group chat without a name is titled with its members'
+names), then your servers with the newest messages, their channels under their categories, as for a bot. Photos,
+replies and sending work as for a bot. EChat has room for **256 chats**: up to 64 direct chats, then servers,
+up to 24 of them and up to 40 channels of each. A larger account shows what fits and the status bar says so
+("Online: 8 servers and 120 chats don't fit and are left out"); the servers with the oldest messages go first.
+If Discord's start data is too large for the Atari's memory, EChat shows your direct messages only and says so
+("Online: too much data for servers: direct messages only").
+- The unread mark is from Discord's own read state **[K]**: a chat shows 1 when it has a newer message than you
+  read there (or its count of mentions), not a count of messages. EChat never tells Discord what you have read:
+  opening a chat clears the mark in EChat only, and your friends see no "read".
+- A direct message arrives as it is written. A message in a server may not arrive live in every channel **[K]**
+  (Discord's own app asks for it per server; EChat doesn't): it shows as an unread mark, and the chat has it when
+  you open it.
+- A channel you may not write in isn't known beforehand: sending to it says "Discord: you may not post in this
+  channel" and the chat turns read only.
+
+**What EChat does and doesn't do on your account.** It only reads until you send something yourself: it sends
+nothing by itself. It shows no typing sign, tells Discord nothing about reading, doesn't join, leave or change
+anything, and connects as "invisible" **[K]**, so your friends don't see you online. It is slow on purpose:
+at least a second between its requests to Discord, and no more than thirty a minute, a chat's history only when
+you open it, never every chat's at the start; when Discord says to wait, it waits. If Discord keeps refusing a
+session, EChat stops after three tries and says so, rather than asking again.
+
+**If something doesn't work**
+
+| What it says | What to do |
+|---|---|
+| A password won't do: EChat needs the token | you typed an e-mail address or a password; EChat takes the account's token only |
+| That does not look like an account token | the token is one long line without spaces; copy it again |
+| Discord did not accept that token | it was changed or the account ended: get a new one, or use a bot |
+| Discord wants a check (code, captcha or unusual login) EChat can't do. Do it on discord.com, then sign in again. | do it in Discord's own app or on discord.com, wait a while, then switch Discord off and on in Settings |
+| Discord refused EChat's connection for this account. Its client protocol may have changed. | EChat's way of connecting as an account no longer matches Discord's: use a bot, and report it |
+| Discord: you may not post in this channel | the server's roles don't let you write there |
+| Online: N chats don't fit and are left out | EChat's list is full: see What you see above |
+
 
 ## Hebrew
 
@@ -993,8 +1066,9 @@ a photo didn't come (see [Photos](#photos)).
 EChat is being built. What it doesn't do yet:
 
 - **Through the Gateway**, and so on an ST or STE: later.
-- **Discord** is a bot account: only the servers it is invited to, and no one's private
-  messages. Threads and forum channels, and changing or deleting what the bot sent,
+- **Discord** is a bot account by default: only the servers it is invited to, and no one's private
+  messages. Your own account ([Using your own account](#using-your-own-account)) is prepared but untried on a
+  real one. Threads and forum channels, and changing or deleting what you sent,
   are still to come ([Discord](#discord)).
 - **Stickers, voice messages, videos and files** are only named ("[Voice
   message]"): they can't be played, shown or saved. The chat list shows
