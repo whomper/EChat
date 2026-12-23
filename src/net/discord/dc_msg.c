@@ -215,6 +215,22 @@ static void user_obj(JS *j, char *name, int nn, char *id, int bot_out[1])
 	dc_cut8(name, nn);
 }
 
+void dc_user_name(JS *j, char *name, int nn)
+{
+	char id[DC_SNOW];
+	user_obj(j, name, nn, id, 0);
+}
+
+int dc_snow_cmp(const char *a, const char *b)
+{
+	size_t la = strlen(a), lb = strlen(b);
+	int c;
+	if (la != lb)
+		return la < lb ? -1 : 1;
+	c = strcmp(a, b);
+	return c < 0 ? -1 : c > 0;
+}
+
 int dc_message(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_MX *x)
 {
 	return dc_message_q(j, m, text, tcap, my_id, x, 0, 0);

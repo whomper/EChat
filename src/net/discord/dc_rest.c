@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * dc_rest.c - Discord's REST API on common's http.c: "Authorization: Bot", the User-Agent Discord asks for, and
- * its rate limits kept simply: one request at a time on the kept connection, at least 100 ms apart, a 429's
+ * dc_rest.c - Discord's REST API on common's http.c: "Authorization: Bot" (the user's own account: the bare token),
+ * the User-Agent Discord asks for a bot, and
+ * its rate limits kept simply: one request at a time on the kept connection, at least 100 ms apart (an account of
+ * a person: 1 s apart, and 30 a minute at most), a 429's
  * retry_after honoured (no request goes before it), and a bucket that says it has nothing left holds the next
  * request for a second (http.c gives no X-RateLimit-Reset-After, so the wait is a guess on the safe side).
  * A request blocks for its answer as http.c's calls do (its waits give the machine its turn: pf_idle).
@@ -16,6 +18,9 @@
    patches/0003 made it 64 (the build stops below if the hub's common/ is not patched yet). */
 #define DC_UA "DiscordBot (https://github.com/whomper/EChat, 0.7)"
 typedef char dc_ua_fits[sizeof DC_UA <= sizeof http_user_agent ? 1 : -1];
+/* the user's own account is no bot: its User-Agent says what EChat is, plainly */
+#define DC_UA_USER "EChat/0.8 (https://github.com/whomper/EChat)"
+typedef char dc_uau_fits[sizeof DC_UA_USER <= sizeof http_user_agent ? 1 : -1];
 
 static int after(unsigned long now, unsigned long t)
 {
@@ -33,9 +38,23 @@ static int request(DC_REST *r, unsigned long now, const char *path, const char *
 		*wait_ms = (long)(r->next_ok - now);
 		return DC_REST_DEFER;
 	}
-	if (r->have_last && now - r->last < 100) {
-		*wait_ms = (long)(100 - (now - r->last));
-		return DC_REST_DEFER;
+	{
+		unsigned long gap = r->min_gap ? r->min_gap : 100;
+		if (r->have_last && now - r->last < gap) {
+			*wait_ms = (long)(gap - (now - r->last));
+			return DC_REST_DEFER;
+		}
+	}
+	if (r->per_min) {		/* an account of a person: no more than so many a minute */
+		if (!r->win_n || now - r->win_t0 >= 60000UL) {
+			r->win_t0 = now;
+			r->win_n = 0;
+		}
+		if (r->win_n >= r->per_min) {
+			*wait_ms = (long)(60000UL - (now - r->win_t0)) + 1;
+			return DC_REST_DEFER;
+		}
+		r->win_n++;
 	}
 	r->have_last = 1;
 	r->last = now;
@@ -51,7 +70,7 @@ static int request(DC_REST *r, unsigned long now, const char *path, const char *
 	q.post = post;
 	q.post_len = post_len;		/* (0 for a text: its length, as http.c has it) */
 	q.ctype = ctype;
-	snprintf(http_user_agent, sizeof http_user_agent, "%s", DC_UA);
+	snprintf(http_user_agent, sizeof http_user_agent, "%s", r->user ? DC_UA_USER : DC_UA);
 	if (!http_request(&q, body, max, &rs, err, errlen))
 		return 0;
 	if (rs.status == 429) {
@@ -102,13 +121,12 @@ int dc_rest_fetch(DC_REST *r, const char *url, SBUF *body, long max, char *err, 
 {
 	HTTPREQ q;
 	HTTPRESP rs;
-	(void)r;
 	memset(&q, 0, sizeof q);
 	q.url = url;
 	q.flags = HTTP_ANY;
 	q.auth = 0;			/* the token goes to the API only, never to a CDN */
 	q.timeout_ms = 30000;
-	snprintf(http_user_agent, sizeof http_user_agent, "%s", DC_UA);
+	snprintf(http_user_agent, sizeof http_user_agent, "%s", r->user ? DC_UA_USER : DC_UA);
 	if (!http_request(&q, body, max, &rs, err, errlen))
 		return 0;
 	return rs.status;

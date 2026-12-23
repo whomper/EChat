@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * dc.h - Discord (a bot account) as one of EChat's networks: what dc_net.c,
+ * dc.h - Discord (a bot account, or the user's own: DESIGN decision 15) as one of EChat's networks: what dc_net.c,
  * dc_msg.c and dc_rest.c share. Ids are Discord's snowflakes, kept as text
  * (no 64-bit numbers anywhere: a 68000 has none). Nothing here logs a
  * message, a name, a token or an id.
@@ -57,6 +57,11 @@ int dc_photo(JS *j, DC_PHOTO *p);
 /* a content type or a file name that is a picture the window shows */
 int dc_is_image(const char *content_type, const char *filename);
 
+/* a user object at j (a DM's recipient, an author): its name, global_name first, else username (cut to nn bytes) */
+void dc_user_name(JS *j, char *name, int nn);
+/* two snowflakes as numbers: -1, 0, 1 (the longer is the bigger; the same length by its digits) */
+int dc_snow_cmp(const char *a, const char *b);
+
 /* UTF-8 cut at n bytes (with its NUL) at a character boundary */
 void dc_cut8(char *s, int n);
 /* s copied into d (n bytes, always ended), cut at a character boundary */
@@ -108,10 +113,17 @@ typedef struct {
 	char host[64];		/* where: "discord.com", or a stand-in's "127.0.0.1" */
 	unsigned short port;
 	int tls;		/* https: (the real one) or plain http: (a stand-in) */
-	char auth[112];		/* "Bot <token>": the one place the token sits besides its file */
+	char auth[112];		/* "Bot <token>" (a bot) or the bare token (the user's own account): the one place the token
+				   sits besides its file */
 	unsigned long next_ok;	/* ms: no request before it (a bucket that ran out, a 429's retry_after) */
 	unsigned long last;	/* ms: the last request began */
 	int have_last;
+	/* the user's own account (decided 23 Dec 2026): slower, and its own User-Agent */
+	int user;
+	unsigned long min_gap;	/* ms between two requests: 100 for a bot, 1000 for an account */
+	unsigned per_min;	/* at most this many requests in any minute (0: no limit) */
+	unsigned long win_t0;	/* the minute being counted began */
+	unsigned win_n;		/* requests in it */
 } DC_REST;
 
 /* a request's end */

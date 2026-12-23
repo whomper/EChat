@@ -35,7 +35,9 @@ enum {
 	ECN_CAP_SEND_PHOTOS = 1 << 4,
 	ECN_CAP_REPLY = 1 << 5,		/* a reply names the message it answers */
 	ECN_CAP_READ_RECEIPTS = 1 << 6,
-	ECN_CAP_ONLINE = 1 << 7		/* online and last-seen status */
+	ECN_CAP_ONLINE = 1 << 7,	/* online and last-seen status */
+	ECN_CAP_ACCOUNTS = 1 << 8	/* the service takes a bot's account or the person's own: Settings has the choice
+					   (the setting "account": "bot", or "user"), and the sign-in asks in its words */
 };
 
 /* the sign-in steps a network may ask for, in the order it asks */
@@ -51,7 +53,7 @@ enum {
 	ECN_ASK_USER,			/* a user name and a password, together */
 	ECN_ASK_SERVER,			/* a server address (networks with many servers) */
 	ECN_ASK_NAME,			/* a new account's name: "First Last" (Telegram's sign-up) */
-	ECN_ASK_TOKEN			/* a bot token (Discord's), masked, one field; hint: a word of
+	ECN_ASK_TOKEN			/* a bot's or an account's token (Discord's), masked, one field; hint: a word of
 					   guidance or why the last one was refused. Kept encrypted by
 					   the host, never logged */
 };

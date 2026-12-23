@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * dc_net.c - Discord as one of EChat's networks (src/net/net.h), with a bot account (DESIGN decision 15): the chat
+ * dc_net.c - Discord as one of EChat's networks (src/net/net.h), with a bot account or, as the setting "account" says
+ * ("user"), the person's own (DESIGN decision 15, decided 23 Dec 2026; the own account is prepared against the
+ * stand-in only: what is known of Discord's side of it is marked [K], from memory, not verified): the chat
  * list (with what the bot may write in, dc_perm.c), the history, new messages, replies, sending text and photos,
  * photos shown. The gateway's packed form (compress=zlib-stream) is dc_zlib.c's.
  *
@@ -15,6 +17,13 @@
  * and counted. What blocks, as common's conn.c and http.c do (their waits give the machine its turn): opening the
  * connection with its TLS handshake, and a REST call.
  *
+ * The own account differs in: the bare token as Authorization, an IDENTIFY with the client capabilities and no
+ * intents [K], a READY that carries the direct messages (private_channels), the servers (guilds) and the read state
+ * [K], rows by what the table holds (direct messages first, then the servers with the newest messages: a status
+ * line says what did not fit), no permission maths (the first 403 on a send turns a row read only), a REST gap of a
+ * second, and nothing sent unasked: no typing sign, no acknowledgement of reading, no subscription, no presence
+ * but "invisible".
+ *
  * Ids stay text (snowflakes). Nothing is logged but counts, codes and states: never a message, a name, a token or
  * an id. The token is asked for as ECN_ASK_TOKEN and kept by the host (encrypted), under DCTOKEN.
  */
@@ -27,7 +36,18 @@
 
 #define GWBUF (128 * 1024L)
 #define ZIN (32 * 1024L)	/* the compressed message buffer: a 128 KB event packs to 10-30 KB */
+#define U_GWBUF (256 * 1024L)	/* the own account's: its READY carries every server (a big one is not read: see ready_skipped) */
+#define U_ZIN (64 * 1024L)
 #define MAXCH 256		/* channels kept (text channels and direct messages) */
+#define U_DM 64			/* of them the direct messages and group chats an own account may take first */
+#define U_PER_GUILD 40		/* rows of one server an own account takes (the first ones in Discord's order) */
+#define U_SCAN 512		/* servers looked at to find the newest ones */
+#define U_RS 4000		/* read state entries looked at */
+#define U_CAPS 16365		/* [K] the client capabilities the usual client sends (16381) without DEDUPE_USER_OBJECTS (16): a
+				   direct message's recipients stay inline */
+#define U_GAP 1000		/* ms between two REST calls of an own account */
+#define U_PERMIN 30		/* and at most this many a minute */
+#define U_IDENT_TRIES 3		/* an own account's IDENTIFYs answered "invalid session" in a row before EChat stops asking */
 #define MAXGD 24
 #define MAXCAT 96
 #define QN 6			/* events waiting for poll() (a message makes up to 3) */
@@ -35,7 +55,9 @@
 #define HIST_BODY (160 * 1024L)
 #define INTENTS 37377		/* GUILDS 1, GUILD_MESSAGES 1<<9, DIRECT_MESSAGES 1<<12, MESSAGE_CONTENT 1<<15 */
 #define DM 255			/* a channel's guild: none */
-#define TOKFILE "DCTOKEN"
+#define TOKFILE "DCTOKEN"	/* a bot's token */
+#define UTOKFILE "DCUTOKEN"	/* an own account's: the two are kept apart, so that changing the account kind loses neither */
+#define CHECK_MSG "Discord wants a check (code, captcha or unusual login) EChat can't do. Do it on discord.com, then sign in again."
 #define MSG_CHARS 2000		/* Discord's limit for a bot's message, in characters (not bytes) */
 #define SEEN_N 96		/* ids of the messages given to the core in the open chat, to know which quotes it can show itself */
 #define SENT_N 8		/* ids of our own sent messages, to drop the gateway's echo of them */
@@ -60,12 +82,16 @@ typedef struct {
 	unsigned char used, dirty, gone;
 	unsigned char nowrite;	/* a 403 on a send: the bot may not post here (the row turns read only) */
 	unsigned char noperm;	/* the guild's roles and the channel's overwrites say it may not (dc_perm.c) */
+	char last[DC_SNOW];	/* its newest message's id as READY gave it (an own account: unread against the read state) */
 } CHAN;
 typedef struct { ECN_EVENT ev; char text[DC_TEXT]; } QE;
 
 struct ECN {
 	const ECN_HOST *h;
 	int state;
+	int user;		/* the person's own account (setting account=user): else a bot */
+	long gwcap, zcap;	/* the buffers' sizes */
+	const char *tokfile;
 	char token[104];
 	DC_REST rest;
 	char gw_host[64], gw_def[64];	/* the gateway's address, and the default one's (for a new session) */
@@ -90,6 +116,14 @@ struct ECN {
 	int refill;		/* a session began anew: the open chat's newest messages are asked for again */
 	unsigned long rnd;
 	unsigned long skipped, nevents;
+	/* an own account */
+	int got_ready;		/* READY (or its fallback) came on this connection */
+	int fresh_ident;	/* an IDENTIFY (not a RESUME) was sent on this connection and nothing answered yet */
+	int inval_run;		/* IDENTIFYs in a row answered "invalid session" */
+	int boot;		/* READY was too big: the REST fallback's next call (1 the user, 2 the direct messages) */
+	int nag;		/* the check alert was shown (once a session) */
+	int shown_limit;	/* the "showing N of M" line was said for this READY */
+	int drop_gd, drop_ch;	/* servers and chats READY brought that the tables could not hold */
 	/* what the core sees */
 	GUILD gd[MAXGD];
 	CAT cat[MAXCAT];
@@ -346,10 +380,23 @@ static void take_channel(ECN *n, JS *j, int guild)
 	if ((type != 0 && type != 5) || guild < 0)
 		return;
 	c = find_ch(n, id);
-	if (!c)
+	if (!c) {
+		if (n->user && guild >= 0) {	/* an own account: a server may take so many rows, that several show */
+			int i, k = 0;
+			for (i = 0; i < MAXCH; i++)
+				k += n->ch[i].used && n->ch[i].guild == guild;
+			if (k >= U_PER_GUILD) {
+				n->drop_ch++;
+				return;
+			}
+		}
 		c = new_ch(n, id);
-	if (!c)
+	}
+	if (!c) {
+		n->drop_ch++;
 		return;
+	}
+	dc_copy(c->last, (int)sizeof c->last, last);
 	dc_copy(c->name, (int)sizeof c->name, name);
 	dc_cut8(c->name, sizeof c->name);
 	dc_copy(c->parent, (int)sizeof c->parent, parent);
@@ -371,9 +418,9 @@ static void take_channel(ECN *n, JS *j, int guild)
 static void guild_create(ECN *n, JS *d)
 {
 	JS j = *d;
-	char key[24], id[DC_SNOW], name[40];
+	char key[24], id[DC_SNOW], name[40], pname[40];
 	int g, hasch = 0;
-	id[0] = name[0] = 0;
+	id[0] = name[0] = pname[0] = 0;
 	if (js_peek(&j) != '{')
 		return;
 	js_obj(&j);
@@ -382,15 +429,27 @@ static void guild_create(ECN *n, JS *d)
 			js_str(&j, id, sizeof id);
 		else if (!strcmp(key, "name"))
 			js_str(&j, name, sizeof name);
-		else
+		else if (!strcmp(key, "properties") && js_peek(&j) == '{') {	/* [K] an own account's READY may keep the name here */
+			char k2[16];
+			js_obj(&j);
+			while (js_key(&j, k2, sizeof k2)) {
+				if (!strcmp(k2, "name"))
+					js_str(&j, pname, sizeof pname);
+				else
+					js_skip(&j);
+			}
+		} else
 			js_skip(&j);
 	}
 	if (j.bad || !id[0])
 		return;
+	if (!name[0])
+		dc_copy(name, (int)sizeof name, pname);
 	g = find_gd(n, id);
 	if (g < 0) {
 		if (n->ngd >= MAXGD) {
 			dlog(n, "a server dropped: the table is full");
+			n->drop_gd++;
 			return;
 		}
 		g = n->ngd++;
@@ -398,11 +457,15 @@ static void guild_create(ECN *n, JS *d)
 	}
 	dc_copy(n->gd[g].name, (int)sizeof n->gd[g].name, name);
 	dc_cut8(n->gd[g].name, sizeof n->gd[g].name);
-	dc_guild_perms(d, n->my_id, &n->gd[g].gp);	/* (before the channels: their overwrites need it) */
 	n->gd[g].refresh = 0;
-	dlog(n, "guild permissions %s", n->gd[g].gp.known ? (n->gd[g].gp.all ? "known, all" : "known") : "not known");
-	if (!n->gd[g].gp.known && n->gd[g].gp.gid[0])
-		n->gd[g].refresh = 1;	/* (the event did not carry the bot's member: asked for) */
+	if (n->user) {		/* an own account: no permission maths and no calls for them: a 403 on a send says */
+		memset(&n->gd[g].gp, 0, sizeof n->gd[g].gp);
+	} else {
+		dc_guild_perms(d, n->my_id, &n->gd[g].gp);	/* (before the channels: their overwrites need it) */
+		dlog(n, "guild permissions %s", n->gd[g].gp.known ? (n->gd[g].gp.all ? "known, all" : "known") : "not known");
+		if (!n->gd[g].gp.known && n->gd[g].gp.gid[0])
+			n->gd[g].refresh = 1;	/* (the event did not carry the bot's member: asked for) */
+	}
 	/* its channels (second pass: the order of a guild's keys is not promised) */
 	j = *d;
 	js_obj(&j);
@@ -454,6 +517,8 @@ static void gw_send(ECN *n, const char *json)
 		ws_send(&n->ws, WS_TEXT, json, (long)strlen(json));
 }
 
+static void emit_online(ECN *n);
+
 static void gw_drop(ECN *n)
 {
 	if (n->c) {
@@ -462,9 +527,71 @@ static void gw_drop(ECN *n)
 	}
 	n->got_hello = 0;
 	n->ident_kind = 0;
+	n->got_ready = n->fresh_ident = 0;
 	dcz_free(n->z);
 	n->z = 0;
 	n->zlen = 0;
+}
+
+/* An own account's REST answer that means more than a failure (a bot's never does): 1 when it was dealt with.
+   401: Discord no longer takes the token (it was reset, or the account was changed): ask for it again. A refusal
+   that names a check (40002 "verify your account", a captcha) [K]: one alert, what to do; EChat can't do the check */
+static int refused(ECN *n, int st, const SBUF *b)
+{
+	if (!n->user)
+		return 0;
+	if (st == 401) {
+		gw_drop(n);
+		n->token[0] = 0;
+		memset(n->rest.auth, 0, sizeof n->rest.auth);
+		n->h->save(n->tokfile, "-", 1);
+		dlog(n, "rest: 401, the token is not taken");
+		ask_token(n, "Discord did not accept that token");
+		return 1;
+	}
+	if ((st == 403 || st == 400) && b && b->s && (strstr(b->s, "captcha") || strstr(b->s, "40002") || strstr(b->s, "verify"))) {
+		dlog(n, "rest: %d, a check is asked for", st);
+		if (!n->nag) {
+			n->nag = 1;
+			say(n, ECN_EV_ERROR, CHECK_MSG);
+		} else
+			status(n, "Discord wants a check EChat can't do: do it on discord.com");
+		return 1;
+	}
+	return 0;
+}
+
+/* An own account's READY too big for the buffer was skipped (the first message after the IDENTIFY: HELLO is small):
+   go on without it. Its id and its direct messages come by REST (boot_run), the servers are not shown, and there is no
+   session to resume. Not a failure: one status line says so */
+static void ready_skipped(ECN *n)
+{
+	QE *e;
+	if (!n->user || n->got_ready || !n->fresh_ident)
+		return;
+	n->got_ready = 1;
+	n->fresh_ident = 0;
+	n->inval_run = 0;
+	n->session[0] = n->my_id[0] = 0;
+	n->can_resume = 0;
+	n->resume_fail = 0;
+	n->boot = 1;
+	n->gw_host[0] = 0;
+	dc_copy(n->gw_host, (int)sizeof n->gw_host, n->gw_def);
+	n->gw_port = n->gw_def_port;
+	n->gw_tls = n->gw_def_tls;
+	if (n->ready_seen && n->open_chat[0])
+		n->refill = 1;
+	if (!n->ready_seen) {
+		n->ready_seen = 1;
+		if ((e = qpush(n)) != 0) {
+			e->ev.type = ECN_EV_SIGNIN;
+			e->ev.ask = ECN_ASK_NONE;
+		}
+	}
+	emit_online(n);
+	status(n, "Online: too much data for servers: direct messages only");
+	dlog(n, "ready too big: direct messages by REST");
 }
 
 /* the link is lost: back off, then connect again (resume where the session allows) */
@@ -503,9 +630,9 @@ static void open_gateway(ECN *n)
 	c->timeout_ms = 20000;
 	n->c = c;
 	if (n->zon && !n->zoff && n->zin && (n->z = dcz_new()) != 0)
-		ws_init(&n->ws, (char *)n->zin, ZIN, WS_SKIP_BIG);
+		ws_init(&n->ws, (char *)n->zin, n->zcap, WS_SKIP_BIG);
 	else
-		ws_init(&n->ws, n->gwbuf, GWBUF, WS_SKIP_BIG);
+		ws_init(&n->ws, n->gwbuf, n->gwcap, WS_SKIP_BIG);
 	n->zlen = 0;
 	if (n->gw_port && !((n->gw_tls && n->gw_port == 443) || (!n->gw_tls && n->gw_port == 80)))
 		snprintf(host, sizeof host, "%s:%u", n->gw_host, n->gw_port);
@@ -533,7 +660,7 @@ static void send_heartbeat(ECN *n)
 /* IDENTIFY or RESUME, once its time has come (an IDENTIFY not within 5 s of the last: Discord's limit) */
 static void send_ident(ECN *n)
 {
-	char b[400];
+	char b[520];
 	int k;
 	if (n->ident_kind == 2) {
 		k = snprintf(b, sizeof b, "{\"op\":6,\"d\":{\"token\":");
@@ -543,11 +670,17 @@ static void send_ident(ECN *n)
 	} else {
 		k = snprintf(b, sizeof b, "{\"op\":2,\"d\":{\"token\":");
 		k = js_put(b, k, sizeof b, n->token);
-		if (k > 0)
+		if (k > 0 && n->user)	/* [K] a client's IDENTIFY: capabilities, properties, no intents; seen as invisible (no
+					   "online" shown to anyone) */
+			k += snprintf(b + k, sizeof b - (size_t)k,
+				      ",\"capabilities\":%d,\"properties\":{\"os\":\"Atari TOS\",\"browser\":\"EChat\",\"device\":\"EChat\"},"
+				      "\"presence\":{\"status\":\"invisible\",\"since\":0,\"activities\":[],\"afk\":false}}}", U_CAPS);
+		else if (k > 0)
 			k += snprintf(b + k, sizeof b - (size_t)k,
 				      ",\"intents\":%d,\"properties\":{\"os\":\"atari\",\"browser\":\"echat\",\"device\":\"echat\"}}}", INTENTS);
 		n->last_ident = n->h->ms();
 		n->have_ident = 1;
+		n->fresh_ident = 1;
 	}
 	if (k > 0)
 		gw_send(n, b);
@@ -571,6 +704,7 @@ static void on_message_create(ECN *n, JS *d, int update, int from_rest)
 	CHAN *c;
 	char *text = n->tmp;
 	QE *e;
+	int counted = 0;
 	if (!dc_message_q(d, &m, text, DC_TEXT, n->my_id, &x, seen_has, n))
 		return;
 	if (update && !(m.flags & ECN_MSG_EDITED))
@@ -597,6 +731,12 @@ static void on_message_create(ECN *n, JS *d, int update, int from_rest)
 	}
 	if (!c)
 		return;
+	if (!update && n->user && m.id[0]) {
+		/* a CHANNEL_UNREAD_UPDATE may have counted this message already (c->last is its id then) */
+		counted = c->last[0] && dc_snow_cmp(m.id, c->last) <= 0 && !from_rest;
+		if (!c->last[0] || dc_snow_cmp(m.id, c->last) > 0)
+			dc_copy(c->last, (int)sizeof c->last, m.id);
+	}
 	if (!update) {
 		char *nl;
 		c->time = m.time ? m.time : c->time;
@@ -616,8 +756,51 @@ static void on_message_create(ECN *n, JS *d, int update, int from_rest)
 		e->ev.msg = m;
 		memcpy(e->text, text, strlen(text) + 1);
 		e->ev.msg.text = e->text;
-	} else if (!update && !(m.flags & ECN_MSG_OUT)) {
+	} else if (!update && !(m.flags & ECN_MSG_OUT) && !counted) {
 		c->unread++;
+	}
+}
+
+/* [K] an own account's CHANNEL_UNREAD_UPDATE: {guild_id, channel_unread_updates: [{id, last_message_id}]}: a server's
+   channels with a newer message (its text does not come): the row's time, and one more unread */
+static void on_unread_update(ECN *n, JS *d)
+{
+	char key[32];
+	if (!n->user || js_peek(d) != '{')
+		return;
+	js_obj(d);
+	while (js_key(d, key, sizeof key)) {
+		if (!strcmp(key, "channel_unread_updates") && js_peek(d) == '[') {
+			js_arr(d);
+			while (js_item(d)) {
+				char k2[24], id[DC_SNOW], last[DC_SNOW];
+				CHAN *c;
+				id[0] = last[0] = 0;
+				if (js_peek(d) != '{') {
+					js_skip(d);
+					continue;
+				}
+				js_obj(d);
+				while (js_key(d, k2, sizeof k2)) {
+					if (!strcmp(k2, "id"))
+						js_str(d, id, sizeof id);
+					else if (!strcmp(k2, "last_message_id"))
+						js_str(d, last, sizeof last);
+					else
+						js_skip(d);
+				}
+				c = id[0] && last[0] ? find_ch(n, id) : 0;
+				if (c && (!c->last[0] || dc_snow_cmp(last, c->last) > 0)) {
+					dc_copy(c->last, (int)sizeof c->last, last);
+					if (snow_time(last))
+						c->time = snow_time(last);
+					if (strcmp(c->id, n->open_chat))
+						c->unread++;
+					c->dirty = 1;
+				}
+			}
+		} else
+			js_skip(d);
 	}
 }
 
@@ -644,17 +827,272 @@ static void on_message_delete(ECN *n, JS *d)
 	dc_copy(e->ev.msg.id, (int)sizeof e->ev.msg.id, id);
 }
 
+
+/* ---- an own account's READY: the direct messages, the servers, the read state [K] ---- */
+
+typedef struct { const char *p; long t; int done; } PICK;
+
+/* the objects of the array at arr: where each starts and its time (a direct message's last_message_id, a server's
+   newest channel message), up to max kept; *total: how many there were (a server that is only an id does not count) */
+static int scan_array(const JS *arr, int servers, PICK *pk, int max, int *total)
+{
+	JS j = *arr;
+	int n = 0;
+	*total = 0;
+	if (js_peek(&j) != '[')
+		return 0;
+	js_arr(&j);
+	while (js_item(&j)) {
+		JS o;
+		char key[24], last[DC_SNOW];
+		const char *start;
+		long t = 0;
+		int hasch = 0;
+		js_peek(&j);
+		start = j.p;
+		o = j;
+		last[0] = 0;
+		if (js_peek(&o) == '{') {
+			js_obj(&o);
+			while (js_key(&o, key, sizeof key)) {
+				if (!servers && !strcmp(key, "last_message_id"))
+					js_str(&o, last, sizeof last);
+				else if (servers && !strcmp(key, "channels") && js_peek(&o) == '[') {
+					js_arr(&o);
+					hasch = 1;
+					while (js_item(&o)) {
+						JS c = o;
+						char k2[24], l2[DC_SNOW];
+						long t2;
+						l2[0] = 0;
+						if (js_peek(&c) == '{') {
+							js_obj(&c);
+							while (js_key(&c, k2, sizeof k2)) {
+								if (!strcmp(k2, "last_message_id"))
+									js_str(&c, l2, sizeof l2);
+								else
+									js_skip(&c);
+							}
+						}
+						t2 = (long)snow_time(l2);
+						if (t2 > t)
+							t = t2;
+						js_skip(&o);
+					}
+				} else
+					js_skip(&o);
+			}
+		}
+		if (!servers)
+			t = (long)snow_time(last);
+		js_skip(&j);
+		if (j.bad)
+			break;
+		if (servers && !hasch)
+			continue;
+		(*total)++;
+		if (n < max) {
+			pk[n].p = start;
+			pk[n].t = t;
+			pk[n].done = 0;
+			n++;
+		}
+	}
+	return n;
+}
+
+/* the newest one of pk[0..n) not taken yet (marked taken), -1 when none is left */
+static int pick_top(PICK *pk, int n)
+{
+	int i, best = -1;
+	for (i = 0; i < n; i++)
+		if (!pk[i].done && (best < 0 || pk[i].t > pk[best].t))
+			best = i;
+	if (best >= 0)
+		pk[best].done = 1;
+	return best;
+}
+
+/* one private channel at o: a direct message (type 1) or a group chat (3): a row */
+static void user_dm(ECN *n, JS *o)
+{
+	char key[24], id[DC_SNOW], last[DC_SNOW], gname[44], who[44];
+	int type = 0;
+	CHAN *c;
+	id[0] = last[0] = gname[0] = who[0] = 0;
+	if (js_peek(o) != '{') {
+		js_skip(o);
+		return;
+	}
+	js_obj(o);
+	while (js_key(o, key, sizeof key)) {
+		if (!strcmp(key, "id"))
+			js_str(o, id, sizeof id);
+		else if (!strcmp(key, "type"))
+			type = (int)js_num(o, 0);
+		else if (!strcmp(key, "last_message_id"))
+			js_str(o, last, sizeof last);
+		else if (!strcmp(key, "name"))
+			js_str(o, gname, sizeof gname);
+		else if (!strcmp(key, "recipients") && js_peek(o) == '[') {
+			js_arr(o);
+			while (js_item(o)) {
+				char nm[ECN_NAME];
+				nm[0] = 0;
+				dc_user_name(o, nm, sizeof nm);
+				if (nm[0] && strlen(who) + strlen(nm) + 3 < sizeof who) {
+					if (who[0])
+						strcat(who, ", ");
+					strcat(who, nm);
+				}
+			}
+		} else
+			js_skip(o);
+	}
+	if (o->bad || !id[0] || (type != 1 && type != 3))
+		return;
+	c = find_ch(n, id);
+	if (!c)
+		c = new_ch(n, id);
+	if (!c) {
+		n->drop_ch++;
+		return;
+	}
+	c->guild = DM;
+	dc_copy(c->name, (int)sizeof c->name, type == 3 && gname[0] ? gname : who);
+	dc_cut8(c->name, sizeof c->name);
+	dc_copy(c->last, (int)sizeof c->last, last);
+	if (!c->time)
+		c->time = snow_time(last);
+	c->dirty = 1;
+}
+
+/* the private_channels array at arr (e: the end of the buffer): the newest U_DM of them become rows */
+static void user_dms(ECN *n, const JS *arr, PICK *pk)
+{
+	int total, k, i, got = scan_array(arr, 0, pk, U_SCAN, &total);
+	for (k = 0; k < U_DM && (i = pick_top(pk, got)) >= 0; k++) {
+		JS o;
+		js_init(&o, pk[i].p, arr->e - pk[i].p);
+		user_dm(n, &o);
+	}
+	n->drop_ch += total - k > 0 ? total - k : 0;
+	dlog(n, "ready: %d direct chats of %d taken", k, total);
+}
+
+/* the guilds array: the servers with the newest messages, as many as the table has room for */
+static void user_servers(ECN *n, const JS *arr, PICK *pk)
+{
+	int total, k, i, got = scan_array(arr, 1, pk, U_SCAN, &total), room = MAXGD - n->ngd;
+	for (k = 0; k < room && (i = pick_top(pk, got)) >= 0; k++) {
+		JS o;
+		js_init(&o, pk[i].p, arr->e - pk[i].p);
+		guild_create(n, &o);
+	}
+	n->drop_gd += total - k > 0 ? total - k : 0;
+	dlog(n, "ready: %d servers of %d taken", k, total);
+}
+
+/* the read state ({"entries": [...]} or an array of them): a row with a newer message than its entry's, or with
+   mentions, is unread (Discord gives no count of messages: one, or the mentions) */
+static void user_readstate(ECN *n, const JS *rs)
+{
+	JS j = *rs, a = *rs;
+	char key[24];
+	int seen = 0, unread = 0;
+	if (js_peek(&j) == '{') {		/* [K] with VERSIONED_READ_STATES */
+		js_obj(&j);
+		a.bad = 1;
+		while (js_key(&j, key, sizeof key)) {
+			if (!strcmp(key, "entries") && js_peek(&j) == '[') {
+				a = j;
+				js_skip(&j);
+			} else
+				js_skip(&j);
+		}
+	}
+	if (a.bad || js_peek(&a) != '[')
+		return;
+	js_arr(&a);
+	while (js_item(&a) && seen < U_RS) {
+		char k2[24], id[DC_SNOW], lastread[DC_SNOW];
+		long mentions = 0;
+		CHAN *c;
+		id[0] = lastread[0] = 0;
+		seen++;
+		if (js_peek(&a) != '{') {
+			js_skip(&a);
+			continue;
+		}
+		js_obj(&a);
+		while (js_key(&a, k2, sizeof k2)) {
+			if (!strcmp(k2, "id"))
+				js_str(&a, id, sizeof id);
+			else if (!strcmp(k2, "last_message_id"))
+				js_str(&a, lastread, sizeof lastread);
+			else if (!strcmp(k2, "mention_count"))
+				mentions = js_num(&a, 0);
+			else
+				js_skip(&a);
+		}
+		c = id[0] ? find_ch(n, id) : 0;
+		if (c) {
+			int u = c->last[0] && (!lastread[0] || dc_snow_cmp(c->last, lastread) > 0) ? 1 : 0;
+			if (mentions > u)
+				u = mentions > 99 ? 99 : (int)mentions;
+			if (u != c->unread) {
+				c->unread = u;
+				c->dirty = 1;
+			}
+			unread += u != 0;
+		}
+	}
+	dlog(n, "ready: read state, %d entries, %d chats unread", seen, unread);
+}
+
+/* the whole of an own account's READY, once its session and user are read */
+static void user_ready(ECN *n, const JS *pc, const JS *gl, const JS *rs)
+{
+	PICK *pk = malloc(U_SCAN * sizeof *pk);
+	n->drop_gd = n->drop_ch = 0;
+	if (!pk) {
+		dlog(n, "ready: no memory for the scan");
+		return;
+	}
+	if (pc->p)
+		user_dms(n, pc, pk);
+	if (gl->p)
+		user_servers(n, gl, pk);
+	if (rs->p)
+		user_readstate(n, rs);
+	free(pk);
+}
+
 static void on_ready(ECN *n, JS *d)
 {
 	char key[24], url[96];
 	QE *e;
+	JS pc, gl, rs;			/* an own account: where its direct messages, servers and read state are */
+	memset(&pc, 0, sizeof pc);
+	memset(&gl, 0, sizeof gl);
+	memset(&rs, 0, sizeof rs);
 	url[0] = 0;
 	n->session[0] = n->my_id[0] = 0;
 	if (js_peek(d) != '{')
 		return;
 	js_obj(d);
 	while (js_key(d, key, sizeof key)) {
-		if (!strcmp(key, "session_id"))
+		if (n->user && !strcmp(key, "private_channels") && js_peek(d) == '[') {
+			pc = *d;
+			js_skip(d);
+		} else if (n->user && !strcmp(key, "guilds") && js_peek(d) == '[') {
+			gl = *d;
+			js_skip(d);
+		} else if (n->user && !strcmp(key, "read_state")) {
+			js_peek(d);
+			rs = *d;
+			js_skip(d);
+		} else if (!strcmp(key, "session_id"))
 			js_str(d, n->session, sizeof n->session);
 		else if (!strcmp(key, "resume_gateway_url"))
 			js_str(d, url, sizeof url);
@@ -695,6 +1133,11 @@ static void on_ready(ECN *n, JS *d)
 	}
 	n->can_resume = n->session[0] != 0;
 	n->resume_fail = 0;
+	n->got_ready = 1;
+	n->inval_run = 0;
+	n->boot = 0;
+	if (n->user)
+		user_ready(n, &pc, &gl, &rs);
 	if (n->ready_seen && n->open_chat[0])
 		n->refill = 1;		/* a session anew after one lost: what came meanwhile is asked for again */
 	if (!n->ready_seen) {
@@ -705,6 +1148,15 @@ static void on_ready(ECN *n, JS *d)
 		}
 	}
 	emit_online(n);
+	if (n->user && (n->drop_gd || n->drop_ch)) {	/* the tables are small: say what did not fit */
+		char m[64];
+		if (n->drop_gd)
+			snprintf(m, sizeof m, "Online: %d servers and %d chats don't fit and are left out", n->drop_gd, n->drop_ch);
+		else
+			snprintf(m, sizeof m, "Online: %d chats don't fit and are left out", n->drop_ch);
+		status(n, m);
+		dlog(n, "left out: %d servers, %d chats", n->drop_gd, n->drop_ch);
+	}
 	dlog(n, "ready");
 }
 
@@ -774,6 +1226,8 @@ static void dispatch(ECN *n, const char *t, JS *d)
 		on_ready(n, d);
 	else if (!strcmp(t, "RESUMED")) {
 		n->resume_fail = 0;
+		n->got_ready = 1;
+		n->inval_run = 0;
 		emit_online(n);
 	}
 	else if (!strcmp(t, "GUILD_CREATE"))
@@ -824,6 +1278,8 @@ static void dispatch(ECN *n, const char *t, JS *d)
 		on_message_create(n, d, 1, 0);
 	else if (!strcmp(t, "MESSAGE_DELETE"))
 		on_message_delete(n, d);
+	else if (!strcmp(t, "CHANNEL_UNREAD_UPDATE"))
+		on_unread_update(n, d);
 }
 
 /* one gateway message (JSON) at buf */
@@ -879,6 +1335,15 @@ static void gw_message(ECN *n, char *buf, long blen)
 		break;
 	case 9: {		/* INVALID_SESSION: d says whether it can be resumed */
 		int r = js_bool(&d);
+		if (n->user && ++n->inval_run >= U_IDENT_TRIES) {
+			/* [K] an account that needs a check (verification, a captcha, an unusual login) is not given a session:
+			   asking again every few seconds would only look like abuse. Stop, and say what to do */
+			gw_drop(n);
+			n->state = S_FAILED;
+			dlog(n, "invalid session %d times: stopped", n->inval_run);
+			say(n, ECN_EV_ERROR, CHECK_MSG);
+			return;
+		}
 		if (r && n->session[0] && n->have_seq && ++n->resume_fail < 3)
 			n->can_resume = 1;
 		else {			/* not resumable (or refused as resumable three times in a row): a new session */
@@ -932,18 +1397,18 @@ static void gw_closed(ECN *n, int code)
 	case 4004:		/* authentication failed */
 		gw_drop(n);
 		n->token[0] = 0;
-		n->h->save(TOKFILE, "-", 1);
+		n->h->save(n->tokfile, "-", 1);
 		ask_token(n, "Discord did not accept that token");
 		return;
-	case 4010: case 4011: case 4012: case 4013:
+	case 4010: case 4011: case 4012: case 4013: case 4014:
 		gw_drop(n);
 		n->state = S_FAILED;
-		say(n, ECN_EV_ERROR, "Discord refused this bot's connection (sharding or intents are not set up as EChat needs).");
-		return;
-	case 4014:		/* disallowed intents: MESSAGE_CONTENT is not on in the developer portal */
-		gw_drop(n);
-		n->state = S_FAILED;
-		say(n, ECN_EV_ERROR, "Discord needs Message Content Intent turned on for this bot (developer portal, Bot page).");
+		if (n->user)		/* [K] no intents here: a refusal means Discord changed what a client sends */
+			say(n, ECN_EV_ERROR, "Discord refused EChat's connection for this account. Its client protocol may have changed.");
+		else if (code == 4014)	/* disallowed intents: MESSAGE_CONTENT is not on in the developer portal */
+			say(n, ECN_EV_ERROR, "Discord needs Message Content Intent turned on for this bot (developer portal, Bot page).");
+		else
+			say(n, ECN_EV_ERROR, "Discord refused this bot's connection (sharding or intents are not set up as EChat needs).");
 		return;
 	case 4007: case 4009:	/* a bad sequence, a timed-out session: a new one */
 		reconnect(n, 0, "session lost");
@@ -984,7 +1449,7 @@ static int z_message(ECN *n)
 	if (len < 4 || memcmp(n->zin + len - 4, "\0\0\xff\xff", 4)) {
 		n->zlen = len;
 		n->ws.buf = (char *)n->zin + len;
-		n->ws.cap = ZIN - len;
+		n->ws.cap = n->zcap - len;
 		if (n->ws.cap < 2) {
 			z_fail(n, 0, "a packed message too big for its buffer");
 			return 1;
@@ -993,8 +1458,8 @@ static int z_message(ECN *n)
 	}
 	n->zlen = 0;
 	n->ws.buf = (char *)n->zin;
-	n->ws.cap = ZIN;
-	r = dcz_inflate(n->z, n->zin, len, n->gwbuf, GWBUF - 1, &total);
+	n->ws.cap = n->zcap;
+	r = dcz_inflate(n->z, n->zin, len, n->gwbuf, n->gwcap - 1, &total);
 	if (r == DCZ_BAD) {
 		z_fail(n, 1, "damaged zlib stream");
 		return 1;
@@ -1002,6 +1467,7 @@ static int z_message(ECN *n)
 	if (r == DCZ_BIG) {
 		n->skipped++;
 		dlog(n, "an event too big for the buffer skipped (%ld bytes)", total);
+		ready_skipped(n);
 		return 0;
 	}
 	n->gwbuf[total] = 0;
@@ -1036,6 +1502,7 @@ static void pump(ECN *n, unsigned ms)
 			}
 			n->skipped++;
 			dlog(n, "an event too big for the buffer skipped (%lu bytes)", n->ws.skipped);
+			ready_skipped(n);
 		} else if (r == WS_CLOSED) {
 			gw_closed(n, n->ws.close_code);
 			return;
@@ -1107,12 +1574,17 @@ static int hist_run(ECN *n)
 		memset(&n->hbody, 0, sizeof n->hbody);
 		return 1;
 	}
+	if (st != 200 && refused(n, st, &n->hbody)) {
+		sb_free(&n->hbody);
+		memset(&n->hbody, 0, sizeof n->hbody);
+		return 1;
+	}
 	if (st != 200) {
 		char m[160];
 		if (!st)
 			snprintf(m, sizeof m, "Can't reach Discord for the messages");
 		else if (st == 403)
-			snprintf(m, sizeof m, "The bot may not read this channel");
+			snprintf(m, sizeof m, n->user ? "You may not read this channel" : "The bot may not read this channel");
 		else
 			snprintf(m, sizeof m, "Discord answered %d to the messages", st);
 		dlog(n, "history failed: %d", st);
@@ -1222,19 +1694,76 @@ static void perm_run(ECN *n)
 	sb_free(&b);
 }
 
+/* an own account whose READY was too big: its id, then its direct messages, a call a turn (n->boot says which) */
+static void boot_run(ECN *n)
+{
+	char err[160];
+	long wait = 0;
+	int st;
+	SBUF b;
+	JS j;
+	sb_init(&b);
+	err[0] = 0;
+	st = dc_rest_get(&n->rest, n->h->ms(), n->boot == 1 ? "/users/@me" : "/users/@me/channels", &b, HIST_BODY, &wait, err,
+			 sizeof err);
+	if (st == DC_REST_DEFER || st == 429) {
+		sb_free(&b);
+		return;
+	}
+	if (st != 200) {
+		if (!refused(n, st, &b))
+			dlog(n, "boot: answer %d", st);
+		n->boot = 0;
+		sb_free(&b);
+		return;
+	}
+	js_init(&j, b.s ? b.s : "", b.len);
+	if (n->boot == 1) {
+		char key[24];
+		if (js_peek(&j) == '{') {
+			js_obj(&j);
+			while (js_key(&j, key, sizeof key)) {
+				if (!strcmp(key, "id"))
+					js_str(&j, n->my_id, sizeof n->my_id);
+				else
+					js_skip(&j);
+			}
+		}
+		n->boot = 2;
+	} else {
+		int k = 0;
+		if (js_peek(&j) == '[') {
+			js_arr(&j);
+			while (js_item(&j) && k < U_DM) {
+				user_dm(n, &j);
+				k++;
+			}
+		}
+		dlog(n, "boot: %d direct chats", k);
+		n->boot = 0;
+	}
+	sb_free(&b);
+}
+
 /* ---- the calls ---- */
 
 static ECN *dc_create(const ECN_HOST *host)
 {
 	ECN *n = calloc(1, sizeof *n);
+	const char *acc;
 	if (!n)
 		return 0;
-	n->gwbuf = malloc((size_t)GWBUF);
+	acc = host->setting ? host->setting("account") : 0;
+	n->user = acc && !strcmp(acc, "user");
+	n->tokfile = n->user ? UTOKFILE : TOKFILE;
+	n->gwcap = n->user ? U_GWBUF : GWBUF;
+	n->zcap = n->user ? U_ZIN : ZIN;
+	n->gwbuf = malloc((size_t)n->gwcap);
 	if (!n->gwbuf) {
 		free(n);
 		return 0;
 	}
-	n->zin = malloc((size_t)ZIN);	/* (no memory for it: no compression) */
+	n->zin = malloc((size_t)n->zcap);	/* (no memory for it: no compression) */
 	n->h = host;
 	n->rnd = host->ms() * 2654435761UL + 12345;
 	if (!n->rnd)
@@ -1273,12 +1802,18 @@ static void split_addr(const char *s, char *host, int hn, unsigned short *port, 
 static void use_token(ECN *n, const char *tok)
 {
 	dc_copy(n->token, (int)sizeof n->token, tok);
-	snprintf(n->rest.auth, sizeof n->rest.auth, "Bot %s", tok);
+	if (n->user)		/* an own account: the bare token, no "Bot " */
+		snprintf(n->rest.auth, sizeof n->rest.auth, "%s", tok);
+	else
+		snprintf(n->rest.auth, sizeof n->rest.auth, "Bot %s", tok);
 }
 
 static void configure(ECN *n)
 {
 	const char *srv = n->h->setting ? n->h->setting("server") : 0;
+	n->rest.user = n->user;
+	n->rest.min_gap = n->user ? U_GAP : 100;
+	n->rest.per_min = n->user ? U_PERMIN : 0;
 	if (srv && srv[0]) {
 		/* a stand-in (the rigs'): REST and the gateway on one address, plain */
 		split_addr(srv, n->rest.host, sizeof n->rest.host, &n->rest.port, 80);
@@ -1306,7 +1841,7 @@ static int dc_start(ECN *n)
 	long len = 0;
 	char *t;
 	configure(n);
-	t = n->h->load ? n->h->load(TOKFILE, &len) : 0;
+	t = n->h->load ? n->h->load(n->tokfile, &len) : 0;
 	if (t && len > 1 && len < (long)sizeof n->token) {
 		char tok[104];
 		memcpy(tok, t, (size_t)len);
@@ -1362,7 +1897,9 @@ static void dc_step(ECN *n, unsigned ms)
 		hist_run(n);
 	else if (n->state == S_LIVE && n->token[0] && n->ph.n && !n->pbody.s)
 		photo_run(n);
-	else if (n->state == S_LIVE && n->token[0] && n->my_id[0])
+	else if (n->state == S_LIVE && n->token[0] && n->boot)
+		boot_run(n);
+	else if (n->state == S_LIVE && n->token[0] && n->my_id[0] && !n->user)
 		perm_run(n);
 }
 
@@ -1441,16 +1978,22 @@ static int dc_sign_in(ECN *n, int ask, const char *text)
 		p++;
 	if (!strncmp(p, "Bot ", 4))
 		p += 4;
+	if (n->user && *p == '"')	/* a token copied with its quotes */
+		p++;
 	len = strlen(p);
-	while (len && p[len - 1] == ' ')
+	while (len && (p[len - 1] == ' ' || (n->user && p[len - 1] == '"')))
 		len--;
-	if (len < 8 || len >= sizeof n->token) {
-		ask_token(n, "That does not look like a bot token");
+	if (n->user && memchr(p, '@', len)) {	/* an e-mail address: a login by password, which asks for a code or a check EChat can't answer */
+		ask_token(n, "A password won't do: EChat needs the token");
+		return ECN_OK;
+	}
+	if (len < (n->user ? 12U : 8U) || len >= sizeof n->token) {
+		ask_token(n, n->user ? "That does not look like an account token" : "That does not look like a bot token");
 		return ECN_OK;
 	}
 	for (i = 0; i < len; i++)
 		if ((unsigned char)p[i] <= ' ' || (unsigned char)p[i] >= 127) {
-			ask_token(n, "That does not look like a bot token");
+			ask_token(n, n->user ? "That does not look like an account token" : "That does not look like a bot token");
 			return ECN_OK;
 		}
 	{
@@ -1458,12 +2001,13 @@ static int dc_sign_in(ECN *n, int ask, const char *text)
 		memcpy(tok, p, len);
 		tok[len] = 0;
 		use_token(n, tok);
-		n->h->save(TOKFILE, tok, (long)len);
+		n->h->save(n->tokfile, tok, (long)len);
 		memset(tok, 0, sizeof tok);
 	}
 	n->can_resume = 0;
 	n->session[0] = 0;
 	n->backoff = 0;
+	n->inval_run = n->nag = 0;
 	status(n, "Connecting...");
 	n->state = S_CONNECT;
 	return ECN_OK;
@@ -1475,9 +2019,10 @@ static int dc_sign_out(ECN *n)
 	snd_free(n);
 	memset(n->token, 0, sizeof n->token);
 	memset(n->rest.auth, 0, sizeof n->rest.auth);
-	n->h->save(TOKFILE, "-", 1);
+	n->h->save(n->tokfile, "-", 1);
 	n->session[0] = n->my_id[0] = 0;
 	n->can_resume = n->have_seq = n->ready_seen = 0;
+	n->boot = n->inval_run = n->nag = 0;
 	n->state = S_IDLE;
 	return ECN_OK;
 }
@@ -1576,7 +2121,7 @@ static int dc_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 	if (!c || !all_digits(chat) || !utf8)
 		return ECN_E_STATE;
 	if (c->nowrite || c->noperm) {
-		status(n, "Discord: the bot may not post in this channel");
+		status(n, n->user ? "Discord: you may not post in this channel" : "Discord: the bot may not post in this channel");
 		return ECN_E_NOTSUP;
 	}
 	for (p = utf8; *p; p++) {
@@ -1683,6 +2228,8 @@ static void send_run(ECN *n)
 	} else if (!st) {
 		dlog(n, "send failed: no answer");
 		say(n, ECN_EV_ERROR, "Can't reach Discord: the message was not sent");
+	} else if (refused(n, st, &b)) {
+		dlog(n, "send refused: %d (a check or the token)", st);
 	} else if (st == 403) {
 		dlog(n, "send refused: 403");
 		c = find_ch(n, n->snd.chat);
@@ -1690,7 +2237,7 @@ static void send_run(ECN *n)
 			c->nowrite = 1;
 			c->dirty = 1;
 		}
-		status(n, "Discord: the bot may not post in this channel");
+		status(n, n->user ? "Discord: you may not post in this channel" : "Discord: the bot may not post in this channel");
 	} else if (st == 413) {
 		dlog(n, "send refused: 413");
 		status(n, "Discord: that is too big to send");
@@ -1963,7 +2510,7 @@ static int dc_send_photo(ECN *n, const char *chat, const char *path, const char 
 	if (!c || !all_digits(chat) || !path || !n->h->file_size || !n->h->file_read)
 		return ECN_E_STATE;
 	if (c->nowrite || c->noperm) {
-		status(n, "Discord: the bot may not post in this channel");
+		status(n, n->user ? "Discord: you may not post in this channel" : "Discord: the bot may not post in this channel");
 		return ECN_E_NOTSUP;
 	}
 	if (!caption)
@@ -2028,7 +2575,7 @@ static void dc_stop(ECN *n)
 const ECN_NET ecn_discord = {
 	"discord", "Discord",
 	"An unofficial client that uses Discord's bot API.",
-	ECN_CAP_DIRECT | ECN_CAP_GROUPS | ECN_CAP_PHOTOS | ECN_CAP_SEND_PHOTOS | ECN_CAP_REPLY,
+	ECN_CAP_DIRECT | ECN_CAP_GROUPS | ECN_CAP_PHOTOS | ECN_CAP_SEND_PHOTOS | ECN_CAP_REPLY | ECN_CAP_ACCOUNTS,
 	dc_create, dc_destroy, dc_start, dc_step, dc_poll, dc_sign_in, dc_sign_out,
 	dc_list, dc_open, dc_mark_read, dc_send_text, dc_get_photo, dc_send_photo, dc_stop,
 	0,			/* set_chat */
