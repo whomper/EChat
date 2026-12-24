@@ -463,6 +463,36 @@ static struct {
 	char key[SVC_SETS][16], val[SVC_SETS][64];	/* its INF section, as read */
 } svc[NSVC];
 static short nsvc;			/* the services this build has */
+/* a service reached only through the Gateway and linked to a phone by a QR code (Signal: DESIGN 16): no phone
+   number, no "Direct", no DSP; its own words for the link, its pairing secret and its failures */
+static short svc_linked(short i)
+{
+	return !(svc[i].net->caps & ECN_CAP_DIRECT) && (svc[i].net->caps & ECN_CAP_GATEWAY);
+}
+
+/* a setting of service i's INF section ("SERVER"), "" where it has none; set: made or changed (8 at most) */
+static const char *svc_val(short i, const char *key)
+{
+	short k;
+	for (k = 0; k < svc[i].nset; k++)
+		if (!strcmp(svc[i].key[k], key))
+			return svc[i].val[k];
+	return "";
+}
+
+static void svc_set_val(short i, const char *key, const char *v)
+{
+	short k;
+	for (k = 0; k < svc[i].nset && strcmp(svc[i].key[k], key); k++)
+		;
+	if (k == svc[i].nset) {
+		if (k >= SVC_SETS)
+			return;
+		svc[i].nset++;
+		strlcpy_(svc[i].key[k], key, sizeof(svc[i].key[k]));
+	}
+	strlcpy_(svc[i].val[k], v, sizeof(svc[i].val[k]));
+}
 static short last_svc = -1;		/* the one that spoke last (the status line) */
 static long ticks;			/* turns of the event loop */
 static short net_started;		/* net_begin ran (after the first draw) */
@@ -6752,6 +6782,105 @@ static void secret_ready(void);
 static void svc_keys_load(short i);
 static const char *svc_keys_file(short i);
 
+/* the link's trouble of a linked service (Signal: DESIGN 16), told from the adapter's events (its codes, and its
+   words where it has one code for several: src/net/signal/sg_net.c) as the family's alerts, shown after the turn
+   (a dialog may be up: its QR code closes first). All words are proposed, the owner's to confirm (NEXT.md) */
+enum { LA_NONE, LA_UNLINKED, LA_EXPIRED, LA_TIMEOUT, LA_REFUSED, LA_LIMIT, LA_FAILED, LA_NOANSWER, LA_LOCKED, LA_PHONE };
+static short link_due, link_svc = -1, link_days;
+static void svc_drop_chats(short i);
+
+static short link_error(short i, const ECN_EVENT *ev)
+{
+	short k = LA_NONE;
+	const char *t = ev->text;
+	if (ev->code == 401)
+		k = !strncmp(t, "Your phone was not online", 25) ? LA_EXPIRED : LA_UNLINKED;
+	else if (ev->code == 423)
+		k = LA_LOCKED;
+	else if (ev->code == 0) {
+		if (!strncmp(t, "The code was not scanned", 24))
+			k = LA_TIMEOUT;
+		else if (!strncmp(t, "The phone refused", 17))
+			k = LA_REFUSED;
+		else if (!strncmp(t, "The phone has too many", 22))
+			k = LA_LIMIT;
+		else if (!strncmp(t, "Signal could not start", 22))
+			k = LA_FAILED;
+		else if (!strncmp(t, "The Gateway does not answer", 27))
+			k = LA_NOANSWER;
+	}
+	if (k == LA_NONE)
+		return 0;
+	if (k == LA_TIMEOUT && qr_off[i]) {	/* a code the user let go (Cancel) running out: not worth an alert */
+		strcpy(svc[i].status, "Not signed in");
+		last_svc = i;
+		status_update();
+		return 1;
+	}
+	if (qr_open == i)
+		qr_end = 1;		/* the code's dialog closes (its idle), then the alert */
+	link_due = k;
+	link_svc = i;
+	return 1;
+}
+
+/* the alert for what link_error found, in the main loop: "Link"/"New code" asks the service for a QR code
+   again, the other button leaves it not signed in (Options > Account... links later) */
+static void link_alert(void)
+{
+	short k = link_due, i = link_svc, r = 2, again = 1;
+	const ECN_NET *n;
+	if (!k || i < 0 || i >= nsvc || !svc[i].acct)
+		return;
+	link_due = 0;
+	n = svc[i].net;
+	NF_LINE("ECHAT link alert %d\n", k);
+	switch (k) {
+	case LA_UNLINKED:
+		r = alert(1, "[2][EChat was unlinked from Signal|(on the phone or by the|Gateway). Link again?][ Link | Not now ]");
+		break;
+	case LA_EXPIRED:
+		r = alert(1, "[2][The phone was not opened for|30 days, so Signal unlinked|EChat. Link again?][ Link | Not now ]");
+		break;
+	case LA_TIMEOUT:
+		r = alert(1, "[2][The code ran out before it was|scanned.|Get a new code?][New code| Cancel ]");
+		break;
+	case LA_REFUSED:
+		r = alert(1, "[2][The phone refused to link|EChat. Get a new code?][New code| Cancel ]");
+		break;
+	case LA_LIMIT:
+		r = alert(1, "[2][The phone has too many linked|devices: remove one in Signal,|Settings > Linked devices.|Then get a new code?][New code| Cancel ]");
+		break;
+	case LA_FAILED:
+		r = alert(1, "[2][Linking to Signal failed.|Get a new code?][New code| Cancel ]");
+		break;
+	case LA_NOANSWER:
+		if (alert(1, "[3][The Gateway does not answer.|Is it running, and is its|address right?][Settings...| OK ]") == 1)
+			settings_due = i + 1;
+		return;
+	case LA_LOCKED:
+		alert(1, "[3][The Gateway has locked this|address out for a while.|Try again in a few minutes.][ OK ]");
+		return;
+	case LA_PHONE:
+		alert(1, "[1][The phone has not been opened|for %d days. Signal will|unlink EChat soon. Open|Signal on the phone.][ OK ]", link_days);
+		return;
+	}
+	if (k == LA_UNLINKED || k == LA_EXPIRED) {	/* the chats are gone with the link */
+		svc[i].signed_in = 0;
+		svc_drop_chats(i);
+		title_count();
+	}
+	if (r == again && svc[i].acct) {
+		qr_off[i] = 0;
+		n->sign_in(svc[i].acct, ECN_ASK_QR, "");
+		return;
+	}
+	qr_off[i] = 1;
+	strcpy(svc[i].status, "Not signed in");
+	last_svc = i;
+	status_update();
+}
+
 /* what a service said happened */
 static void net_event(short i, const ECN_EVENT *ev)
 {
@@ -6760,6 +6889,20 @@ static void net_event(short i, const ECN_EVENT *ev)
 	switch (ev->type) {
 	case ECN_EV_STATUS:		/* its words, the dot green when online */
 		to_atari(ev->text, svc[i].status, sizeof(svc[i].status), 0);
+		if (svc_linked(i)) {
+			/* the Gateway's warning about the phone (H offline, GATEWAY-SIGNAL 4.1) in the family's words:
+			   short on the status line, an alert from 25 days (the device is dropped at 30) */
+			if (!strncmp(svc[i].status, "Phone not seen for ", 19)) {
+				short d = (short)atoi(svc[i].status + 19);
+				snprintf(svc[i].status, sizeof(svc[i].status), "The phone was not opened for %d days", d);
+				if (d >= 25 && !link_due) {
+					link_due = LA_PHONE;
+					link_svc = i;
+					link_days = d;
+				}
+			} else if (!strncmp(svc[i].status, "Phone seen again", 16))
+				strcpy(svc[i].status, svc[i].signed_in ? "Signed in" : "Online");
+		}
 		if (strncmp(svc[i].status, "Checking your password", 22))
 			pw_dismissed[i] = 0;
 		/* the green dot: connected ("Online"), or signed in on top of it;
@@ -6793,6 +6936,8 @@ static void net_event(short i, const ECN_EVENT *ev)
 		if (qr_open < 0 && pw_open < 0)	/* over a dialog: the window under it is drawn after */
 			flush_dirty();
 		NF_LINE("ECHAT alert %s\n", t);
+		if (svc_linked(i) && link_error(i, ev))
+			break;			/* its own alert, after the turn (link_alert) */
 		if (svc_keys_file(i) && !echat_hosts[i].setting("api_id")[0]) {
 			/* sign-in needs the user's own pair (DESIGN 4.6): Settings at
 			   the service's page, opened after this turn (not in its poll) */
@@ -7179,10 +7324,14 @@ static void qr_dialog(short i, const char *title)
 {
 	static char line1[64];
 	const ECN_NET *n = svc[i].net;
-	short x, y, w, h, r, cancel, phone, rows, cols_ = 52, sc;
+	short x, y, w, h, r, cancel, phone = -1, rows, cols_ = 52, sc, lnk = svc_linked(i);
 	DLGB b;
 	if (qr_encode((const unsigned char *)qr_text, strlen(qr_text), qr_mod, &qr_size))
 		return;
+	if (lnk) {		/* the steps on the phone: two lines of the dialog's own (proposed words) */
+		cols_ = 62;
+		title = "Link EChat to Signal";
+	}
 	/* the box: the largest scale the screen leaves room for, 4 at most */
 	{
 		short room_h = desk_h - 11 * sys_ch, room_w = (cols_ - 4) * sys_cw, ew, eh;
@@ -7200,9 +7349,14 @@ static void qr_dialog(short i, const char *title)
 	snprintf(line1, sizeof(line1), "Scan this with %s on your phone:", n->title);
 	db_begin(&b, cols_, rows + 10);
 	signin_band(&b, cols_, title);
-	db_text(&b, 2, 2, line1);
-	/* the steps on the phone, in the network's words (the question's hint) */
-	db_text(&b, 2, 3, ask_hint);
+	if (lnk) {
+		db_text(&b, 2, 2, "On your phone open Signal, then Settings > Linked devices,");
+		db_text(&b, 2, 3, "choose Link new device and scan this code.");
+	} else {
+		db_text(&b, 2, 2, line1);
+		/* the steps on the phone, in the network's words (the question's hint) */
+		db_text(&b, 2, 3, ask_hint);
+	}
 	qr_area = db_add(&b, G_BOX, 0, 0, 0x00001100L, (cols_ - w) / 2, 5, w, rows);
 	qr_line_left = -1;
 	qr_tree = 0;
@@ -7210,8 +7364,12 @@ static void qr_dialog(short i, const char *title)
 	qr_line_obj = db_text(&b, 2, rows + 7, qr_line);
 	/* DESIGN 5.4's buttons: [ Use the number ] [ Cancel ], the number the
 	   default (Return), Cancel Esc's and Undo's */
-	phone = db_button(&b, cols_ - 30, rows + 7, 16, "Use the number", EXIT | DEFAULT);
-	cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT);
+	if (lnk)
+		cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT | DEFAULT);
+	else {
+		phone = db_button(&b, cols_ - 30, rows + 7, 16, "Use the number", EXIT | DEFAULT);
+		cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT);
+	}
 	/* a corner no one clicks: pressed by qr_idle when the dialog is to close */
 	qr_wake = db_add(&b, G_IBOX, TOUCHEXIT, 0, 0, cols_ - 1, rows + 9, 1, 1);
 	db_end(&b);
@@ -7228,9 +7386,11 @@ static void qr_dialog(short i, const char *title)
 	{
 		short ax, ay;
 		objc_offset(b.tree, qr_area, &ax, &ay);
-		objc_offset(b.tree, phone, &x, &y);
-		NF_LINE("ECHAT qr dialog %d %d %d %d phone %d %d\n", ax, ay, b.tree[qr_area].ob_width,
-			b.tree[qr_area].ob_height, x + b.tree[phone].ob_width / 2, y + b.tree[phone].ob_height / 2);
+		short bt = phone >= 0 ? phone : cancel;
+		objc_offset(b.tree, bt, &x, &y);
+		NF_LINE("ECHAT qr dialog %d %d %d %d %s %d %d\n", ax, ay, b.tree[qr_area].ob_width,
+			b.tree[qr_area].ob_height, phone >= 0 ? "phone" : "cancel", x + b.tree[bt].ob_width / 2,
+			y + b.tree[bt].ob_height / 2);
 	}
 	dlg_idle = qr_idle;
 	for (;;) {
@@ -7499,6 +7659,19 @@ again_phone:
 		break;
 	case ECN_ASK_TOKEN:		/* a bot token (Discord's), masked as a password is */
 		snprintf(line2, sizeof(line2), "%s", ask_hint);
+		if (svc_linked(i)) {	/* Signal's: the Gateway's pairing secret (proposed words) */
+			db_begin(&b, 56, 12);
+			signin_band(&b, 56, title);
+			db_text(&b, 2, 2, "The Gateway's pairing secret (shown once");
+			db_text(&b, 2, 3, "when the Gateway was installed):");
+			if (ask_hint[0] && strncmp(ask_hint, "The Gateway's pairing secret", 28))	/* (the first ask's own is said above) */
+				db_text(&b, 2, 5, line2);
+			db_text(&b, 2, 7, "Secret");
+			field = db_framed(&b, db_pass(&b, 9, 7, a, 40, 95));
+			cancel = db_button(&b, 56 - 24, 10, 10, "Cancel", EXIT);
+			ok = db_button(&b, 56 - 12, 10, 10, "Sign in", EXIT | DEFAULT);
+			break;
+		}
 		db_begin(&b, 56, 11);
 		signin_band(&b, 56, title);
 		db_text(&b, 2, 2, n->about);
@@ -7523,6 +7696,19 @@ again_phone:
 		cancel = db_button(&b, 52 - 24, 10, 10, "Cancel", EXIT);
 		ok = db_button(&b, 52 - 12, 10, 10, "Sign up", EXIT | DEFAULT);
 		break;
+	case ECN_ASK_SERVER:		/* Signal: the Gateway's address is Settings' (its page), offered at once */
+		db_free(&b);
+		ask_say[0] = 0;
+		NF_LINE("ECHAT ask server %s\n", n->name);
+		if (alert(1, "[1][%s needs your Gateway's|address: its host, or|host:port (8880 if no port).][Settings...|Cancel]", n->title) == 1)
+			settings_due = i + 1;
+		else {
+			strcpy(svc[i].status, "No Gateway address");
+			last_svc = i;
+			status_update();
+		}
+		NF_LINE("ECHAT asked\n");
+		return;
 	default:			/* a QR code, a user name, a server: not yet */
 		db_free(&b);
 		ask_say[0] = 0;
@@ -8051,7 +8237,7 @@ static short inf_name(short sect, short k, char *name)
 	} else {
 		if (k)
 			return 0;
-		strcpy(name, "DSP");
+		strcpy(name, svc_linked(sect - 2) ? "SERVER" : "DSP");
 	}
 	return 1;
 }
@@ -8067,6 +8253,11 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 		snprintf(note, nn, "%s: 1 on, 0 off (Settings > Services)", svc[k].net->title);
 		snprintf(v, vn, "%d", svc[k].on);
 		return 1;
+	}
+	if (sect >= 2 && svc_linked(sect - 2)) {	/* the Gateway's address */
+		strlcpy_(note, "the Gateway's address: host or host:port, 8880 when no port (Settings > its page)", nn);
+		strlcpy_(v, svc_val(sect - 2, "SERVER"), vn);
+		return v[0] != 0;
 	}
 	if (sect >= 2) {
 		strlcpy_(note, "the DSP for the key exchange: 1 on, 0 off (Settings > its page)", nn);
@@ -10278,12 +10469,23 @@ static void sd_services(SETTINGS *s, short x, short y, void *user)
 static char sd_id[16], sd_hash[40];
 static short sd_keys_svc = -1, sd_id_obj, sd_hash_obj;
 
+/* a linked service's (Signal's) page: its Gateway's address; its pairing secret is asked when it connects
+   (the sign-in dialog), never kept in the INF */
+static char sd_srv[NSVC][64];
+static short sd_srv_obj[NSVC];
+
 static void sd_service(SETTINGS *s, short x, short y, void *user)
 {
 	short i = sd_page++, g;
 	(void)y; (void)user;
 	if (i >= nsvc)
 		return;
+	if (svc_linked(i)) {
+		sd_s = s;
+		set_text(s, x, set_y(s, 0), "Gateway address");
+		sd_srv_obj[i] = set_long(s, x, set_y(s, 1), sd_srv[i], 34, 63, 0);
+		return;
+	}
 	set_text(s, x, set_y(s, 0), "Connect:");
 	g = set_radio(s, x, set_y(s, 1), 9, sd_ways, 2, &sd_way[i]);
 	if (g)
@@ -10313,8 +10515,20 @@ static short all_of(const char *t, const char *set)
    characters; else the family's alert, at the field (ClaudeST's sd_check) */
 static int sd_check(SETTINGS *s, void *user)
 {
-	short bad = 0;
+	short bad = 0, k;
 	(void)user;
+	for (k = 0; k < nsvc; k++)
+		if (svc_linked(k) && sd_srv[k][0]) {
+			/* host or host:port: no blanks, a port of digits that fits */
+			char *c = strrchr(sd_srv[k], ':');
+			short ok = !strchr(sd_srv[k], ' ') && sd_srv[k][0] != ':' && (!c || (c[1] && strlen(c + 1) <= 5 && all_of(c + 1, "0123456789") && atol(c + 1) > 0 && atol(c + 1) < 65536));
+			if (!ok) {
+				alert(1, "[1][The Gateway's address is a|host name or number, with|:port if it is not 8880.][ OK ]");
+				set_show(s, k + 1);
+				set_focus(s, sd_srv_obj[k]);
+				return 0;
+			}
+		}
 	if (sd_keys_svc < 0 || (!sd_id[0] && !sd_hash[0]))
 		return 1;
 	if (!sd_id[0] || !all_of(sd_id, "0123456789") || atol(sd_id) <= 0 || strlen(sd_id) > 10) {
@@ -10356,6 +10570,14 @@ static void sd_drawn(OBJECT *tree, short band)
 			objc_offset(tree, i, &ix, &iy);
 			NF_LINE("ECHAT settings notices tab %d %d bell %d %d\n", tx + 8, ty + 4, ix + 8, iy + 4);
 			break;
+		}
+	for (i = 0; i < nsvc; i++)
+		if (svc_linked(i)) {
+			objc_offset(tree, set_obj_tab(sd_s, i + 1), &tx, &ty);
+			objc_offset(tree, sd_srv_obj[i], &ix, &iy);
+			objc_offset(tree, set_obj_ok(sd_s), &hx, &hy);
+			NF_LINE("ECHAT settings gateway %s tab %d %d addr %d %d ok %d %d\n", svc[i].net->name, tx + 8, ty + 4,
+				ix + 8, iy + 4, hx + 8, hy + 4);
 		}
 	if (sd_keys_svc < 0)
 		return;
@@ -10400,6 +10622,8 @@ static void settings_open(void)
 	}
 	pages[nsvc + 1].name = "Notices";
 	pages[nsvc + 1].build = sd_notices;
+	for (i = 0; i < nsvc; i++)
+		strlcpy_(sd_srv[i], svc_linked(i) ? svc_val(i, "SERVER") : "", sizeof(sd_srv[i]));
 	sd_bell = opt_bell;
 	sd_notify = opt_notify;
 	sd_muted = opt_muted;
@@ -10459,6 +10683,15 @@ static void settings_open(void)
 		memset(sd_id, 0, sizeof(sd_id));
 		memset(sd_hash, 0, sizeof(sd_hash));
 	}
+	for (i = 0; i < nsvc; i++)
+		if (svc_linked(i) && strcmp(sd_srv[i], svc_val(i, "SERVER"))) {
+			svc_set_val(i, "SERVER", sd_srv[i]);
+			echat_set(i, "server", sd_srv[i]);
+			if (svc[i].acct && svc[i].on && sd_on[i]) {
+				svc_stop(i);	/* the Gateway at its new address */
+				svc_start(i);
+			}
+		}
 	opt_bell = sd_bell;
 	opt_notify = sd_notify;
 	if (opt_muted != sd_muted) {
@@ -10521,7 +10754,9 @@ static void svc_sign_out(short i)
 	if (!svc[i].acct || !net->sign_out)
 		return;
 	NF_LINE("ECHAT ask sign out %s\n", net->name);
-	if (alert(2, "[2][Sign out of %s?|This Atari's keys and cache|for it are wiped: signing in|again needs a new code.][Sign out|Cancel]",
+	if (svc_linked(i) ? alert(2, "[2][Sign out of %s?|The Gateway forgets this|account and its messages.|Remove EChat in Signal,|Linked devices, on the phone.][Sign out|Cancel]",
+				  net->title) != 1 :
+	    alert(2, "[2][Sign out of %s?|This Atari's keys and cache|for it are wiped: signing in|again needs a new code.][Sign out|Cancel]",
 		  net->title) != 1) {
 		NF_LINE("ECHAT sign out cancelled\n");
 		return;
@@ -10546,6 +10781,10 @@ static void account_open(void)
 	for (i = 0; i < nsvc; i++)
 		if (svc[i].on && svc[i].acct && svc[i].online && !svc[i].signed_in) {
 			qr_off[i] = 0;
+			if (svc_linked(i)) {	/* no number: a new code to scan */
+				svc[i].net->sign_in(svc[i].acct, ECN_ASK_QR, "");
+				return;
+			}
 			ask_pending = ECN_ASK_PHONE;
 			ask_svc = i;
 			ask_hint[0] = 0;
@@ -11315,6 +11554,8 @@ static void ui_turn(unsigned long timer)
 			if (svc[k].acct && !strncmp(svc[k].status, "Checking your password", 22) && !pw_dismissed[k])
 				pw_dialog(k);
 	}
+	if (link_due && pw_open < 0 && qr_open < 0 && !ask_pending)
+		link_alert();
 	if (settings_due) {
 		sd_first = settings_due;
 		settings_due = 0;
