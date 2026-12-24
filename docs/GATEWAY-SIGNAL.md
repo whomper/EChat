@@ -75,6 +75,7 @@ Gateway S      <text>                                 optional: the connection's
   `AUTH` proves the Atari does. A wrong `AUTH`: `X 401 AUTH`, and the Gateway closes. Five wrong `AUTH`s from one address
   in 60 s: `X 423 AUTH <seconds>` and no answer to that address for the seconds given. The Gateway answers nothing but
   `C`, `OK`, `X` before `AUTH` has passed: no `A`, no `I`, no `M`.
+- `cnonce` and `gnonce` are exactly 32 hex characters (16 random bytes); anything else ends the connection.
 - The Gateway's log names the address of a connection and counts: never the secret, a proof, a nonce, a name or a text.
 - `HELLO`'s `appver` is "0.9" style text, kept for the Gateway's counts. A major version the Gateway does not speak:
   `X 426 HELLO <highest it speaks>` and close.
@@ -390,3 +391,20 @@ against the release it ships and tells the hub what differs.
 12. **Licences:** signal-cli is GPLv3 and libsignal AGPLv3; the Gateway runs them as separate programs, EChat's zip carries
     no part of them (to be settled with the hub, NEXT.md "Planned: Signal").
 13. **Terms.** Signal's Terms on unofficial clients are not read (not decided). Nothing in EChat's tests touches Signal.
+
+## 13. EChat's side: what the adapter does with it (`src/net/signal/`, for the window's session)
+
+`ecn_signal` ("signal", "Signal", caps GATEWAY, GROUPS, PHOTOS, SEND_PHOTOS, REPLY, READ_RECEIPTS) is the third entry in
+`src/net/nets.c`. Its sign-in steps, in the order it asks: `ECN_ASK_SERVER` (the Gateway's address, only when the setting
+`server` in `[SIGNAL]` and the kept `SGSERVER` are both missing), `ECN_ASK_TOKEN` (the pairing secret, kept as `SGSECRET`;
+asked again with a hint when it is malformed or the Gateway's proof does not match), then `ECN_ASK_QR` events (text: the
+`sgnl://` link, hint: the steps on the phone, seconds: its life) until `ECN_ASK_NONE`. The first `A UNLINKED` of a session
+asks the Gateway for a link by itself; after an `A OUT` or `A LINKFAIL` (an `ECN_EV_ERROR` alert) the core calls
+`sign_in(ECN_ASK_QR, "")` when the user asks to link again. Rows are `ECN_CHAT` with no guild or category (a flat list),
+groups `ECN_CHAT_GROUP`, read-only groups `ECN_CHAT_READONLY`. Events: `A READY` is `ECN_ASK_NONE` after `Online`;
+`L`/`I` are chat rows; `M` a message; `G` an `ECN_EV_PAGE`; `D`, `R`, `Q` are `ECN_EV_DELETED`, `ECN_EV_READ`, `ECN_EV_GONE`;
+`Z` `ECN_EV_WAIT`; `X` an `ECN_EV_ERROR` (or a photo's failure for `PIC`); `H` and `S` status lines. Settings read through
+`ECN_HOST.setting`: `server` ("host" or "host:port", port 8880 by default) and, for the rigs only, `ping_ms`, `dead_ms`,
+`backoff_ms`, `send_ms`. The adapter holds about 33 KB on the heap (an input line, an output buffer, seven event slots)
+and a photo only while it is on its way to the core; its code is about 15 KB on a 68000. The one connection is opened with
+the host's `open`, which on the Atari waits for the connect (as Telegram's does); nothing else waits.

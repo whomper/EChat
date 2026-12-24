@@ -359,9 +359,23 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   a throwaway account, never the owner's; the owner's account only by his terms (read only, nothing sent, counts and
   timings reported, he types the login himself, nothing kept in the repo); no bulk or fast requests; the token read
   only from the owner's input, never in a file, a log or a message.
-- Signal waits until Discord is in place.
+- Signal waits until Discord is in place (Signal is now being built: see "Signal through the Gateway" below).
 
-## Planned: Signal, evaluated first (decided 18 Dec 2026; deprioritised 19 Dec 2026: after Discord; nothing built)
+## Signal through the Gateway (decided 24 Dec 2026: Gateway first; no Direct work, no SIGBENCH; the adapter and its stand-in built, branch `signal-gw`, 24 Dec)
+
+Signal comes through the Gateway: signal-cli runs behind the existing `chat` service on a Pi or Linux box, and EChat speaks
+a plain-TCP line protocol to it. **Built (24 Dec), against a stand-in only:** `docs/GATEWAY-SIGNAL.md` (the protocol the
+Gateway session implements: framing as DESIGN 4.3, a pairing-secret challenge in both directions, the QR link flow, list,
+history, send, reply, read marks, photos, errors, limits for a 4 MB machine, and every assumption about signal-cli marked
+[K]); `tests/standin/signal_standin.py` and its self-test (`make test-signal-standin`); the adapter `src/net/signal/`
+(`sg_net.c`, `sg_wire.c`, `sg_sha.c`: the third service, "signal", letter S), `host/signal/sglive.c` and `tests/signal/`
+(`make test-sg`; 25 scenarios in `make itest`). **Not decided, and nothing built on it:** Signal's Terms and the spare test
+account, which Pi or Linux box runs signal-cli, the Pi's packages (a JRE, the native libsignal). **Not done:** the window's
+part (the Settings page for the Gateway's address and secret, the service's row in the rail), the Hatari rigs, the Gateway's
+own side, a real Signal. A SHA-256 and HMAC for a 68000 (`sg_sha.c`) is the adapter's own until the hub says whether
+`common/` should have one.
+
+## Planned: Signal, evaluated first (decided 18 Dec 2026; superseded 24 Dec 2026 by the Gateway-first decision above)
 
 Signal is EChat's next service after Telegram (DESIGN decision 13; the adapter interface of decision 9 fits).
 The owner wants it **evaluated on the Atari itself before deciding whether it is Gateway-only**: on a Falcon with
