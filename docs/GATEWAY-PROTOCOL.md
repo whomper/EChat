@@ -11,6 +11,12 @@ and from the Atari's charset); pictures are chosen per machine class (section 8)
 branch with no release until it is decided (section 15). Decided 18 and 24 Dec 2026: Signal comes through the Gateway
 only, linked as a device by QR (DESIGN 13).
 
+Decided 24 Dec 2026 (the hub's rulings on section 16): **Signal first; Telegram comes through the Gateway later** and is
+**not offered in 1.0**: sign-in to Telegram through the Gateway waits for a protocol version with TLS or an equivalent
+(section 1; sections 5.3 and 12.1 stay as the design for that version). The network's name is in both proofs (3.2). Save
+photo as through the Gateway is Direct only in phase 1b (8.3). Points 2, 5, 6, 7, 8 and 10 of section 16 are the
+owner's to decide on 1 Jan, with the default this document states; nothing is built ahead of them.
+
 Marks: **[K]** known from the TDLib or signal-cli documentation by memory, unverified: the Gateway session checks each
 against what it ships. **[E]** my estimate. Unmarked text is this protocol's own rule. `A` is the Atari (the client),
 `G` the Gateway.
@@ -21,7 +27,14 @@ against what it ships. **[E]** my estimate. Unmarked text is this protocol's own
 connection the Gateway already offers (one listener, `--allow ATARI_IP`, the home-network exposure of DESIGN 4.5); a 68000
 can speak it (no TLS, no WebSocket, no JSON, no Unicode tables); TLS is left to a later version (it needs TLS.OVL, which
 an ST cannot load). **Messages cross the home network unencrypted** (as mail does with emailgate, DESIGN 4.5), and so do
-the sign-in answers (a phone number, a code, a Telegram password, section 5.3). The pairing secret does not (section 3).
+the sign-in answers. The pairing secret does not (section 3).
+
+**Telegram sign-in is not offered through the Gateway in 1.0 (decided 24 Dec 2026).** Guideline 7.3 keeps the LAN trust
+model for chats and for Signal's QR link, which carries no secret the LAN could use. A Telegram phone number, login code and
+two-step password in plain text on the LAN go beyond what Signal's QR link needs, so Telegram sign-in and sign-up through
+the Gateway wait for a protocol version with TLS or an equivalent. Until then the Gateway serves Signal only, `HELLO telegram`
+gets `X 421 HELLO signal`, and the `ASK PHONE`, `ASK CODE`, `ASK PASSWORD` and `ASK NAME` frames do not exist in 1.0
+(section 5). Telegram stays available Direct.
 
 One TCP connection per EChat account. The Gateway serves several at once, may cap them (3 a network suggested; the next
 gets `X 503`), and closes one that sends nothing valid within 10 s of opening.
@@ -98,9 +111,9 @@ upper-cases what was typed and drops spaces and dashes before it uses it.
 
 ```
 A  HELLO  1  signal  0.9  <cnonce>  machine=st;picture=pens;colours=16;maxpic=640x400;lang=en;charset=utf8
-G  C      1.0  <gwver>  <gnonce>  <gproof>      gproof = HMAC(secret, "gw1:" + cnonce + ":" + gnonce)
+G  C      1.0  <gwver>  <gnonce>  <gproof>      gproof = HMAC(secret, "gw1:" + network + ":" + cnonce + ":" + gnonce)
            (the Atari checks gproof; a mismatch: it closes without sending AUTH and asks for the secret again)
-A  AUTH   <proof>                               proof  = HMAC(secret, "at1:" + gnonce + ":" + cnonce)
+A  AUTH   <proof>                               proof  = HMAC(secret, "at1:" + network + ":" + gnonce + ":" + cnonce)
 G  OK     1.0  4096  2000  1048576  196608  60  net=signal;caps=groups,photos,sendphotos,reply,receipts
 G  A      <state> ...                           the sign-in state (section 5)
 G  S      <text>                                optional
@@ -108,7 +121,34 @@ G  S      <text>                                optional
 
 HMAC is HMAC-SHA256, key the normalised secret (16 ASCII characters), message the ASCII string shown; hex is lower case,
 64 characters. `cnonce` and `gnonce` are exactly 32 hex characters (16 random bytes) from each side's own source,
-fresh for every connection; anything else ends the connection.
+fresh for every connection; anything else ends the connection. `network` is `HELLO`'s network name as sent (`signal`; later
+`telegram`), lower case.
+
+**Test vectors (fixed; computed with Python's `hmac` and `hashlib`, SHA-256).** Both sides' tests copy them. The secret is
+the normalised 16 characters, as bytes; `cnonce` and `gnonce` are as written.
+
+```
+secret  = K7M2Q9XA4HBTR3WD
+cnonce  = 000102030405060708090a0b0c0d0e0f
+gnonce  = f0e1d2c3b4a5968778695a4b3c2d1e0f
+
+network = signal
+  gproof = HMAC(secret, "gw1:signal:000102030405060708090a0b0c0d0e0f:f0e1d2c3b4a5968778695a4b3c2d1e0f")
+         = 3cdeea4e812a2f3e0ef3d26f7fb460c57c7db00b91b8071a32ae53f5a47c4244
+  proof  = HMAC(secret, "at1:signal:f0e1d2c3b4a5968778695a4b3c2d1e0f:000102030405060708090a0b0c0d0e0f")
+         = d59b3cd7a2860d058fd90268a4994f2229fd0dfc878378efdbcd775bd00efc13
+
+network = telegram   (same secret and nonces: shows the two networks no longer share proofs)
+  gproof = 231fe12badf15b4256bdb6f8e7947da12bad03beb439451fe13c7963c1b30291
+  proof  = 84046a77eca92bef2f1307b65a66cc09dbea2e8e4c7ff0b572ebac8ae1babc82
+```
+
+```python
+import hmac, hashlib
+h = lambda s, m: hmac.new(s.encode(), m.encode(), hashlib.sha256).hexdigest()
+h("K7M2Q9XA4HBTR3WD", "gw1:signal:" + cnonce + ":" + gnonce)
+h("K7M2Q9XA4HBTR3WD", "at1:signal:" + gnonce + ":" + cnonce)
+```
 
 **What the proof proves, and what it does not.** `gproof` shows the Gateway knows the secret before the Atari sends
 anything, so a stranger's service on the LAN cannot collect chats or sign-in answers. `AUTH` shows the Atari knows it, so a
@@ -124,8 +164,10 @@ lines are plain and carry no MAC, so someone who can sniff or hijack the LAN con
   separated>` and close. A major version it does not speak: `X 426 HELLO <highest it speaks>` and close.
 - The Gateway's log names the address of a connection and counts: never the secret, a proof, a nonce, a phone number, a
   code, a name, a chat or a text.
-- The same secret opens both networks; `HELLO`'s network name selects the backend. The proofs do not name the network
-  (protocol 1; open point 3).
+- The same secret serves both networks (one per service, section 16 point 2), but **the proofs name the network** (decided
+  24 Dec 2026): a proof made for `signal` does not verify for `telegram`, so one network's exchange cannot be used for the
+  other. `HELLO`'s network name selects the backend and goes into both proofs; the Gateway computes `gproof` with the name it
+  received.
 
 ### 3.3 HELLO's fields
 
@@ -149,7 +191,7 @@ Keys of `caps` (**defaults** in brackets):
 | `maxpic` (`640x400`) | `WxH` | the largest picture the client shows (the big viewer); the Gateway never makes a picture beyond it whatever `PIC` asks |
 | `lang` (`en`) | two letters | the program's language, for the words the Gateway writes (alerts, status) where it has them; English otherwise |
 | `charset` (`utf8`) | `utf8` | the wire's charset; any other value: `X 426 HELLO`. A key for a later version |
-| `asks` (`qr`) | comma list of `phone`, `code`, `password`, `name`, `user`, `qr` | the sign-in steps this adapter can answer (section 5); the Gateway asks only for those, and `X 426 HELLO` when the network cannot sign in with them (Telegram needs `phone,code,password,user`) |
+| `asks` (`qr`) | comma list of `phone`, `code`, `password`, `name`, `user`, `qr` | the sign-in steps this adapter can answer (section 5); the Gateway asks only for those, and `X 426 HELLO` when the network cannot sign in with them (Telegram needs `phone,code,password,user`, **not in 1.0**: Telegram is not served through the Gateway until a TLS or equivalent version, section 1) |
 
 Telegram's `api_id` and `api_hash` are **not** in `HELLO` (DESIGN 4.3 and 4.6 had them there): `HELLO` comes before
 `AUTH`, so it must carry nothing secret. They travel after `AUTH` as an answer (5.3).
@@ -202,7 +244,7 @@ Atari's `LINK` and `ANS` map onto them one to one, for any network.
 | Line | Meaning | `ECN_` |
 |---|---|---|
 | `A UNLINKED [<methods>]` | nobody is signed in. `methods`: comma list of how, `qr` and/or `phone` (default `qr`) | the core may ask |
-| `A ASK <step> <hint> [<more>...]` | the Gateway needs an answer; `step` is `PHONE`, `CODE`, `PASSWORD`, `NAME` or `USER` | `ECN_EV_SIGNIN` with `ECN_ASK_PHONE` / `CODE` / `PASSWORD` / `NAME` / `USER`; `hint` is the event's hint |
+| `A ASK <step> <hint> [<more>...]` | **not in 1.0** (Telegram sign-in is not offered through the Gateway until a TLS or equivalent version, section 1; nothing in 1.0 sends it, Signal links by QR); the Gateway needs an answer; `step` is `PHONE`, `CODE`, `PASSWORD`, `NAME` or `USER` | `ECN_EV_SIGNIN` with `ECN_ASK_PHONE` / `CODE` / `PASSWORD` / `NAME` / `USER`; `hint` is the event's hint |
 | `A QR <seconds> <text>` | draw `text` (at most 150 bytes) as a QR code; it lasts `seconds`; a fresh one follows before it ends | `ECN_ASK_QR` |
 | `A WAIT <text>` | something is being finished (status line, at most 60 bytes); any time | status |
 | `A READY [<name>]` | signed in; `name` is the account's, for the status line | `ECN_ASK_NONE` after "Online" |
@@ -216,7 +258,7 @@ before `A UNLINKED`.
 ### 5.2 Answers: `LINK`, `ANS`
 
 - `LINK [qr|phone]`: start. No argument or `qr`: the QR way (Signal's only one; Telegram's `requestQrCodeAuthentication`);
-  `phone`: the Gateway answers `A ASK PHONE`. In any other state: `X 409 LINK`. It answers `ECN_ASK_QR`'s
+  `phone`: not in 1.0 (`X 426 LINK`); in the later version the Gateway answers `A ASK PHONE`. In any other state: `X 409 LINK`. It answers `ECN_ASK_QR`'s
   `sign_in(QR, "")`. The Signal adapter sends `LINK` bare.
 - `ANS <step> <value> [<value2>]`: the answer to an `A ASK` (the same `step` word), the value escaped as any field. `ANS
   CODE` with an empty value asks for the code to be sent again or another way (`ECN_ASK_CODE`, text ""). **No `ANS` is ever
@@ -227,7 +269,13 @@ before `A UNLINKED`.
   data and store removed), then `A OUT signout`. Signal's entry in the phone's device list stays until the user removes it
   there (said in an `S`). Telegram's session ends on Telegram's side too.
 
-### 5.3 Telegram's flow (`network=telegram`)
+### 5.3 Telegram's flow (`network=telegram`): NOT IN 1.0, the design for a later version
+
+**Not in 1.0 (decided 24 Dec 2026).** A phone number, a code and a password in plain text on the LAN go beyond what
+Signal's QR link needs (section 1), so this flow is not offered until a protocol version with TLS or an equivalent exists.
+In 1.0 the Gateway does not serve `telegram`, and the frames `ASK PHONE`, `ASK CODE`, `ASK PASSWORD`, `ASK NAME` (and
+`ASK USER`), `ANS` for them and `LINK phone` are **not in 1.0**: they are kept below as the design for that later version,
+for it to be reviewed again with its transport, and nobody builds them now.
 
 The Telegram backend needs the user's own `api_id` and `api_hash` (DESIGN 4.6) before TDLib can start. They stay on the
 Atari (the key file of `ECN_NET.key_file`, encrypted), and the adapter sends them after `AUTH` each connection, answering
@@ -252,11 +300,11 @@ G  A  READY  Dana
 - `ASK CODE <hint> <length> <next> <timeout>`: `hint` is how it was sent (`app`, `sms`, `call`, `flash`: the core shows
   where), `length` the digits, `next` `sms`, `call` or `none`, `timeout` seconds. TDLib's `authenticationCodeInfo`.
 - `ASK NAME` is a new account's name (`ANS NAME First Last`, split at the last space; TDLib `registerUser`): a
-  sign-up through the Gateway is allowed, once the user has been shown Telegram's terms in the `A ASK NAME` hint.
+  sign-up through the Gateway would be allowed (not in 1.0; section 16 point 10), once the user has been shown Telegram's terms in the `A ASK NAME` hint.
 - **QR way:** `LINK qr` gives `A QR 30 tg://login?token=...` (TDLib's `authorizationStateWaitOtherDeviceConfirmation`
   link, under 150 bytes), a fresh `A QR` each time TDLib sends a new token (about 30 s), and, if two-step verification is
   on, `A ASK PASSWORD` after the scan. 10 codes without a scan end with `A LINKFAIL timeout` and `A UNLINKED`.
-- **Password:** it crosses the LAN as plain text, like the code (section 1); on the Gateway TDLib's
+- **Password:** in this design it crosses the LAN as plain text, like the code (section 1), which is why the flow is not in 1.0; on the Gateway TDLib's
   `checkAuthenticationPassword` does the 100000-round work (DESIGN 3.4), so there is nothing to choose.
 - Errors: `PHONE_NUMBER_INVALID` is `X 422 ANS:PHONE That number is not right`; `PHONE_CODE_INVALID`/`EXPIRED` is
   `X 422 ANS:CODE ...`; `PASSWORD_HASH_INVALID` `X 422 ANS:PASSWORD ...`; `API_ID_INVALID` `X 422 ANS:USER Telegram does not
@@ -396,7 +444,7 @@ limit: **30 lines per 10 s per connection**, then `X 429 -` and `Z 10`. The Atar
 Gateway adapter's table has them `NULL` (the menu items grey, as with a network that has none) and an unknown verb gets
 `X 405`. They are planned for minor versions (`SET <chat> mute|pin <0|1>`, `LEAVE`, `DELCHAT <chat> <revoke>`, `RESOLVE`,
 `JOIN`, `FIND`; sponsored messages, Telegram's terms 3.3, are only Direct's, since an ad must be shown as the terms ask);
-open point 5. `open_newer` is `NEXT`.
+section 16 point 5. `open_newer` is `NEXT`.
 
 ## 8. Pictures
 
@@ -456,7 +504,9 @@ G  K    need  c12  8845                        the palette is not the one named:
   (changes, section 14).
 - **`SAVE <chat> <id>`** (optional, `caps=save`) is the original picture whatever the client's format: `F <chat> <id> <name>
   <bytes>` and the block (DESIGN 4.3, "File > Save photo as"). An ST user can keep a Telegram or Signal photo as a JPEG
-  file though it cannot show one.
+  file though it cannot show one. **Phase 1b: Save photo as is Direct only** (decided 24 Dec 2026): the window's menu item
+  is grey for the Gateway, `ECN_NET` gets no `save_photo` call, the Gateway does not announce `save` in `caps` and an
+  unasked `SAVE` gets `X 405`. The verb stays specified for a later phase.
 
 ### 8.4 Up: `PUT`
 
@@ -534,6 +584,9 @@ alert.
 
 ### 12.1 Telegram (`telegram`)
 
+**Not in 1.0: the whole of 12.1 is the design for the later version** (Telegram is not served through the Gateway until
+a TLS or equivalent version; section 1, 5.3).
+
 - **Backend:** TDLib 1.8.x through `libtdjson.so` (ctypes), as DESIGN 4.1 and 4.2; one account per Gateway; the database
   and its key as DESIGN 4.4; the unit's rules as DESIGN 4.5.
 - **Sign in:** 5.3. **`caps` in `OK`:** `groups,photos,sendphotos,reply,receipts,online,save`. The adapter's table is
@@ -574,7 +627,7 @@ SEND_PHOTOS | REPLY | READ_RECEIPTS`.
 | `SEND <chat> <reply> <text>` | with a `<tag>`, answered by the `M` (6.4) |
 | `PUT <chat> <name> <bytes> [<caption>]` | `PUT <chat> <reply> <tag> <name> <caption> <bytes>` (8.4) |
 | `L`/`I` with `<preview>` on its own line, `U`, `N` | `I` has the preview; no `U`, no `N` (6.1) |
-| photo `M` with hex pens thumbnail | no thumbnail in 1.0 (a trailing field later; open point 7) |
+| photo `M` with hex pens thumbnail | no thumbnail in 1.0 (a trailing field later; section 16 point 7) |
 | `PIC ... m\|x fit=...;size=...;pens=N;pal=CRC` | `PIC <chat> <id> <big> <WxH> <bytes> [pens=N;pal=CRC]` (8) |
 | ids "TDLib's 53-bit integers in decimal" | opaque strings; Telegram's chat id is `c` + the integer (2.1) |
 | `F` for `SAVE` | as before (8.3) |
@@ -598,15 +651,16 @@ Signal network is unchanged except for:
 4. **`PUT_MAX`** (1 MB in `sg_net.c`) rises to 8 MB (the cap is still `OK`'s value), because Telegram announces 8 MB.
 5. **`OK`'s extras** (7th field) are read for `caps` and ignored when unknown (the adapter already ignores trailing
    fields; nothing breaks if it is not done).
-6. **`SAVE` and `F`** (optional): `ECN_NET` has no call for it; File > Save photo as for the Gateway needs one
-   (`save_photo(chat, msg)`) or stays Direct only. Not needed for 1.0 if the hub agrees (open point 4).
+6. **`SAVE` and `F`**: not built (decided 24 Dec 2026): File > Save photo as is Direct only in phase 1b; `ECN_NET` gets no
+   `save_photo` call now.
 7. **One adapter, two networks:** `sg_net.c`'s wire code is not Signal's; it should move to `src/net/gateway/` and be
-   built twice with a network name and a table (`ecn_signal`, `ecn_telegram_gw`), as `net.h` already foresaw. What is
-   Telegram-only: `A ASK`/`ANS` handling for `PHONE`, `CODE`, `PASSWORD`, `NAME`, `USER` (mapped onto `ECN_ASK_*`), `A
+   built with a network name and a table (`ecn_signal` now; `ecn_telegram_gw` only with the later TLS version), as `net.h`
+   already foresaw. What is Telegram-only (**not in 1.0**, nobody builds it now): `A ASK`/`ANS` handling for `PHONE`, `CODE`, `PASSWORD`, `NAME`, `USER` (mapped onto `ECN_ASK_*`), `A
    READY <name>`, `A QR` for `tg://`, `LINK phone`, flags `O D S`, kind `C`, the 8 MB PUT. The secret and server file
    names stay the network's own (`SGSECRET`, `SGSERVER`, `TGSECRET`, `TGSERVER`). `ECN_ASK_USER` carries `api_id` and
    `api_hash` as its two fields.
-8. **Nothing else:** the proofs (`gw1`, `at1`), the `A` states Signal uses, `I`, `M`, `G`, `D`, `R`, `Q`, `H`, `Z`, `X`, `SEND`,
+8. **The proofs** gain the network name (3.2: `"gw1:" + network + ":" + ...`, `"at1:" + network + ":" + ...`) in `sg_net.c`
+   and the stand-in, with the vectors of 3.2. **Nothing else:** the `gw1`/`at1` labels, the `A` states Signal uses, `I`, `M`, `G`, `D`, `R`, `Q`, `H`, `Z`, `X`, `SEND`,
    `READ`, `OPEN`, `NEXT`, `PUT`, `PING` stay byte for byte.
 
 **`tests/standin/signal_standin.py` (stand-in) and its test:**
@@ -618,12 +672,12 @@ Signal network is unchanged except for:
    `EWPN` block (made once with `aerapens` from the stand-in's picture and committed as a fixture) when `pal` matches,
    `K need` when not; `PIC` without `opts` as now (the canned baseline JPEG).
 4. `PUT` accepted up to 8 MB (the stand-in's `MAX_PUT` becomes an option).
-5. `SAVE`/`F` if the hub wants it (open point 4).
-6. **New (and the Telegram tests' own):** a Telegram stand-in speaking section 5.3's flow and 12.1's rows (tests/standin/
+5. `SAVE`/`F`: not built (Direct only in 1b).
+6. **Later, with the TLS version (not in 1.0):** a Telegram stand-in speaking section 5.3's flow and 12.1's rows (tests/standin/
    `telegram_gw_standin.py`, next to this one: fake TDLib, no Telegram traffic) so the Gateway adapter's Telegram table is
    tested without TDLib. Sharing `standin.py` helpers (`mkline`, `proof`) with the Signal one.
-7. `test_signal_standin.py`: cases for the six items above, plus a fixed vector for the proofs (secret, nonces, expected
-   hex) that the Gateway session's tests copy, so both sides agree on `gw1:`/`at1:` with no ambiguity.
+7. `test_signal_standin.py`: cases for items 1 to 4 above, plus the fixed vectors of 3.2 (secret, network, nonces, expected
+   hex), which the Gateway session's tests copy, so both sides agree on `gw1:`/`at1:` with the network name and no ambiguity.
 
 ## 15. What the Gateway session builds
 
@@ -634,35 +688,47 @@ Signal network is unchanged except for:
 - **Port 8880 as a constant in the code, on a branch with no release until it is decided**; no `release.yml` entry,
   no port list entry, `install chat` creates the pairing secret and `--new-secret` makes another. `--allow ATARI_IP`
   as every recipe.
-- **Backends:** Telegram (TDLib through ctypes, as DESIGN 4.1 and 4.2; the CI build of `libtdjson.so`, as DESIGN 4.2, in a
-  later step) and Signal (signal-cli's JSON-RPC daemon on a Unix socket, `GATEWAY-SIGNAL.md` 12, with the Gateway's own
-  SQLite message store, 8). Each backend has a fake (a TDLib stand-in, a signal-cli stand-in) so `test_chatgate.py` needs
-  neither; the test vectors of section 14.7 are its first tests.
-- **Its tests** run against the EChat stand-ins above and the adapter's own rigs; no Telegram or Signal account, number or
-  traffic is used by any test.
+- **Backends: the Signal backend first, and in 1.0 only** (decided 24 Dec 2026): signal-cli's JSON-RPC daemon on a Unix
+  socket, `GATEWAY-SIGNAL.md` 12, with the Gateway's own SQLite message store, 8. **No Telegram backend in 1.0**: TDLib
+  through ctypes and the CI build of `libtdjson.so` (DESIGN 4.1 and 4.2) wait for the TLS or equivalent version through which
+  Telegram comes later (section 1). The backend has a fake (a signal-cli stand-in) so `test_chatgate.py` needs no
+  signal-cli; the test vectors of 3.2 are its first tests. The code keeps one interface per backend, so the Telegram one
+  can be added without changes to the handshake and the verbs.
+- **Not built ahead:** `HELLO telegram` is answered `X 421 HELLO signal`; no `ASK` frames, no `SAVE`; the open points of
+  section 16 that the owner decides on 1 Jan are built to their stated default only.
+- **Its tests** run against the EChat stand-ins above and the adapter's own rigs; no Signal account, number or traffic is
+  used by any test.
 
 ## 16. Open points for the hub
 
-1. **Which backend first.** Signal's has the spec and the stand-in; Telegram's adapter table needs section 14's item 7. The
-   Gateway session may build either first; the framing, handshake and the picture work are common to both.
-2. **The pairing secret per network.** One secret for the service, typed once per network (two kept files). A shared
-   `GWSECRET` and `GWSERVER` (asked once) would need `net.h` to let two adapters share a key file name. Left as is.
-3. **Network name in the proofs.** The proofs do not name the network, so the secret opens both. Naming it
-   (`"gw1:" + network + ":" + ...`) costs one line in each adapter and the Gateway; do it before anything ships if the hub
-   wants the networks separable. Not done.
-4. **Save photo as for the Gateway.** `SAVE` is specified, but `ECN_NET` has no call for it; decide whether the window's
-   File > Save photo as is Direct only in 1b.
-5. **Mute, pin, leave, search, links, ads through the Gateway** are not in 1.0 (7); decide whether 1b ships without them.
-6. **Upload size for Signal** (1 MB until signal-cli's limits are measured; Signal's own limit for pictures is larger).
-7. **Telegram's stripped thumbnail** (DESIGN 4.3's pens thumbnail in the photo `M`) is not in 1.0; add it as a trailing
-   field of `M` in 1.1 if the first photo's wait is too long on an ST.
-8. **Pictures from ST formats** (DEGAS, NEO, IMG) on upload: not accepted. The Gateway has Pillow and could take GIF, BMP,
-   WebP and convert; decide whether an ST user needs that.
+Decided 24 Dec 2026 by the hub: points 1, 3, 4 and 9 (security, see 10 and 11). Points 2, 5, 6, 7, 8 and 10 are **owner
+decides, 1 Jan**; each states the default this document uses, and nothing is built ahead of the decision.
+
+1. **Which backend first: decided 24 Dec 2026. Signal first;** Telegram comes through the Gateway later, with a TLS or
+   equivalent version (section 1). No Telegram backend in 1.0 (section 15).
+2. **The pairing secret per network. Owner decides, 1 Jan.** Default: one secret for the service, typed once per network
+   (two kept files, `SGSECRET` and `TGSECRET`). A shared `GWSECRET` and `GWSERVER` (asked once) would need `net.h` to let two
+   adapters share a key file name. With only Signal in 1.0 the question does not arise before Telegram.
+3. **Network name in the proofs: decided 24 Dec 2026.** Done before anything ships: both proofs carry it (3.2), with fixed
+   test vectors; every example frame and the stand-in follow.
+4. **Save photo as for the Gateway: decided 24 Dec 2026.** Direct only in phase 1b (8.3, 14.6).
+5. **Mute, pin, leave, search, links, ads through the Gateway** are not in 1.0 (7). **Owner decides, 1 Jan.** Default: 1b
+   ships without them.
+6. **Upload size for Signal. Owner decides, 1 Jan.** Default: 1 MB until signal-cli's limits are measured (Signal's own limit
+   for pictures is larger).
+7. **Telegram's stripped thumbnail** (DESIGN 4.3's pens thumbnail in the photo `M`). **Owner decides, 1 Jan.** Default: not in
+   1.0; it can be added as a trailing field of `M` in 1.1 if the first photo's wait is too long on an ST (and concerns
+   Telegram, which is not in 1.0 anyway).
+8. **Pictures from ST formats** (DEGAS, NEO, IMG) on upload. **Owner decides, 1 Jan.** Default: not accepted (JPEG and PNG
+   only). The Gateway has Pillow and could take GIF, BMP, WebP and convert.
 9. **The Gateway's own picture cache.** Pens are cheap to make again; a JPEG re-made per request is not. A small cache of
-   made pictures (by id, size, palette CRC) is suggested; its size is the Gateway's choice.
-10. **Telegram sign-up through the Gateway** (`ASK NAME`) needs Telegram's terms shown; the hint carries them. Decide
-    whether sign-up is offered at all or only sign-in to an existing account.
-11. **Plain text on the LAN** for a Telegram password and code (section 1). TLS is deferred; nothing in protocol 1 prevents a
-    later `STARTTLS` verb on a Falcon with TLS.OVL.
+   made pictures (by id, size, palette CRC) is suggested; its size is the Gateway's choice (no decision needed).
+10. **Telegram sign-up through the Gateway** (`ASK NAME`). **Owner decides, 1 Jan**, for the later version only: Telegram
+    sign-in and sign-up through the Gateway are not offered in 1.0 at all (section 1), and `ASK NAME` is not in 1.0. Default
+    for that later version: sign-in to an existing account only, sign-up not offered.
+11. **Plain text on the LAN: decided 24 Dec 2026.** Guideline 7.3 keeps the LAN trust model; but a Telegram phone number,
+    code and password in plain text go beyond what Signal's QR link needs, so Telegram sign-in is not offered in 1.0 until a
+    TLS or equivalent version exists (a later `STARTTLS` verb on a Falcon with TLS.OVL is one way; nothing in protocol 1
+    prevents it).
 12. **Licence of signal-cli and libsignal** (GPLv3, AGPLv3: a separate program on the Gateway); and Signal's Terms: not
     decided, as `GATEWAY-SIGNAL.md` says.

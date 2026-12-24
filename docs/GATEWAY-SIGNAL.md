@@ -18,13 +18,16 @@ own rule.
 
 ## 1. What Signal is in protocol 1
 
-`HELLO 1 signal <appver> <cnonce> <caps>` selects this backend; the pairing secret is the `chat` service's
+`HELLO 1 signal <appver> <cnonce> <caps>` selects this backend (**Signal is the first backend and the only one in 1.0**,
+decided 24 Dec 2026; Telegram comes through the Gateway later, PROTOCOL 1); the pairing secret is the `chat` service's
 (`sudo aera-gateway install chat --new-secret` makes a new one and ends every paired connection; the adapter keeps its
-copy as `SGSECRET`). `OK` carries `net=signal;caps=groups,photos,sendphotos,reply,receipts,note`. Ids are opaque
+copy as `SGSECRET`). **The network name `signal` is in both proofs** (decided 24 Dec 2026):
+`gproof = HMAC-SHA256(secret, "gw1:signal:" + cnonce + ":" + gnonce)` and
+`proof = HMAC-SHA256(secret, "at1:signal:" + gnonce + ":" + cnonce)`; the fixed test vectors are in PROTOCOL 3.2. `OK` carries `net=signal;caps=groups,photos,sendphotos,reply,receipts,note`. Ids are opaque
 (`c<n>` chats, decimal message ids from the Gateway's own store): **nothing of Signal's, no number, name or UUID, is
 ever an id.** Pictures follow the client's `picture=pens|jpeg` (PROTOCOL 8): **the Gateway makes pens for an ST or STE
 and a baseline JPEG for a Falcon or TT**, from what signal-cli saved. An upload (`PUT`) is the user's JPEG or PNG as it
-is; the Signal limit announced in `OK` is 1 MB until signal-cli's own is measured (PROTOCOL open point 6).
+is; the Signal limit announced in `OK` is 1 MB until signal-cli's own is measured (PROTOCOL 16, point 6: owner decides, 1 Jan; default 1 MB).
 
 ## 4. Sign-in: linking a device
 
@@ -197,7 +200,7 @@ against the release it ships and tells the hub what differs.
 `ecn_signal` ("signal", "Signal", caps GATEWAY, GROUPS, PHOTOS, SEND_PHOTOS, REPLY, READ_RECEIPTS) is the third entry in
 `src/net/nets.c`. Its sign-in steps, in the order it asks: `ECN_ASK_SERVER` (the Gateway's address, only when the setting
 `server` in `[SIGNAL]` and the kept `SGSERVER` are both missing), `ECN_ASK_TOKEN` (the pairing secret, kept as `SGSECRET`;
-asked again with a hint when it is malformed or the Gateway's proof does not match), then `ECN_ASK_QR` events (text: the
+asked again with a hint when it is malformed or the Gateway's proof does not match; the proofs carry the network name `signal`), then `ECN_ASK_QR` events (text: the
 `sgnl://` link, hint: the steps on the phone, seconds: its life) until `ECN_ASK_NONE`. The first `A UNLINKED` of a session
 asks the Gateway for a link by itself; after an `A OUT` or `A LINKFAIL` (an `ECN_EV_ERROR` alert) the core calls
 `sign_in(ECN_ASK_QR, "")` when the user asks to link again. Rows are `ECN_CHAT` with no guild or category (a flat list),
@@ -211,4 +214,5 @@ the host's `open`, which on the Atari waits for the connect (as Telegram's does)
 
 **What the unified protocol changes in it** (not made yet; PROTOCOL 14 lists them with the stand-in's): `HELLO`'s `caps`
 field, `PAL` and the pens form of `PIC` for an ST or STE, an 8 MB `PUT` cap, and the move of the wire code to
-`src/net/gateway/` shared with Telegram's adapter. The wire for everything else is as written here and in PROTOCOL.
+`src/net/gateway/` (shared with Telegram's adapter later, not in 1.0), and the network name in both proofs. Save photo
+as through the Gateway is Direct only in phase 1b, so the adapter has no `SAVE`. The wire for everything else is as written here and in PROTOCOL.
