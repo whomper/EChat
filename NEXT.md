@@ -370,10 +370,39 @@ history, send, reply, read marks, photos, errors, limits for a 4 MB machine, and
 [K]); `tests/standin/signal_standin.py` and its self-test (`make test-signal-standin`); the adapter `src/net/signal/`
 (`sg_net.c`, `sg_wire.c`, `sg_sha.c`: the third service, "signal", letter S), `host/signal/sglive.c` and `tests/signal/`
 (`make test-sg`; 25 scenarios in `make itest`). **Not decided, and nothing built on it:** Signal's Terms and the spare test
-account, which Pi or Linux box runs signal-cli, the Pi's packages (a JRE, the native libsignal). **Not done:** the window's
-part (the Settings page for the Gateway's address and secret, the service's row in the rail), the Hatari rigs, the Gateway's
-own side, a real Signal. A SHA-256 and HMAC for a 68000 (`sg_sha.c`) is the adapter's own until the hub says whether
-`common/` should have one.
+account, which Pi or Linux box runs signal-cli, the Pi's packages (a JRE, the native libsignal). **The window's part is built (24 Dec 2026, branch `signal-gw`, `ui/echat.c`, against the stand-in only):** the rail's letter
+S and the Service menu with Telegram + Signal and with all three (generic: a service's first letter, its colour from its
+place); a Settings > Signal page (the Gateway's address, `host` or `host:port`, 8880 by default, kept as `SERVER=` in
+`[SIGNAL]`; no Connect and no DSP, as Signal has no Direct; a service switched on with no address gets the alert that opens
+the page); the pairing secret in the Discord token dialog ("Sign in to Signal", "The Gateway's pairing secret (shown once
+when the Gateway was installed):", a Secret field); the link dialog as Telegram's QR dialog (the same code, drawn again in
+place on each fresh code, the countdown, a Cancel button and no phone-number button); the alerts below; Signal's rows are the
+generic flat list (unread badges, reply, send, photo send and view are the generic code: no Signal drawing). Options >
+Account... asks for a new code of a signed-out Signal and signs it out with its own alert. The rig:
+`tests/hatari/window/standin_rig.py WORK --signal MACHINE` (three scenarios: the link with the QR read back and
+refreshed, then the list; Telegram + Discord + Signal with a chat, a photo viewed and sent, a pushed message, the
+phone-silence alert and the unlink alert; Signal alone with a failed link). **Proposed words, the owner to confirm**
+(none of these are decided; `[ ]` are buttons, `|` a line break):
+- Link dialog: title `Link EChat to Signal`; `On your phone open Signal, then Settings > Linked devices,` / `choose Link new device and scan this code.`; `A new code in 0:42`; `[ Cancel ]`.
+- Pairing secret dialog: title `Sign in to Signal`; `The Gateway's pairing secret (shown once` / `when the Gateway was installed):`; `Secret`; `[ Cancel ] [ Sign in ]`; asked again with the adapter's `The Gateway does not accept that secret` or `That is not a pairing secret: 16 letters and digits`.
+- No address: `Signal needs your Gateway's|address: its host, or|host:port (8880 if no port).` `[Settings...| Cancel ]`; a wrong address in Settings: `The Gateway's address is a|host name or number, with|:port if it is not 8880.`; the status `No Gateway address`.
+- Unlinked: `EChat was unlinked from Signal|(on the phone or by the|Gateway). Link again?` `[ Link | Not now ]`; after 30 days of the phone's silence: `The phone was not opened for|30 days, so Signal unlinked|EChat. Link again?` `[ Link | Not now ]`.
+- Link failed: `The code ran out before it was|scanned.|Get a new code?`; `The phone refused to link|EChat. Get a new code?`; `The phone has too many linked|devices: remove one in Signal,|Settings > Linked devices.|Then get a new code?`; `Linking to Signal failed.|Get a new code?`; each `[New code| Cancel ]`.
+- The phone's silence (Gateway `H offline N`): status bar `The phone was not opened for N days` (back to `Signed in` on `Phone seen again`); from 25 days an alert `The phone has not been opened|for N days. Signal will|unlink EChat soon. Open|Signal on the phone.` `[ OK ]`.
+- Gateway: `The Gateway does not answer.|Is it running, and is its|address right?` `[Settings...| OK ]`; `The Gateway has locked this|address out for a while.|Try again in a few minutes.`; the adapter's own other words (`This Gateway speaks another version...`, `The link to the Gateway was lost...`, send failures) in the generic alert.
+- Sign out: `Sign out of Signal?|The Gateway forgets this|account and its messages.|Remove EChat in Signal,|Linked devices, on the phone.` `[Sign out|Cancel]`.
+The window tells these apart from the adapter's `ECN_EV_ERROR` code and, where it has one code for several (the link's
+failures, 0), its first words: **a fault in that**: the adapter should give each its own code. The user guide has a Signal section
+(its Terms paragraph is a placeholder: the Terms line is the owner's to settle). **Results (24 Dec 2026, stand-ins only):** `standin_rig.py WORK --signal MACHINE` (63 checks) passes on Falcon-4, Falcon-4:256, TT:mono
+and TT:ttmed; the Telegram-only window and the Telegram + Discord window (`--discord`) match 0.8's screens pixel for pixel
+except the clock times in the list and bubbles, the Settings page (a third tick and a Signal tab) and two timing-dependent
+shots; the Telegram-only rig passed on TT:mono and, on Falcon-4, at the second try (the first two died at the sign-in
+dialogs' typing, a known flake of the rig's keyboard, once in the base too). Speed rows against 0.8's (Falcon-4:16, Falcon-4:256,
+TT:mono): none newly over on Falcon-4:16 or TT:mono (every row within 10 ms of 0.8's); on Falcon-4:256 one: "the list scrolled a
+line" 55 ms against 40 to 45 (limit 50), twice, a path this work doesn't touch (a guess: a buffer's alignment moved by the
+bigger program); that machine's other rows are equal to 0.8's, most of them over their limits there already. **Not done:** a way to enter a new pairing
+secret from Settings (the adapter asks only when none is kept or the Gateway refuses it), the Gateway's own side, a real Signal,
+the owner's confirmation of the words.
 
 ## Planned: Signal, evaluated first (decided 18 Dec 2026; superseded 24 Dec 2026 by the Gateway-first decision above)
 
