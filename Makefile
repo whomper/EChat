@@ -158,21 +158,36 @@ $(B)/itest_live: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC
 	$(CC) $(SAN) -DTG_STANDIN $(HOSTINC) $(DC_INC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 # integration tests against local servers: the adapter and the stand-in DC, both transports
-itest: $(B)/itest_live $(B)/dclive
+itest: $(B)/itest_live $(B)/dclive $(B)/sglive
 	python3 tests/standin/itest.py $(B)/itest_live
 	python3 tests/discord/run.py $(B)/dclive
+	python3 tests/signal/run.py $(B)/sglive
 
 # ---- Discord: the adapter on the build machine, common's conn.c, http.c and ws.c over plain sockets (no TLS) ----
 DC = src/net/discord
-DC_SRC = $(DC)/dc_net.c $(DC)/dc_msg.c $(DC)/dc_rest.c $(DC)/dc_zlib.c $(DC)/dc_perm.c host/discord/hostplat.c \
+SG = src/net/signal
+SG_SRC = $(SG)/sg_net.c $(SG)/sg_wire.c $(SG)/sg_sha.c
+DC_SRC = $(SG_SRC) $(DC)/dc_net.c $(DC)/dc_msg.c $(DC)/dc_rest.c $(DC)/dc_zlib.c $(DC)/dc_perm.c host/discord/hostplat.c \
          $(COMMON)/src/ws.c $(COMMON)/src/conn.c $(COMMON)/src/tls_none.c $(COMMON)/src/http.c $(COMMON)/src/json.c \
          $(COMMON)/src/charset.c
 DC_INC = -I$(COMMON)/tests/connslice/stub -I$(DC)
-DC_HDR = $(wildcard $(DC)/*.h) $(COMMON)/src/ws.h $(COMMON)/src/json.h src/net/net.h
+DC_HDR = $(wildcard $(DC)/*.h $(SG)/*.h) $(COMMON)/src/ws.h $(COMMON)/src/json.h src/net/net.h
 
 # the adapter driven through net.h against tests/standin/discord_standin.py (tests/discord/run.py starts it)
 $(B)/dclive: host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(DC_HDR) $(B)/libbear.a | $(B)
 	$(CC) $(SAN) -Wno-unused-parameter $(HOSTINC) $(DC_INC) -o $@ host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
+
+# the Signal adapter's helpers (SHA-256 and HMAC, the lines and escapes, the pairing secret as typed)
+$(B)/test_sg: tests/signal/test_sg.c $(SG)/sg_wire.c $(SG)/sg_sha.c $(SG)/sg.h | $(B)
+	$(CC) $(SAN) $(HOSTINC) -o $@ tests/signal/test_sg.c $(SG)/sg_wire.c $(SG)/sg_sha.c
+
+test-sg: $(B)/test_sg
+	python3 -I tests/signal/vec.py > $(B)/sgvec.txt
+	$(B)/test_sg $(B)/sgvec.txt
+
+# the adapter driven through net.h against tests/standin/signal_standin.py (tests/signal/run.py starts it)
+$(B)/sglive: host/signal/sglive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(DC_HDR) $(B)/libbear.a | $(B)
+	$(CC) $(SAN) -Wno-unused-parameter $(HOSTINC) $(DC_INC) -o $@ host/signal/sglive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 # the message reader and the rest of what needs no network
 $(B)/test_dc: tests/discord/test_dc.c $(DC)/dc_msg.c $(DC)/dc_perm.c $(COMMON)/src/json.c $(COMMON)/src/charset.c $(COMMON)/src/util.c $(DC_HDR) | $(B)
@@ -212,7 +227,7 @@ test-discord-standin:
 test-signal-standin:
 	python3 -I tests/standin/test_signal_standin.py
 
-test: test-net test-tl test-mtp test-log test-discord-standin test-signal-standin test-dc
+test: test-net test-tl test-mtp test-log test-discord-standin test-signal-standin test-dc test-sg
 
 # the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
 # (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
@@ -230,4 +245,4 @@ clean:
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari firebee itest test test-dc test-discord-standin test-signal-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari firebee itest test test-dc test-sg test-discord-standin test-signal-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE

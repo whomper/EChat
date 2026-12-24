@@ -21,6 +21,7 @@ COMMON  ?= ../common
 O       := ../build/atari
 TG      := ../src/net/telegram
 DC      := ../src/net/discord
+SG      := ../src/net/signal
 CFLAGS  := -m68000 -Os -fomit-frame-pointer -ffreestanding -fno-builtin -ffunction-sections -fdata-sections \
            -fno-pic -fno-pie -fno-tree-loop-distribute-patterns -fno-store-merging -fdisable-tree-bswap \
            -fno-asynchronous-unwind-tables -Wall -Wno-pointer-sign -DECHAT_TOS \
@@ -36,7 +37,7 @@ LDFLAGS := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(COMMON)/
 
 # the network core: the networks, Telegram's adapter and MTProto
 NET     := nets tg_net tg_chats tg_srp tg_thumb tg_link mtp mtp_keys mtp_pq mtp_pq_nw tl tl_gen \
-           dc_net dc_msg dc_rest dc_zlib dc_perm ws http json charset
+           dc_net dc_msg dc_rest dc_zlib dc_perm sg_net sg_wire sg_sha ws http json charset
 # the Atari's: the host for the networks, files, TCP, TLS.OVL
 ATARI   := echat_host plat_tos libc tos net_tos sting tls_ovl ovl conn util secret ctime futil bigbuf inflate ll64
 OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI)))
@@ -48,7 +49,7 @@ UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox icon
            pic jpegdc tjpgd scrfmt scrpens pic_ovl dspjpeg bell progbar statbar
 PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version.o \
            $(addsuffix .o,$(NET) $(ATARI) $(UI)) coro_s.o bell_snd.o)
-HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(DC)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
+HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(DC)/*.h $(SG)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
            $(COMMON)/src/*.h $(COMMON)/ui/*.h ../ui/*.h)
 
 all: $(O)/ECHAT.PRG $(O)/TGNET.TOS $(O)/ECHATT.PRG
@@ -139,6 +140,9 @@ $(O)/mtp.o $(O)/st/mtp.o: CFLAGS += -DMTP_PQ_NW
 # pq_begin takes it where echat_host.c's mc_pq_nowide says so)
 $(O)/mtp_pq_nw.o: $(TG)/mtp_pq.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -m68060 -DMTP_PQ_NW -c -o $@ $<
+$(O)/%.o: $(SG)/%.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
 $(O)/%.o: $(DC)/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/%.o: $(TG)/%.c $(HDRS) | $(O)

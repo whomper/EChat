@@ -7,10 +7,12 @@
 
 extern const ECN_NET ecn_telegram;	/* src/net/telegram/tg_net.c */
 extern const ECN_NET ecn_discord;	/* src/net/discord/dc_net.c */
+extern const ECN_NET ecn_signal;	/* src/net/signal/sg_net.c: through the Gateway */
 
 const ECN_NET *const ecn_nets[] = {
 	&ecn_telegram,
 	&ecn_discord,
+	&ecn_signal,
 	0
 };
 
