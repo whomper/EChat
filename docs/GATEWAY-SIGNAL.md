@@ -58,7 +58,7 @@ Gateway S  Loading contacts...               (then rows are available to LIST)
 - **`SIGNOUT`** (Atari) makes the Gateway forget the account: it removes the linked device's local data and its message
   store, then `A OUT signout`. The entry in the phone's "Linked devices" stays until the user removes it on the phone (the
   Gateway's `S` after `SIGNOUT` says so). [K] signal-cli has `removeDevice`, which removes *another* device; a linked device
-  cannot remove itself from the phone's list, so the Gateway just deletes its local data.
+  cannot remove itself from the phone's list, so the Gateway just deletes its local data. It does so with `deleteLocalAccountData` over JSON-RPC [unverified until a real account].
 - **`A OUT <reason>`:** `unlinked` (removed on the phone: signal-cli's receive loop fails with an authorization error
   [K]), `expired` (the phone was not online for 30 days and Signal dropped the device [K]), `signout`. The Atari then
   shows "Signed out"; the Gateway sends `A UNLINKED` after an `OUT` that is not `signout`, so the Atari knows it may ask
@@ -156,22 +156,25 @@ SEND:<tag> Signal asks for a pause` and `Z <seconds>` (its `retryAfter` [K], els
 
 ## 12. Assumptions about signal-cli [K], for the Gateway to check
 
-Every item is from memory of signal-cli's documentation and source, not verified here. The Gateway session checks each one
+Every item is from memory of signal-cli's documentation and source, not verified here. **Unverified until a real account** (the
+Gateway's tests passed against a stand-in, not against signal-cli) are six behaviours: `finishLink`'s number (item 2),
+`listGroups` detailed (3), `deleteLocalAccountData` over JSON-RPC (sign-out, section 5), the `receive` shape (1, 5), data-URI
+attachments in `send` (4) and `sendReceipt`'s list recipient (7). The Gateway session checks each one
 against the release it ships and tells the hub what differs.
 
 1. **A daemon.** `signal-cli daemon` offers JSON-RPC 2.0 over a Unix socket (`--socket`), a local TCP port (`--tcp`) or HTTP
    (`--http`), one JSON object a line on the sockets; and `signal-cli jsonRpc` over stdin and stdout. The D-Bus interface
    (`--dbus`) is the older one. This spec assumes the **JSON-RPC daemon on a Unix socket** and that incoming messages
-   arrive as notifications `{"method":"receive","params":{"envelope":{...}}}`.
+   arrive as notifications `{"method":"receive","params":{"envelope":{...}}}` [the shape: unverified until a real account].
 2. **Linking:** JSON-RPC `startLink` returns `deviceLinkUri` (`sgnl://linkdevice?uuid=...&pub_key=...`), and `finishLink`
-   (with the URI and a device name) blocks until the phone has scanned it and then gives the account; both exist in
+   (with the URI and a device name) blocks until the phone has scanned it and then gives the account [unverified until a real account: its number]; both exist in
    0.13.x and later [K: check the release]. If they do not, the CLI's `signal-cli link -n EChat` prints the URI on its
    first line and ends when linked: the Gateway runs it as a child process, reads its first line and its exit status. The
    URI's life, and whether a second `startLink` replaces the first, are to be measured (the spec's 60 s is [E]).
-3. **`listContacts`, `listGroups`** (with `-d` for details) give the fields named in 5. Whether a contact's *muted* and
+3. **`listContacts`, `listGroups`** (with `-d` for details; [unverified until a real account: detailed]) give the fields named in 5. Whether a contact's *muted* and
    *pinned* state or its nickname is exposed is unknown; the spec makes both optional.
 4. **`send`** takes `recipient` (a number or uuid) or `groupId`, `message`, `attachment` (a list of file paths, or data
-   URIs), and the quote fields `quoteTimestamp`, `quoteAuthor`, `quoteMessage`; it returns a timestamp (ms) that
+   URIs [data URIs: unverified until a real account]), and the quote fields `quoteTimestamp`, `quoteAuthor`, `quoteMessage`; it returns a timestamp (ms) that
    identifies the message, and per-recipient results with a type such as `SUCCESS`, `UNREGISTERED_FAILURE`,
    `NETWORK_FAILURE`, `IDENTITY_FAILURE`, `RATE_LIMIT_FAILURE`.
 5. **Incoming messages** are an `envelope` with `sourceUuid`, `sourceName`, `sourceDevice`, `timestamp` and one of
@@ -182,7 +185,7 @@ against the release it ships and tells the hub what differs.
    `syncMessage.sentMessage`: the Gateway stores them as outgoing.
 6. **Attachments** are saved by signal-cli when received (`--ignore-attachments` off) under its data folder; a message
    names one by `id`. `getAttachment` exists over JSON-RPC in recent versions.
-7. **Read marks:** `sendReceipt` (recipient, `targetTimestamp`, `type`: `read` or `viewed`); there is no `sendReadReceipt`.
+7. **Read marks:** `sendReceipt` (recipient [a list: unverified until a real account], `targetTimestamp`, `type`: `read` or `viewed`); there is no `sendReadReceipt`.
    Whether `sendReceipt` also clears the badge on the phone (a read sync) is unverified.
 8. **A message's identity** in Signal is the pair (author, timestamp in ms). The Gateway's row ids map to it.
 9. **A linked device gets no history**, only contacts and groups (`sendSyncRequest` asks the phone for them), and is

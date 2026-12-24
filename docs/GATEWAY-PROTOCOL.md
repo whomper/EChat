@@ -203,6 +203,8 @@ limits (sections 9, 10) and `extras`, a `key=value;...` field like the client's:
 (a comma list of what the backend can do, section 12 below, named like `ECN_CAP_`: `groups`, `photos`, `sendphotos`,
 `reply`, `receipts`, `online`, plus `save` and `note`), `td=<TDLib version>` for Telegram. The adapter reads the limits it
 knows and ignores the rest; its own `caps` come from `ECN_NET`, so the program's menus do not wait for the Gateway.
+The Signal backend always sends the 7th field, `net=signal;caps=groups,photos,sendphotos,reply,receipts,note;gw=<VER>` (as
+built and tested in 1.0); the adapter may ignore it.
 
 `PING` (A) is answered `p`. The Atari sends `PING` after 20 s without a line to send; the Gateway closes after 90 s of
 silence; the Atari counts the link dead after 45 s without any line from the Gateway and reconnects (back-off 1, 2, 4,
@@ -338,7 +340,7 @@ G  E  0  3                            E <offset> <rows sent>
   colon. Unknown flag letters are ignored.
 - **Flat list**, newest activity first, pinned first (Telegram's main list, order as TDLib gives it; archive not shown;
   Signal: contacts and groups, section 5 of `GATEWAY-SIGNAL.md`). At most **200 rows** are ever listed (the Atari's
-  memory); `L`'s total says how many exist. `LIST <offset> <n>`, `n` at most 50, at most one `LIST` every 2 s.
+  memory); `L`'s total says how many exist. `LIST <offset> <n>`, `n` at most 50, at most one `LIST` every 2 s (sooner: `X 429 LIST`).
 - **A row changed** is sent at any time as another `I` (a new message moved it up, a read lowered `unread`, a rename).
   This is also the new-message notice for a chat that is not open: the core tells from `unread` and `preview` and
   from the `M` flag. DESIGN 4.3's `N` and `U` lines are gone (section 13).
@@ -411,7 +413,8 @@ A  READ  c12  8850                                    READ <chat> <up to message
   `X <code> SEND:<tag> <words>`. Nothing is shown as sent before the `M`. It comes within 30 s, else
   `X 504 SEND:<tag> ...` (the message may or may not have gone, and the text says so). Telegram: the `M` follows
   `updateMessageSendSucceeded` and carries the **final** id; `updateMessageSendFailed` is the `X`.
-- Text at most `OK`'s max text and not empty (`X 413`, `X 400`); a chat the account may not write in `X 403`.
+- Text at most `OK`'s max text and not empty (`X 413`, `X 400`); a chat the account may not write in `X 403`. A message sent
+  from the phone arrives as an outgoing `M` (flag `o`) without the `r` flag.
 - `READ <chat> <id>`: the user has read the chat up to that message. Telegram: `viewMessages` with `force_read` for the
   ids; Signal: read receipts to the senders (`GATEWAY-SIGNAL.md` 6.4). The Gateway answers with the changed `I` row (unread
   lowered). EChat calls it when the user reads, never when a chat is only listed, so receipts are honest.
@@ -474,7 +477,7 @@ the DSP path decodes) that fits `max WxH` (never beyond `maxpic`) and at most `m
 and sends it. A source that already is such a JPEG and fits is passed through unchanged; anything else is re-made
 (Pillow `progressive=False`). Limits are `OK`'s max photo bytes and the request's: 32 KB for the small one in a chat
 (320x240), 192 KB for the big one (640x400). A picture it cannot make (a video, a deleted file, a format it cannot read):
-`P` with `0x0`, a `why` (at most 60 bytes, the failure text the user sees) and bytes 0, no block. Answers come in the
+`P` with `0x0` (a `PIC` for a picture with no stored attachment is answered so, with the text "The picture is no longer on the Gateway"), a `why` (at most 60 bytes, the failure text the user sees) and bytes 0, no block. Answers come in the
 order asked; at most two `PIC` wait at the Gateway. Only `P` rows (kind `P`) are asked for.
 
 ### 8.3 Pens down (`picture=pens`)
@@ -497,7 +500,9 @@ G  K    need  c12  8845                        the palette is not the one named:
   is 21.6 KB, at 2 bits 10.8 KB: DESIGN 3½'s figures). The Gateway runs `aerapens` (`common/tools/pens`, built from `pens/`
   by `install chat` if `web` has not) with the **TJpgDec edition** (`'t'`: EWEBST.PRG's decoder, the pens the ST would
   make byte for byte) and Pillow in front of it for a source aerapens takes badly (a WebP). A source `aerapens` refuses
-  (exit 2) is the `P ... 0x0` answer with its reason.
+  (exit 2) is the `P ... 0x0` answer with its reason. **Where `aerapens` is not installed** (the Gateway has it only where its
+  `web` package is installed; open point 13) an ST or STE gets text only, and every `PIC` is answered `P ... 0x0` with a
+  `why` that says pictures for this screen are not available on the Gateway.
 - **`P`'s block is the `EWPN` pens file as `aerapens` writes it** (a 20-byte header: form, bits a pen, flags, `N-1`, width,
   height, the picture's own width and height, the colours' CRC, then rows of whole bytes, high bits first). The
   program's picture code takes it as it takes EWeb's; the adapter hands it to the core with the event marked as pens
@@ -526,6 +531,11 @@ point 6) and gives it to the network: Telegram `sendMessage` with `inputMessageP
 Gateway shrinks a picture over TDLib's width plus height of 10000); Signal `send` with the file as an attachment. The
 answer is as for `SEND`: an `M` with the tag, or `X`. A half-sent `PUT` for 30 s is `X 408` and the Gateway drops the
 half block; a `PUT` cannot be stopped except by closing the connection.
+
+**Errors of a `PUT`, as the Gateway builds them (1.0).** A `PUT` over `OK`'s max PUT bytes, under 1, or malformed is answered
+`X 413` or `X 400 PUT:<tag>`, and the Gateway then **closes the connection**: it will not read a block it cannot size. The
+adapter reconnects as it does after `Esc`. A `PUT` that is not JPEG or PNG gets `X 415 PUT:<tag>`: the block is read to its
+end and the connection stays.
 
 ## 9. Limits (for a 4 MB machine)
 
@@ -701,7 +711,7 @@ Signal network is unchanged except for:
 
 ## 16. Open points for the hub
 
-Decided 24 Dec 2026 by the hub: points 1, 3, 4 and 9 (security, see 10 and 11). Points 2, 5, 6, 7, 8 and 10 are **owner
+Decided 24 Dec 2026 by the hub: points 1, 3, 4 and 9 (security, see 10 and 11). Points 2, 5, 6, 7, 8, 10 and 13 are **owner
 decides, 1 Jan**; each states the default this document uses, and nothing is built ahead of the decision.
 
 1. **Which backend first: decided 24 Dec 2026. Signal first;** Telegram comes through the Gateway later, with a TLS or
@@ -732,3 +742,7 @@ decides, 1 Jan**; each states the default this document uses, and nothing is bui
     prevents it).
 12. **Licence of signal-cli and libsignal** (GPLv3, AGPLv3: a separate program on the Gateway); and Signal's Terms: not
     decided, as `GATEWAY-SIGNAL.md` says.
+13. **`aerapens` on the Gateway** (ST pictures). **Owner decides, 1 Jan.** An ST or STE needs `aerapens`, which the Gateway has
+    only where its `web` package is installed; whether the standalone packages are installed on the Gateway box is the
+    owner's decision. Default: not built ahead; without `aerapens` an ST gets text only and the `PIC` answer says so (8.3).
+    A Falcon or TT (`picture=jpeg`) is not affected.
