@@ -158,7 +158,7 @@ SEND:<tag> Signal asks for a pause` and `Z <seconds>` (its `retryAfter` [K], els
 
 Every item is from memory of signal-cli's documentation and source, not verified here. **Unverified until a real account** (the
 Gateway's tests passed against a stand-in, not against signal-cli) are six behaviours: `finishLink`'s number (item 2),
-`listGroups` detailed (3), `deleteLocalAccountData` over JSON-RPC (sign-out, section 5), the `receive` shape (1, 5), data-URI
+`listGroups` detailed (3), `deleteLocalAccountData` over JSON-RPC (sign-out, section 4), the `receive` shape (1, 5), data-URI
 attachments in `send` (4) and `sendReceipt`'s list recipient (7). The Gateway session checks each one
 against the release it ships and tells the hub what differs.
 
