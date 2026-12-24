@@ -400,7 +400,10 @@ against the release it ships and tells the hub what differs.
 asked again with a hint when it is malformed or the Gateway's proof does not match), then `ECN_ASK_QR` events (text: the
 `sgnl://` link, hint: the steps on the phone, seconds: its life) until `ECN_ASK_NONE`. The first `A UNLINKED` of a session
 asks the Gateway for a link by itself; after an `A OUT` or `A LINKFAIL` (an `ECN_EV_ERROR` alert) the core calls
-`sign_in(ECN_ASK_QR, "")` when the user asks to link again. Rows are `ECN_CHAT` with no guild or category (a flat list),
+`sign_in(ECN_ASK_QR, "")` when the user asks to link again.
+The failures of a link and of the connection are told apart by the `ECN_EV_ERROR` code, never by the words (`net.h`,
+`ECN_ERR_...`): 401 unlinked on the phone, 423 locked out, 901 expired (30 days), 902 the code not scanned in time,
+903 the phone refused, 904 the phone's device limit, 905 any other reason, 906 the Gateway does not answer. Rows are `ECN_CHAT` with no guild or category (a flat list),
 groups `ECN_CHAT_GROUP`, read-only groups `ECN_CHAT_READONLY`. Events: `A READY` is `ECN_ASK_NONE` after `Online`;
 `L`/`I` are chat rows; `M` a message; `G` an `ECN_EV_PAGE`; `D`, `R`, `Q` are `ECN_EV_DELETED`, `ECN_EV_READ`, `ECN_EV_GONE`;
 `Z` `ECN_EV_WAIT`; `X` an `ECN_EV_ERROR` (or a photo's failure for `PIC`); `H` and `S` status lines. Settings read through

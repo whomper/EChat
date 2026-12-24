@@ -629,12 +629,29 @@ static void sc_linkfail(void)
 	start();
 	check(pump(4000, p_error, 0), "the link failed: an alert");
 	check(error_with(0, "refused") != 0, "its words (the phone refused)");
+	check(error_with(0, "refused") && error_with(0, "refused")->code == ECN_ERR_LINK_REFUSED, "its own code (the phone refused)");
 	check(net->list(ac, 0, 50) == ECN_E_NOTYET, "no list while not linked");
 	mark = nrec;
 	check(net->sign_in(ac, ECN_ASK_QR, "") == ECN_OK, "sign_in(ECN_ASK_QR) asks for a new link");
 	check(pump(3000, p_qr1, mark), "and a new QR comes");
 	finish();
 }
+
+/* each reason the Gateway gives for a failed link has its own code (the window tells them apart by it) */
+static void linkfail_code(const char *words, int code)
+{
+	REC *e;
+	h_save("SGSECRET", "ABCDEFGHJKMNPQRS", 16);
+	start();
+	check(pump(4000, p_error, 0), "the link failed: an alert");
+	e = error_with(0, words);
+	check(e != 0, "its words");
+	check(e && e->code == code, "its own code");
+	finish();
+}
+static void sc_linkfail_timeout(void) { linkfail_code("not scanned", ECN_ERR_LINK_TIMEOUT); }
+static void sc_linkfail_limit(void) { linkfail_code("too many", ECN_ERR_LINK_LIMIT); }
+static void sc_linkfail_other(void) { linkfail_code("could not start", ECN_ERR_LINK_FAILED); }
 
 static void sc_push(void)
 {
@@ -662,6 +679,7 @@ static void sc_unlink(void)
 	mark = nrec;
 	check(pump(4000, p_error, mark), "unlinked on the phone: an alert");
 	check(error_with(mark, "unlinked") != 0, "its words");
+	check(error_with(mark, "unlinked") && error_with(mark, "unlinked")->code == ECN_ERR_UNLINKED, "its code (unlinked)");
 	check(net->list(ac, 0, 50) == ECN_E_NOTYET, "no list now");
 	check(net->sign_in(ac, ECN_ASK_QR, "") == ECN_OK, "a new link can be asked for");
 	finish();
@@ -674,6 +692,7 @@ static void sc_expire(void)
 	mark = nrec;
 	check(pump(4000, p_error, mark), "expired: an alert");
 	check(error_with(mark, "30 days") != 0, "its words (30 days)");
+	check(error_with(mark, "30 days") && error_with(mark, "30 days")->code == ECN_ERR_EXPIRED, "its own code (expired)");
 	finish();
 }
 
@@ -782,6 +801,7 @@ static void sc_down(void)
 	start();
 	pump(2000, 0, 0);
 	check(count_type(0, ECN_EV_ERROR) == 1 && error_with(0, "does not answer"), "no Gateway: one alert, said once");
+	check(error_with(0, "does not answer") && error_with(0, "does not answer")->code == ECN_ERR_NOANSWER, "its own code (no answer)");
 	check(count_status(0, "Offline") >= 1, "the status says Offline");
 	check(strstr(logbuf, "again in 100 ms") && strstr(logbuf, "again in 200 ms") && strstr(logbuf, "again in 400 ms"),
 	      "retried with a doubling wait (100, 200, 400 ms here)");
@@ -920,6 +940,7 @@ typedef struct { const char *name; void (*fn)(void); const char *settings; } SC;
 static const SC scenarios[] = {
 	{ "list", sc_list, "" }, { "history", sc_history, "" }, { "photo", sc_photo, "" }, { "photofail", sc_photofail, "" },
 	{ "send", sc_send, "" }, { "sendphoto", sc_sendphoto, "" }, { "link", sc_link, "" }, { "linkfail", sc_linkfail, "" },
+	{ "linkfail_timeout", sc_linkfail_timeout, "" }, { "linkfail_limit", sc_linkfail_limit, "" }, { "linkfail_other", sc_linkfail_other, "" },
 	{ "push", sc_push, "" }, { "unlink", sc_unlink, "" }, { "expire", sc_expire, "" }, { "offline", sc_offline, "" },
 	{ "secret", sc_secret, "" }, { "badproof", sc_badproof, "" }, { "lockout", sc_lockout2, "" },
 	{ "askserver", sc_askserver, "" }, { "reconnect", sc_reconnect, "" }, { "dropfirst", sc_dropfirst2, "" },

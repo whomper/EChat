@@ -6782,9 +6782,9 @@ static void secret_ready(void);
 static void svc_keys_load(short i);
 static const char *svc_keys_file(short i);
 
-/* the link's trouble of a linked service (Signal: DESIGN 16), told from the adapter's events (its codes, and its
-   words where it has one code for several: src/net/signal/sg_net.c) as the family's alerts, shown after the turn
-   (a dialog may be up: its QR code closes first). All words are proposed, the owner's to confirm (NEXT.md) */
+/* the link's trouble of a linked service (Signal: DESIGN 16), told from the adapter's events (its codes, ECN_ERR_...
+   in net.h) as the family's alerts, shown after the turn (a dialog may be up: its QR code closes first). All words
+   are proposed, the owner's to confirm (NEXT.md) */
 enum { LA_NONE, LA_UNLINKED, LA_EXPIRED, LA_TIMEOUT, LA_REFUSED, LA_LIMIT, LA_FAILED, LA_NOANSWER, LA_LOCKED, LA_PHONE };
 static short link_due, link_svc = -1, link_days;
 static void svc_drop_chats(short i);
@@ -6792,22 +6792,31 @@ static void svc_drop_chats(short i);
 static short link_error(short i, const ECN_EVENT *ev)
 {
 	short k = LA_NONE;
-	const char *t = ev->text;
-	if (ev->code == 401)
-		k = !strncmp(t, "Your phone was not online", 25) ? LA_EXPIRED : LA_UNLINKED;
-	else if (ev->code == 423)
+	switch (ev->code) {
+	case ECN_ERR_UNLINKED:
+		k = LA_UNLINKED;
+		break;
+	case ECN_ERR_EXPIRED:
+		k = LA_EXPIRED;
+		break;
+	case ECN_ERR_LOCKED:
 		k = LA_LOCKED;
-	else if (ev->code == 0) {
-		if (!strncmp(t, "The code was not scanned", 24))
-			k = LA_TIMEOUT;
-		else if (!strncmp(t, "The phone refused", 17))
-			k = LA_REFUSED;
-		else if (!strncmp(t, "The phone has too many", 22))
-			k = LA_LIMIT;
-		else if (!strncmp(t, "Signal could not start", 22))
-			k = LA_FAILED;
-		else if (!strncmp(t, "The Gateway does not answer", 27))
-			k = LA_NOANSWER;
+		break;
+	case ECN_ERR_LINK_TIMEOUT:
+		k = LA_TIMEOUT;
+		break;
+	case ECN_ERR_LINK_REFUSED:
+		k = LA_REFUSED;
+		break;
+	case ECN_ERR_LINK_LIMIT:
+		k = LA_LIMIT;
+		break;
+	case ECN_ERR_LINK_FAILED:
+		k = LA_FAILED;
+		break;
+	case ECN_ERR_NOANSWER:
+		k = LA_NOANSWER;
+		break;
 	}
 	if (k == LA_NONE)
 		return 0;

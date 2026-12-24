@@ -289,7 +289,7 @@ static void connect_now(ECN *n)
 	if (n->fd < 0) {
 		if (!n->first_fail_said) {
 			n->first_fail_said = 1;
-			say(n, ECN_EV_ERROR, "The Gateway does not answer. Is it running, and is its address right?", 0);
+			say(n, ECN_EV_ERROR, "The Gateway does not answer. Is it running, and is its address right?", ECN_ERR_NOANSWER);
 		}
 		drop(n, "no connection", 1);
 		return;
@@ -484,7 +484,7 @@ static void on_auth_x(ECN *n, long code, const char *text)
 		drop(n, "refused", 0);
 		ask_secret(n, "The Gateway does not accept that secret");
 	} else if (code == 423) {
-		say(n, ECN_EV_ERROR, text[0] ? text : "The Gateway has locked this address out for a while.", (int)code);
+		say(n, ECN_EV_ERROR, text[0] ? text : "The Gateway has locked this address out for a while.", ECN_ERR_LOCKED);
 		drop(n, "locked", 60000);
 	} else {
 		say(n, ECN_EV_ERROR, text, (int)code);
@@ -580,14 +580,20 @@ static void on_a(ECN *n, char **f, int nf)
 		else
 			say(n, ECN_EV_ERROR, !strcmp(why, "expired") ?
 			    "Your phone was not online for 30 days, so Signal removed this device. Link it again to use Signal here." :
-			    "This device was unlinked on your phone. Link it again to use Signal here.", 401);
+			    "This device was unlinked on your phone. Link it again to use Signal here.",
+			    !strcmp(why, "expired") ? ECN_ERR_EXPIRED : ECN_ERR_UNLINKED);
 	} else if (!strcmp(s, "LINKFAIL")) {
 		const char *why = has(nf, 3) ? f[2] : "";
 		n->link = L_UNLINKED;
 		n->manual_link = 1;
-		say(n, ECN_EV_ERROR, !strcmp(why, "timeout") ? "The code was not scanned in time." :
-		    !strcmp(why, "refused") ? "The phone refused to link." :
-		    !strcmp(why, "limit") ? "The phone has too many linked devices." : "Signal could not start linking.", 0);
+		if (!strcmp(why, "timeout"))
+			say(n, ECN_EV_ERROR, "The code was not scanned in time.", ECN_ERR_LINK_TIMEOUT);
+		else if (!strcmp(why, "refused"))
+			say(n, ECN_EV_ERROR, "The phone refused to link.", ECN_ERR_LINK_REFUSED);
+		else if (!strcmp(why, "limit"))
+			say(n, ECN_EV_ERROR, "The phone has too many linked devices.", ECN_ERR_LINK_LIMIT);
+		else
+			say(n, ECN_EV_ERROR, "Signal could not start linking.", ECN_ERR_LINK_FAILED);
 	}
 }
 

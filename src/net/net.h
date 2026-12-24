@@ -125,6 +125,19 @@ enum {
 enum { ECN_LINK_CHAT = 1, ECN_LINK_INVITE, ECN_LINK_NONE };
 enum { ECN_PAGE_NEWEST, ECN_PAGE_OLDER, ECN_PAGE_NEWER };
 
+/* ECN_EV_ERROR's codes that a window tells apart without reading the words (a Gateway-linked network's link, DESIGN 16).
+   401 and 423 are the Gateway's own (unlinked on the phone; locked out); the rest are the adapter's, above 900 so that
+   no code the Gateway passes on (HTTP-like, GATEWAY-SIGNAL 6) can meet them. Any other error has its words alone */
+enum {
+	ECN_ERR_UNLINKED = 401, ECN_ERR_LOCKED = 423,
+	ECN_ERR_EXPIRED = 901,		/* the phone was not online for 30 days: the Gateway dropped the device */
+	ECN_ERR_LINK_TIMEOUT = 902,	/* the QR code was not scanned in time */
+	ECN_ERR_LINK_REFUSED = 903,	/* the phone refused the link */
+	ECN_ERR_LINK_LIMIT = 904,	/* the phone has its most linked devices */
+	ECN_ERR_LINK_FAILED = 905,	/* any other reason the link failed */
+	ECN_ERR_NOANSWER = 906		/* the Gateway does not answer */
+};
+
 typedef struct {
 	char id[ECN_ID];
 	char title[ECN_NAME];
