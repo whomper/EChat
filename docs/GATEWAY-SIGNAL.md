@@ -115,8 +115,8 @@ Gateway S  Loading contacts...               (then I rows are available to LIST)
   linked device cannot remove itself from the phone's list; the Gateway just deletes its local data.
 - **`A OUT <reason>`** is sent when the link is gone: `unlinked` (removed on the phone: signal-cli's receive loop fails
   with an authorization error [K]), `expired` (the phone was not online for 30 days and Signal dropped the device [K]),
-  `signout`. The Atari then shows "Signed out" and waits to be asked for a link (`LINK`); the Gateway answers `A UNLINKED`
-  at once when asked to `LINK` again, so there is nothing to ask first.
+  `signout`. The Atari then shows "Signed out" and waits for the user to ask for a link; `LINK` in any unlinked state starts the
+  flow again (the Gateway sends `A UNLINKED` after an `OUT` that is not `signout`, so the Atari knows it may ask).
 
 ### 4.1 The phone offline
 

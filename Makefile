@@ -208,7 +208,11 @@ test-log:
 test-discord-standin:
 	python3 -I tests/standin/test_discord_standin.py
 
-test: test-net test-tl test-mtp test-log test-discord-standin test-dc
+# the stand-in Signal Gateway (docs/GATEWAY-SIGNAL.md) against its own minimal client
+test-signal-standin:
+	python3 -I tests/standin/test_signal_standin.py
+
+test: test-net test-tl test-mtp test-log test-discord-standin test-signal-standin test-dc
 
 # the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
 # (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
@@ -226,4 +230,4 @@ clean:
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari firebee itest test test-dc test-discord-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari firebee itest test test-dc test-discord-standin test-signal-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
