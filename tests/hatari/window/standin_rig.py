@@ -103,6 +103,7 @@ class Rig:
         self.notes = []
         self.ok = True
         self.seen = 0
+        self.t0 = time.time()
         os.makedirs(self.hd, exist_ok=True)
         os.makedirs(self.shots, exist_ok=True)
         shutil.copy(os.path.join(ROOT, "build", "atari", "ECHATT.PRG"), os.path.join(self.hd, "ECHAT.PRG"))
@@ -213,6 +214,10 @@ class Rig:
         self.xdo("mouseup", "1")
         time.sleep(0.5)
 
+    def stamp(self):
+        """"  " before a line the window said, with RIG_TIMES=1 the seconds since the rig began as well"""
+        return "  [%4d s] " % (time.time() - self.t0) if os.environ.get("RIG_TIMES") else "  "
+
     def lines(self):
         try:
             return [l.rstrip() for l in open(self.log, errors="replace") if l.startswith("ECHAT ")]
@@ -225,7 +230,7 @@ class Rig:
         while time.time() < end and self.p.poll() is None:
             ls = self.lines()
             for i in range(self.seen, len(ls)):
-                print("  " + ls[i])
+                print(self.stamp() + ls[i])
                 if pred(ls[i]):
                     self.seen = i + 1
                     return ls[i]
@@ -240,7 +245,7 @@ class Rig:
         while time.time() < end and self.p.poll() is None:
             for l in self.lines()[since:]:
                 if pred(l):
-                    print("  " + l)
+                    print(self.stamp() + l)
                     return l
             time.sleep(0.5)
         return None
