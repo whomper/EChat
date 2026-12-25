@@ -125,7 +125,7 @@ static long h_fread(const char *path, long off, void *buf, long n)
 	fclose(f);
 	return got;
 }
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_fsize, h_fread };
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_fsize, h_fread, 0 };
 
 /* ---- the events seen ---- */
 typedef struct {

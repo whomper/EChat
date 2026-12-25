@@ -49,8 +49,10 @@ the screen's pens are the program's, not the network's: the same reason `file_re
 ## Back-compatibility
 
 - `ECN_HOST` is initialised positionally in the program and the hosts of the tests; a member added at the end is
-  zero in every initialiser that does not name it, so **Telegram's and Discord's hosts and tests build and
-  behave unchanged**. An adapter that never reads `palette` never sees it.
+  zero in an initialiser that does not name it, so **Telegram's and Discord's adapters, and the hosts of their
+  tests, behave unchanged**. (`-Wextra` still warns about a short positional initialiser, so each of the six hosts
+  in `atari/echat_host.c`, `tests/net`, `host/*/` got a trailing `0`: no other change to them.) An adapter that
+  never reads `palette` never sees it.
 - A host with `palette == NULL`, or an adapter asked for `picture=pens` on such a host, asks for JPEGs: the adapter
   falls back to `picture=jpeg` and says so in its log (no message, no key).
 - The old core test `if (ev->code)` for "the big one" changes to `ev->code & ECN_PHOTO_BIG`; every adapter's

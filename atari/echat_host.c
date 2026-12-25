@@ -319,7 +319,7 @@ static void h_log(const char *line)
 HOST_SLOT(0) HOST_SLOT(1) HOST_SLOT(2) HOST_SLOT(3)
 #define HOST_INIT(n) \
 	{ h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting##n, (void *)n, \
-	  h_file_size, h_file_read }
+	  h_file_size, h_file_read, 0 }
 const ECN_HOST echat_hosts[ECHAT_SLOTS] = { HOST_INIT(0), HOST_INIT(1), HOST_INIT(2), HOST_INIT(3) };
 
 /* ---------------- MTProto's cryptography: TLS.OVL 1.26 ---------------- */

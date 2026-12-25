@@ -206,7 +206,7 @@ static int pg_n, pg_dups, pg_pages, pg_end, pg_phase, pg_ro_ok, pg_admin_ok, pg_
 static unsigned char pg_hist[PG_MAX + 1];
 static long pg_oldest;
 
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, h_file_size, h_file_read };
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, h_file_size, h_file_read, 0 };
 
 /* one start, until Online and what follows it, or an error; 0 when it got there */
 static int run(const char *what, unsigned long limit_ms)
