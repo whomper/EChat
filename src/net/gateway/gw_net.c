@@ -638,7 +638,7 @@ static void on_c(ECN *n, char **f, int nf)
 		drop(n, "handshake", 1);
 		return;
 	}
-	gw_proof(n->secret, "gw1", n->cnonce, f[3], want);
+	gw_proof(n->secret, "gw1", n->pf->name, n->cnonce, f[3], want);
 	if (!ct_equal(want, f[4])) {
 		/* not the Gateway that knows our secret: say nothing more to it */
 		dlog(n, "the Gateway's proof did not match");
@@ -647,7 +647,7 @@ static void on_c(ECN *n, char **f, int nf)
 		return;
 	}
 	memcpy(n->gnonce, f[3], 33);
-	gw_proof(n->secret, "at1", n->gnonce, n->cnonce, mine);
+	gw_proof(n->secret, "at1", n->pf->name, n->gnonce, n->cnonce, mine);
 	tx_line(n, "AUTH", mine, (const char *)0);
 	n->state = S_AUTH;
 	n->t_deadline = n->h->ms() + 10000UL;

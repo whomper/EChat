@@ -116,12 +116,14 @@ void gw_hmac(const void *key, size_t klen, const void *msg, size_t mlen, unsigne
 	memset(k, 0, sizeof k);
 }
 
-void gw_proof(const char *secret, const char *kind, const char *a, const char *b, char out[65])
+void gw_proof(const char *secret, const char *kind, const char *net, const char *a, const char *b, char out[65])
 {
-	char m[96];
+	char m[112];
 	unsigned char d[32];
 	size_t n = 0, k;
 	k = strlen(kind), memcpy(m + n, kind, k), n += k;
+	m[n++] = ':';
+	k = strlen(net) > 12 ? 12 : strlen(net), memcpy(m + n, net, k), n += k;
 	m[n++] = ':';
 	k = strlen(a) > 40 ? 40 : strlen(a), memcpy(m + n, a, k), n += k;
 	m[n++] = ':';

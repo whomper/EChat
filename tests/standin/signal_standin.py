@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 AERA | Erez Yaary
-"""signal_standin.py - a stand-in Gateway for EChat's Signal service (docs/GATEWAY-SIGNAL.md, protocol 1): the lines
-and blocks of the spec over plain TCP on 127.0.0.1, so the Signal adapter can be tested with no signal-cli, no
+"""signal_standin.py - a stand-in Gateway for EChat's Signal service (docs/GATEWAY-PROTOCOL.md, protocol 1.0, and
+docs/GATEWAY-SIGNAL.md): the lines and blocks of the spec over plain TCP on 127.0.0.1, so the Signal adapter can be tested with no signal-cli, no
 account, no phone number and no contact with Signal. Python stdlib only. Fixed fake data only: contacts "Ann Test",
 "Ben Sample", "Cleo Example", groups "Family group (fake)" and "Atari club (fake)", a Note to Self, a fake
 sgnl://linkdevice text for the link flow, one fake pairing secret.
@@ -31,9 +31,22 @@ usage: signal_standin.py [--port PORT] [--log FILE] [--secret S] [options]
   --send-fail         SEND is answered X 403
   --rate-limit N      the first N SENDs are answered X 429 and Z 1
   --send-silent       SEND is never answered (the adapter's timeout)
+  --max-put N         the largest PUT it takes, announced in OK (default 1048576, Signal's; Telegram's would be 8 MB). A PUT
+                      over it is answered X 413 and the connection closed, the block unread (protocol 8.4)
+  --no-aerapens       a pens PIC is answered "pictures for this screen are not available" (P with 0x0): the Gateway
+                      without aerapens (protocol 8.3, open point 13)
+  --forget-pal N      the palette is forgotten after the first N pens PICs: the next is answered K need (the Gateway's
+                      cache lost it), once
+  --need-always       every pens PIC is answered K need (the adapter must give up, not loop)
+  --hello-reject R    HELLO is answered X R HELLO and the connection closed (421: not served, 426: another version)
+  HELLO's caps are read (machine, picture, colours, maxpic, lang, charset); the log says what it was told (picture and
+  the number of colours only). A caps charset other than utf8 is X 426 HELLO; a network other than signal X 421 HELLO signal.
+  PAL n hex (picture=pens) is answered K <crc>; PIC with pens=N;pal=CRC is answered with the EWPN fixture of N pens
+  (tests/standin/ewpn_fixtures.py, made by mkpens.py with aerapens), or K need chat id when the palette is not held.
   prints "signal-standin tcp PORT" when it listens (PORT 0 = any free port).
 """
 import argparse
+import os
 import hashlib
 import hmac
 import select
@@ -42,11 +55,16 @@ import socketserver
 import sys
 import threading
 import time
+import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ewpn_fixtures  # noqa: E402
 
 PROTO_MAJOR = 1
 MAX_LINE = 4096
 MAX_TEXT = 2000
-MAX_PUT = 1048576
+GW_VERSION = "standin-1"
+NETWORK = "signal"
 MAX_PHOTO = 196608
 SECRET = "ABCDEFGHJKMNPQRS"	# fake; the adapter is given "ABCD-EFGH-JKMN-PQRS"
 
@@ -102,8 +120,19 @@ def mkline(*fields):
     return ("\t".join(esc(str(f)) for f in fields) + "\n").encode("utf-8")
 
 
-def proof(secret, kind, a, b):
-    return hmac.new(secret.encode(), ("%s:%s:%s" % (kind, a, b)).encode(), hashlib.sha256).hexdigest()
+def proof(secret, kind, network, a, b):
+    """HMAC-SHA256(secret, kind ":" network ":" a ":" b), lower case hex (GATEWAY-PROTOCOL 3.2): kind gw1 or at1"""
+    return hmac.new(secret.encode(), ("%s:%s:%s:%s" % (kind, network, a, b)).encode(), hashlib.sha256).hexdigest()
+
+
+def parse_caps(s):
+    """HELLO's caps field: key=value pairs joined by ';' (keys lower case, unknown ones ignored)"""
+    d = {}
+    for part in s.split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            d[k.strip()] = v.strip()
+    return d
 
 
 # ---- the fake world ----
@@ -192,6 +221,10 @@ class Conn:
         self.silent = False
         self.nline = 0
         self.dead = False
+        self.caps = {}
+        self.pal = None	# the connection's palette (PAL): the colours' bytes
+        self.pics = 0	# pens PICs answered
+        self.forgot = False
 
     def send(self, data):
         try:
@@ -330,6 +363,31 @@ def script_after_auth(conn):
         conn.after(o.close_after, cl)
 
 
+def pic_pens(conn, f):
+    """PIC in pens: <chat> <id> <big> <WxH> <bytes> pens=N;pal=CRC (protocol 8.3)"""
+    opts = parse_caps(f[6]) if len(f) > 6 else {}
+    n = int(opts.get("pens", "0")) if opts.get("pens", "0").isdigit() else 0
+    log("rx PIC pens=%d" % n)
+    if OPTS.no_aerapens:
+        conn.send(mkline("P", f[1], f[2], "0x0", "Pictures for this screen are not available on the Gateway (no aerapens)", 0))
+        return
+    if OPTS.forget_pal and conn.pics >= OPTS.forget_pal and not conn.forgot:
+        conn.pal, conn.forgot = None, True	# once
+    held = conn.pal is not None and not OPTS.need_always
+    if n not in ewpn_fixtures.EWPN:
+        conn.send(mkline("X", 400, "PIC", "pens= is 2, 4, 16 or 256"))
+        return
+    if not held or "%08x" % (zlib.crc32(conn.pal) & 0xffffffff) != opts.get("pal", "") or len(conn.pal) != 3 * n:
+        conn.send(mkline("K", "need", f[1], f[2]))
+        log("tx K need")
+        return
+    conn.pics += 1
+    data = bytearray(ewpn_fixtures.EWPN[n])
+    data[16:20] = (zlib.crc32(conn.pal) & 0xffffffff).to_bytes(4, "big")
+    conn.send(mkline("P", f[1], f[2], "%dx%d" % (JPEG_W, JPEG_H), "-", len(data)))
+    conn.send(bytes(data) + b"\n")
+
+
 def handle(conn, line):
     """one request line from the Atari (bytes); the answers are sent"""
     raw = line.rstrip(b"\n")
@@ -349,22 +407,45 @@ def handle(conn, line):
         time.sleep(OPTS.slow_ms / 1000.0)
     if not conn.authed:
         if verb == "HELLO":
-            if len(f) < 5 or f[1] != str(PROTO_MAJOR) or f[2] != "signal":
-                conn.send(mkline("X", 426, "HELLO", "Protocol version not supported"))
+            if len(f) < 5 or OPTS.hello_reject:
+                conn.send(mkline("X", OPTS.hello_reject or 400, "HELLO", "signal" if OPTS.hello_reject == 421 else "1"))
+                log("hello refused %s" % (OPTS.hello_reject or 400))
                 conn.dead = True
                 return
+            if f[1] != str(PROTO_MAJOR):
+                conn.send(mkline("X", 426, "HELLO", str(PROTO_MAJOR)))
+                log("hello refused 426")
+                conn.dead = True
+                return
+            if f[2] != NETWORK:
+                conn.send(mkline("X", 421, "HELLO", NETWORK))
+                log("hello refused 421")
+                conn.dead = True
+                return
+            conn.caps = parse_caps(f[5]) if len(f) > 5 else {}
+            if conn.caps.get("charset", "utf8") != "utf8":
+                conn.send(mkline("X", 426, "HELLO", str(PROTO_MAJOR)))
+                log("hello refused 426")
+                conn.dead = True
+                return
+            conn.picture = conn.caps.get("picture", "jpeg")
+            if not (len(f[4]) == 32 and all(c in "0123456789abcdef" for c in f[4])):
+                conn.send(mkline("X", 400, "HELLO", "Bad nonce"))
+                conn.dead = True
+                return
+            log("hello picture=%s colours=%s" % (conn.picture[:5], conn.caps.get("colours", "-")[:3]))
             conn.cnonce = f[4]
             conn.gnonce = hashlib.sha256((conn.cnonce + "gnonce").encode()).hexdigest()[:32]
-            gp = proof(SECRET, "gw1", conn.cnonce, conn.gnonce)
+            gp = proof(SECRET, "gw1", NETWORK, conn.cnonce, conn.gnonce)
             if OPTS.bad_proof:
                 gp = "0" * 64
-            conn.send(mkline("C", "1.0", "standin-1", conn.gnonce, gp))
+            conn.send(mkline("C", "1.0", GW_VERSION, conn.gnonce, gp))
         elif verb == "AUTH":
             if OPTS.lockout:
                 conn.send(mkline("X", 423, "AUTH", "Locked out for 60 s"))
                 conn.dead = True
                 return
-            want = proof(SECRET, "at1", conn.gnonce, conn.cnonce) if hasattr(conn, "gnonce") else ""
+            want = proof(SECRET, "at1", NETWORK, conn.gnonce, conn.cnonce) if hasattr(conn, "gnonce") else ""
             if len(f) < 2 or not hmac.compare_digest(f[1], want):
                 w.auth_bad += 1
                 log("auth bad")
@@ -374,7 +455,8 @@ def handle(conn, line):
             conn.authed = True
             conn.t_auth = time.time()
             log("auth ok")
-            conn.send(mkline("OK", "1.0", MAX_LINE, MAX_TEXT, MAX_PUT, MAX_PHOTO, int(OPTS.qr_seconds)))
+            conn.send(mkline("OK", "1.0", MAX_LINE, MAX_TEXT, OPTS.max_put, MAX_PHOTO, int(OPTS.qr_seconds),
+                             "net=signal;caps=groups,photos,sendphotos,reply,receipts,note;gw=" + GW_VERSION))
             if OPTS.oversize_line:
                 conn.send(b"X\t400\t-\t" + b"y" * 5000 + b"\n")
             a_state(conn)
@@ -464,6 +546,8 @@ def handle(conn, line):
             conn.send(mkline("X", 404, "PIC", "No such chat"))
         elif OPTS.no_photo:
             conn.send(mkline("P", f[1], f[2], "0x0", "The picture is no longer on the Gateway", 0))
+        elif getattr(conn, "picture", "jpeg") == "pens":
+            pic_pens(conn, f)
         elif OPTS.oversize_photo:
             n = MAX_PHOTO + 5000
             conn.send(mkline("P", f[1], f[2], "640x480", "-", n))
@@ -471,17 +555,32 @@ def handle(conn, line):
         else:
             conn.send(mkline("P", f[1], f[2], "%dx%d" % (JPEG_W, JPEG_H), "-", len(JPEG)))
             conn.send(JPEG + b"\n")
+    elif verb == "PAL":
+        n = int(f[1]) if len(f) > 2 and f[1].isdigit() else 0
+        try:
+            rgb = bytes.fromhex(f[2]) if len(f) > 2 else b""
+        except ValueError:
+            rgb = b""
+        if getattr(conn, "picture", "jpeg") != "pens" or n not in (2, 4, 16, 256) or len(rgb) != 3 * n:
+            conn.send(mkline("X", 400 if getattr(conn, "picture", "jpeg") == "pens" else 409, "PAL", "Not a palette"))
+            return
+        conn.pal = rgb
+        conn.send(mkline("K", "%08x" % (zlib.crc32(rgb) & 0xffffffff)))
+        log("rx PAL %d" % n)
     elif verb == "PUT":
         n = int(f[6])
+        if n > OPTS.max_put or n < 1:
+            conn.send(mkline("X", 413 if n > 0 else 400, "PUT:" + f[3], "Too large"))
+            log("rx PUT too large")
+            conn.dead = True	# the Gateway will not read a block it cannot size (protocol 8.4)
+            return
         data = conn.readn(n + 1)
         if data is None:
             conn.send(mkline("X", 408, "PUT:" + f[3], "The picture did not arrive"))
             return
         c = w.chat(f[1])
         tag = f[3]
-        if n > MAX_PUT:
-            conn.send(mkline("X", 413, "PUT:" + tag, "Too large"))
-        elif not (data[:2] == b"\xff\xd8" or data[:4] == b"\x89PNG"):
+        if not (data[:2] == b"\xff\xd8" or data[:4] == b"\x89PNG"):
             conn.send(mkline("X", 415, "PUT:" + tag, "Only JPEG and PNG"))
         elif not c or "R" in c.flags:
             conn.send(mkline("X", 403, "PUT:" + tag, "You can not write in this chat"))
@@ -557,6 +656,11 @@ def main():
     ap.add_argument("--send-fail", action="store_true")
     ap.add_argument("--rate-limit", type=int, default=0)
     ap.add_argument("--send-silent", action="store_true")
+    ap.add_argument("--max-put", type=int, default=1048576)
+    ap.add_argument("--no-aerapens", action="store_true")
+    ap.add_argument("--forget-pal", type=int, default=0)
+    ap.add_argument("--need-always", action="store_true")
+    ap.add_argument("--hello-reject", type=int, default=0)
     OPTS = ap.parse_args()
     if OPTS.log:
         LOGF = open(OPTS.log, "a")

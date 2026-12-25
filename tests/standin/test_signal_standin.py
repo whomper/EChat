@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 AERA | Erez Yaary
-"""Self-test of signal_standin.py with a minimal client written from docs/GATEWAY-SIGNAL.md alone: the opening
-(HELLO, the proofs both ways, AUTH, a wrong one), the list, history pages, send and reply, read marks, pictures down
-and up, the link flow with a scripted scan, pushed events, and the log rule (no text, names or secret in its log).
+"""Self-test of signal_standin.py with a minimal client written from docs/GATEWAY-PROTOCOL.md alone: the opening
+(HELLO with its caps, the proofs both ways with the network's name and the document's fixed test vectors, AUTH, a wrong
+one; X 421 and X 426), the list, history pages, send and reply, read marks, pictures down
+and up (pens: PAL, K, PIC with pens=N;pal=CRC, K need, the Gateway without aerapens; a PUT over the cap), the link flow
+with a scripted scan, pushed events, and the log rule (no text, names or secret in its log).
 python3 test_signal_standin.py"""
 import hashlib
 import hmac
@@ -43,8 +45,8 @@ def esc(s):
     return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
 
 
-def hm(kind, a, b):
-    return hmac.new(SECRET.encode(), ("%s:%s:%s" % (kind, a, b)).encode(), hashlib.sha256).hexdigest()
+def hm(kind, a, b, net="signal", secret=SECRET):
+    return hmac.new(secret.encode(), ("%s:%s:%s:%s" % (kind, net, a, b)).encode(), hashlib.sha256).hexdigest()
 
 
 class Client:
@@ -90,9 +92,9 @@ class Client:
                 return got
         return got
 
-    def open(self, secret_ok=True):
+    def open(self, secret_ok=True, caps=None, net="signal", major=1):
         cn = "00112233445566778899aabbccddeeff"
-        self.tx("HELLO", 1, "signal", "0.9", cn)
+        self.tx("HELLO", major, net, "0.9", cn, *([caps] if caps is not None else []))
         c = self.line()
         if not c or c[0] != "C":
             return c
@@ -124,7 +126,8 @@ def main():
     try:
         c = Client(s.port)
         ok = c.open()
-        check(ok and ok[0] == "OK" and ok[2:] == ["4096", "2000", "1048576", "196608", "60"], "OK carries the limits")
+        check(ok and ok[0] == "OK" and ok[1] == "1.0" and ok[2:7] == ["4096", "2000", "1048576", "196608", "60"], "OK carries the limits")
+        check(len(ok) == 8 and ok[7].startswith("net=signal;caps=") and "gw=" in ok[7], "and the extras (net, caps, gw)")
         check(c.until("S")[0] == ["A", "READY"], "linked: A READY")
         c.tx("PING")
         check(c.line() == ["p"], "PING answered p")
@@ -245,6 +248,121 @@ def main():
         check("M" in verbs and "I" in verbs and "R" in verbs and "D" in verbs, "pushed M, I, R and D for the open chat")
         check(any(g[:3] == ["H", "offline", "25"] for g in got), "H offline 25")
         check(got[-1][:3] == ["A", "OUT", "unlinked"], "A OUT unlinked")
+    finally:
+        s.stop()
+
+    # the document's fixed test vectors (GATEWAY-PROTOCOL 3.2), which the Gateway's own tests copy
+    cn, gn = "000102030405060708090a0b0c0d0e0f", "f0e1d2c3b4a5968778695a4b3c2d1e0f"
+    k7 = "K7M2Q9XA4HBTR3WD"
+    check(hm("gw1", cn, gn, "signal", k7) == "3cdeea4e812a2f3e0ef3d26f7fb460c57c7db00b91b8071a32ae53f5a47c4244", "vector: gproof, signal")
+    check(hm("at1", gn, cn, "signal", k7) == "d59b3cd7a2860d058fd90268a4994f2229fd0dfc878378efdbcd775bd00efc13", "vector: proof, signal")
+    check(hm("gw1", cn, gn, "telegram", k7) == "231fe12badf15b4256bdb6f8e7947da12bad03beb439451fe13c7963c1b30291", "vector: gproof, telegram")
+    check(hm("at1", gn, cn, "telegram", k7) == "84046a77eca92bef2f1307b65a66cc09dbea2e8e4c7ff0b572ebac8ae1babc82", "vector: proof, telegram")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("signal_standin", STANDIN)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    check(mod.proof(k7, "gw1", "signal", cn, gn) == hm("gw1", cn, gn, "signal", k7) and
+          mod.proof(k7, "at1", "telegram", gn, cn) == hm("at1", gn, cn, "telegram", k7), "the stand-in makes the same proofs")
+
+    # HELLO: a network not served, another major, a caps charset it cannot speak, the old HELLO without caps
+    s = Standin()
+    try:
+        c = Client(s.port)
+        c.tx("HELLO", 1, "telegram", "0.9", "00112233445566778899aabbccddeeff", "picture=jpeg")
+        check(c.line() == ["X", "421", "HELLO", "signal"], "HELLO telegram: X 421 HELLO signal")
+        c = Client(s.port)
+        c.tx("HELLO", 2, "signal", "0.9", "00112233445566778899aabbccddeeff")
+        check(c.line() == ["X", "426", "HELLO", "1"], "HELLO 2: X 426 HELLO 1")
+        c = Client(s.port)
+        c.tx("HELLO", 1, "signal", "0.9", "00112233445566778899aabbccddeeff", "machine=st;charset=latin1")
+        check(c.line() == ["X", "426", "HELLO", "1"], "charset=latin1: X 426")
+        c = Client(s.port)
+        check(c.open(caps="") and True, "an empty caps field is taken")
+        c = Client(s.port)
+        ok = c.open()
+        check(ok and ok[0] == "OK", "no caps field at all (an older client): taken")
+        c.until("S")
+        c.tx("PAL", 16, "00" * 48)
+        check(c.line()[:3] == ["X", "409", "PAL"], "PAL without picture=pens: X 409")
+        c.tx("PIC", "c1", "x", 0, "320x240", 32768)
+        check(c.line()[0] == "P", "no caps: PIC gives a JPEG (picture defaults to jpeg)")
+    finally:
+        s.stop()
+    s = Standin("--hello-reject", "421")
+    try:
+        c = Client(s.port)
+        c.tx("HELLO", 1, "signal", "0.9", "00112233445566778899aabbccddeeff")
+        check(c.line()[:3] == ["X", "421", "HELLO"], "--hello-reject 421")
+    finally:
+        s.stop()
+
+    # pens: PAL, K, PIC with pens=N;pal=CRC, an EWPN block; K need; a Gateway without aerapens
+    def pal(n):
+        return bytes(v for i in range(n) for v in [i * 255 // (n - 1)] * 3)
+    import zlib
+    for n in (2, 4, 16):
+        s = Standin()
+        try:
+            c = Client(s.port)
+            check(c.open(caps="machine=st;picture=pens;colours=%d;maxpic=640x400;lang=en;charset=utf8" % n)[0] == "OK", "pens, %d: opened" % n)
+            c.until("S")
+            rgb = pal(n)
+            crc = "%08x" % (zlib.crc32(rgb) & 0xffffffff)
+            c.tx("PAL", n, rgb.hex())
+            check(c.line() == ["K", crc], "PAL %d: K with the CRC-32 of the colours" % n)
+            c.tx("PIC", "c1", "x", 0, "240x180", 32768, "pens=%d;pal=%s" % (n, crc))
+            p = c.line()
+            check(p[0] == "P" and p[3] == "64x48" and int(p[5]) > 20, "PIC pens=%d: P" % n)
+            d = c.block(int(p[5]))
+            check(d[:4] == b"EWPN" and d[7] == n - 1 and d[16:20] == bytes.fromhex(crc) and d[4] == 1, "an EWPN block with the palette's CRC")
+            rowbytes = (64 * {2: 1, 4: 2, 16: 4}[n] + 7) // 8
+            check(len(d) == 20 + rowbytes * 48, "its size is the header and the rows")
+            c.tx("PIC", "c1", "x", 0, "240x180", 32768, "pens=%d;pal=%08x" % (n, 0))
+            check(c.line() == ["K", "need", "c1", "x"], "another palette's CRC: K need chat id")
+        finally:
+            text = s.stop()
+        check("hello picture=pens colours=%d" % n in text, "the log says the picture class and the colours, no more")
+    s = Standin("--no-aerapens")
+    try:
+        c = Client(s.port)
+        c.open(caps="picture=pens;colours=16")
+        c.until("S")
+        c.tx("PAL", 16, pal(16).hex())
+        crc = c.line()[1]
+        c.tx("PIC", "c1", "x", 0, "240x180", 32768, "pens=16;pal=" + crc)
+        p = c.line()
+        check(p[0] == "P" and p[3] == "0x0" and p[5] == "0" and "not available" in p[4], "no aerapens: P 0x0 with the Gateway's text")
+    finally:
+        s.stop()
+    s = Standin("--forget-pal", "1")
+    try:
+        c = Client(s.port)
+        c.open(caps="picture=pens;colours=4")
+        c.until("S")
+        c.tx("PAL", 4, pal(4).hex())
+        crc = c.line()[1]
+        c.tx("PIC", "c1", "x", 0, "240x180", 32768, "pens=4;pal=" + crc)
+        c.block(int(c.line()[5]))
+        c.tx("PIC", "c1", "y", 0, "240x180", 32768, "pens=4;pal=" + crc)
+        check(c.line() == ["K", "need", "c1", "y"], "--forget-pal: K need after the first picture")
+        c.tx("PAL", 4, pal(4).hex())
+        check(c.line() == ["K", crc], "PAL again: K")
+        c.tx("PIC", "c1", "y", 0, "240x180", 32768, "pens=4;pal=" + crc)
+        check(c.line()[0] == "P", "and the picture comes")
+    finally:
+        s.stop()
+
+    # PUT: the cap is announced and kept (X 413, the connection closed, the block unread)
+    s = Standin("--max-put", "8388608")
+    try:
+        c = Client(s.port)
+        ok = c.open()
+        check(ok[4] == "8388608", "--max-put 8388608 is announced in OK")
+        c.until("S")
+        c.tx("PUT", "c1", 0, "t9", "big.jpg", "", 8388609)
+        check(c.line()[:3] == ["X", "413", "PUT:t9"], "a PUT over the cap: X 413")
+        check(c.line(2) is None, "and the Gateway closes the connection")
     finally:
         s.stop()
 

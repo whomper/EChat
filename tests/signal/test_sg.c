@@ -32,7 +32,7 @@ static void sha_hex(const void *d, size_t n, char *out)
 
 int main(int argc, char **argv)
 {
-	char h[65], big[1000];
+	char h[65], w[65], big[1000];
 	unsigned char m[32];
 	char *f[GW_FIELDS], line[200], d[80];
 	int a, b, i;
@@ -63,20 +63,36 @@ int main(int argc, char **argv)
 		gw_hex(m, 32, h);
 		check(!strcmp(h, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"), "HMAC-SHA-256, RFC 4231 case 2");
 	}
-	/* the protocol's proofs against Python's: lines "secret kind a b expected" */
+	/* the protocol's own test vectors (GATEWAY-PROTOCOL 3.2, copied: the Gateway's tests copy them too) */
+	{
+		static const char *const cn = "000102030405060708090a0b0c0d0e0f", *const gn = "f0e1d2c3b4a5968778695a4b3c2d1e0f";
+		static const char *const sec = "K7M2Q9XA4HBTR3WD";
+		gw_proof(sec, "gw1", "signal", cn, gn, h);
+		check(!strcmp(h, "3cdeea4e812a2f3e0ef3d26f7fb460c57c7db00b91b8071a32ae53f5a47c4244"), "the document's gproof for signal");
+		gw_proof(sec, "at1", "signal", gn, cn, h);
+		check(!strcmp(h, "d59b3cd7a2860d058fd90268a4994f2229fd0dfc878378efdbcd775bd00efc13"), "the document's proof for signal");
+		gw_proof(sec, "gw1", "telegram", cn, gn, h);
+		check(!strcmp(h, "231fe12badf15b4256bdb6f8e7947da12bad03beb439451fe13c7963c1b30291"), "the document's gproof for telegram");
+		gw_proof(sec, "at1", "telegram", gn, cn, h);
+		check(!strcmp(h, "84046a77eca92bef2f1307b65a66cc09dbea2e8e4c7ff0b572ebac8ae1babc82"), "the document's proof for telegram");
+		gw_proof(sec, "gw1", "telegram", cn, gn, w);
+		gw_proof(sec, "gw1", "signal", cn, gn, h);
+		check(strcmp(h, w) != 0, "one network's proof is not the other's");
+	}
+	/* the proofs against Python's: lines "secret kind network a b expected" */
 	if (argc > 1) {
 		FILE *fp = fopen(argv[1], "r");
-		char sec[64], kind[16], x[64], y[64], want[80];
+		char sec[64], kind[16], net[16], x[64], y[64], want[80];
 		int n = 0;
 		if (fp) {
-			while (fscanf(fp, "%63s %15s %63s %63s %79s", sec, kind, x, y, want) == 5) {
-				gw_proof(sec, kind, x, y, h);
+			while (fscanf(fp, "%63s %15s %15s %63s %63s %79s", sec, kind, net, x, y, want) == 6) {
+				gw_proof(sec, kind, net, x, y, h);
 				n += !strcmp(h, want);
 				check(!strcmp(h, want), "a proof the same as Python's");
 			}
 			fclose(fp);
 		}
-		check(n >= 4, "the proof vectors were read");
+		check(n >= 8, "the proof vectors were read");
 	}
 	/* lines */
 	strcpy(line, "M\tc12\t\t-\ta\\tb\\nc\\\\d");

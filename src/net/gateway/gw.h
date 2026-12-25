@@ -51,7 +51,8 @@ void gw_sha_begin(GW_SHA *s);
 void gw_sha_update(GW_SHA *s, const void *d, size_t n);
 void gw_sha_end(GW_SHA *s, unsigned char out[32]);
 void gw_hmac(const void *key, size_t klen, const void *msg, size_t mlen, unsigned char out[32]);
-/* the protocol's proof: HMAC-SHA-256(secret, kind ":" a ":" b) as 64 lower case hex characters and a NUL */
-void gw_proof(const char *secret, const char *kind, const char *a, const char *b, char out[65]);
+/* the protocol's proof (GATEWAY-PROTOCOL 3.2): HMAC-SHA-256(secret, kind ":" net ":" a ":" b) as 64 lower case hex
+   characters and a NUL; kind "gw1" or "at1", net HELLO's network name as sent ("signal"), a and b the two nonces */
+void gw_proof(const char *secret, const char *kind, const char *net, const char *a, const char *b, char out[65]);
 
 #endif
