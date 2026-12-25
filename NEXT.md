@@ -8,7 +8,7 @@ This page is where to pick the work up.
   - The name is EChat.
   - The window as designed; QR sign-in is in. Channels, left out of phase 1 at first, are in (decided 15 Dec
     2026), and so are older chats and older messages as you scroll.
-  - The Gateway's `chat` service runs on port 8880 with TDLib.
+  - The Gateway's `chat` service runs on port 8880 (decided 25 Dec 2026) with TDLib.
   - Direct comes first, then the Gateway.
   - **Telegram is one network among several, an adapter (decision 9, section 0).**
 - **The measurements:** `docs/PHASE0.md`. They correct the design:
@@ -369,8 +369,9 @@ Gateway session implements: framing as DESIGN 4.3, a pairing-secret challenge in
 history, send, reply, read marks, photos, errors, limits for a 4 MB machine, and every assumption about signal-cli marked
 [K]); `tests/standin/signal_standin.py` and its self-test (`make test-signal-standin`); the adapter `src/net/signal/`
 (`sg_net.c`, `sg_wire.c`, `sg_sha.c`: the third service, "signal", letter S), `host/signal/sglive.c` and `tests/signal/`
-(`make test-sg`; 25 scenarios in `make itest`). **Not decided, and nothing built on it:** Signal's Terms and the spare test
-account, which Pi or Linux box runs signal-cli, the Pi's packages (a JRE, the native libsignal). **The window's part is built (24 Dec 2026, branch `signal-gw`, `ui/echat.c`, against the stand-in only):** the rail's letter
+(`make test-sg`; 25 scenarios in `make itest`). **Decided 25 Dec 2026:** port 8880; Signal runs on the Pi; a spare Signal account first, the main account only after it
+has been seen to work; a plain store of the last 10,000 messages; the exception to guideline 7.3 approved; the packages approved (JRE 25,
+signal-cli 0.14.11, an own libsignal arm64 build). **Still open:** Signal's Terms line. **The window's part is built (24 Dec 2026, branch `signal-gw`, `ui/echat.c`, against the stand-in only):** the rail's letter
 S and the Service menu with Telegram + Signal and with all three (generic: a service's first letter, its colour from its
 place); a Settings > Signal page (the Gateway's address, `host` or `host:port`, 8880 by default, kept as `SERVER=` in
 `[SIGNAL]`; no Connect and no DSP, as Signal has no Direct; a service switched on with no address gets the alert that opens

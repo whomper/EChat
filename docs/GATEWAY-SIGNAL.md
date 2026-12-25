@@ -5,9 +5,10 @@ Decided 24 Dec 2026: Signal comes through the Gateway first; signal-cli runs beh
 Pi or Linux box; there is no Direct Signal and no SIGBENCH. This page is the contract between the two. The stand-in
 `tests/standin/signal_standin.py` implements it with fake data, and EChat's tests run against that.
 
-**Not decided, and nothing here depends on it:** Signal's Terms and the spare test account, which machine runs
-signal-cli, the Pi's packages (a JRE, the native libsignal). No account, number, token or traffic to Signal is used
-anywhere in EChat's tests.
+**Decided 25 Dec 2026:** port 8880; Signal runs on the Pi; a spare Signal account first, the main account only after it
+has been seen to work; a plain store of the last 10,000 messages; the exception to guideline 7.3 (plain TCP) approved;
+the packages approved (JRE 25, signal-cli 0.14.11, an own libsignal arm64 build). **Still open:** Signal's Terms line.
+No account, number, token or traffic to Signal is used anywhere in EChat's tests.
 
 Marks: **[K]** is what I know of signal-cli from memory, unverified: the Gateway side checks each one against the
 signal-cli release it ships (section 12 lists them all). **[E]** is my estimate. Everything unmarked is this protocol's
@@ -15,7 +16,7 @@ own rule.
 
 ## 1. Transport
 
-**Plain TCP on the `chat` service's port (8880, DESIGN 4.1), lines and blocks as DESIGN 4.3.** Why:
+**Plain TCP on the `chat` service's port (8880, decided 25 Dec 2026; DESIGN 4.1), lines and blocks as DESIGN 4.3.** Why:
 
 - It is the connection the Gateway already has for the Atari (the same listener, `--allow ATARI_IP`, the same
   home-network exposure as DESIGN 4.5 describes), so the Gateway session adds a backend, not a listener.
@@ -390,8 +391,8 @@ against the release it ships and tells the hub what differs.
    dropped after 30 days without the phone being online. Five linked devices at most.
 10. **Unlinked on the phone** shows as an authorization error (HTTP 403 from Signal's server) from the receive loop: the
     Gateway turns it into `A OUT unlinked`.
-11. **Runtime:** signal-cli needs a Java runtime and the native libsignal for the Pi's architecture (**not decided**:
-    which box, which packages). The Gateway session decides how signal-cli is started and supervised (its own unit).
+11. **Runtime:** signal-cli needs a Java runtime and the native libsignal for the Pi's architecture (decided 25 Dec 2026: the Pi;
+    JRE 25, signal-cli 0.14.11, an own libsignal arm64 build). The Gateway session decides how signal-cli is started and supervised (its own unit).
 12. **Licences:** signal-cli is GPLv3 and libsignal AGPLv3; the Gateway runs them as separate programs, EChat's zip carries
     no part of them (to be settled with the hub, NEXT.md "Planned: Signal").
 13. **Terms.** Signal's Terms on unofficial clients are not read (not decided). Nothing in EChat's tests touches Signal.

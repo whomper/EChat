@@ -645,7 +645,7 @@ switched on ([Connecting EChat](#connecting-echat)).
 ### The Signal page
 
 One line: the **Gateway address**, the host name or number of the Raspberry Pi or Linux box that runs your
-Gateway, with `:port` after it if the port is not 8880 (`192.168.1.x`, or `gateway.local:9000`). No
+Gateway, with `:port` after it if the port is not 8880, the Gateway's port (`192.168.1.x`, or `gateway.local:9000`). No
 **Connect** (Signal comes only through the Gateway) and no DSP (nothing on the Atari needs it). A wrong
 shape gives the alert "The Gateway's address is a host name or number, with :port if it is not 8880." and
 Settings stays open. Changed, Signal connects again at the new address. The pairing secret is not shown or
