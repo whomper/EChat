@@ -26,7 +26,7 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 | 13 | Signal as the next service (decided 18 Dec 2026) | **Planned; evaluate before deciding the path.** First measure whether EChat can speak Signal itself on the Atari: on a Falcon with its DSP and on the accelerated machines (68060, FireBee, V4SA). Only then decide: Direct, Gateway only (signal-cli on the Pi), or both. Linked as a device by QR code, not registered as a number. Reviewed when work starts again; nothing is built. NEXT.md, "Planned: Signal" **Superseded on the path by decision 16 (decided 24 Dec 2026): the Gateway first.** |
 | 14 | More colour (decided 16 Dec 2026) | **The family's blue and a few colours of EChat's own, from the theme's roles**: blue pane headings, unread counts on blue badges, green read ticks, a blue Send button and quote bar, a round letter avatar before each chat; with 256 colours also a pale blue-grey chat, theirs white and yours pale green, and day headings on pills. Mono unchanged. Section 5.1 |
 | 15 | Discord before Signal; several services at once (decided 19 Dec 2026) | **The window is built (20 Dec 2026, branch `discord-ui`; the adapter's steps 3 and 4 are on `discord-adapter`); real Discord and TLS to it are untried.** EChat becomes a multi-service client: Telegram and Discord connected together, one window. **Layout A**: a 46-pixel rail of service squares with unread badges (Alt+1, Alt+2), the list and chat panes belong to the active service, the status bar shows every link. Telegram's list stays flat; Discord gets a server picker and a folding tree of direct messages and channels. On mono and small screens there is no rail: a Service menu does the same. **The rail and the Service menu exist only while two or more services are on** (decided 20 Dec 2026: with one, the window is 0.7's, pixel for pixel); the rail is for colour screens of 640 pixels or more, Alt+1, Alt+2 and Alt+Tab work wherever two are on. **Layout A is the owner's choice (19 Dec 2026)**; option B (a View setting for one all-services list) is not planned, and is only kept as an idea. Discord is native on the Falcon and up (TLS), not on the ST. Order: a service interface, Telegram moved behind it with no visible change, Discord read-only, then sending. **A bot account first, the owner's own account considered later (decided 19 Dec 2026): a bot is the route Discord allows, a user login may breach its Terms; stand-in first.** Signal waits until Discord is in place (decision 13). NEXT.md, "Planned: Discord" |
-| 16 | Signal via the Gateway first (decided 24 Dec 2026) | **Signal comes through the Gateway, as a linked device of the user's phone** (no number of its own); Direct is not built and there is no SIGBENCH, so decision 13's measurements are not needed. signal-cli runs behind the Gateway's `chat` service on a Pi or Linux box; EChat speaks the plain-TCP line protocol of `docs/GATEWAY-SIGNAL.md` (a pairing secret proved both ways, a QR link flow, flat chat rows, photos as baseline JPEGs). The adapter is `src/net/signal/` (third service, letter S); the window needs nothing Signal-specific beyond words: the rail and Service menu are generic (decision 15), a Settings > Signal page holds the Gateway's address (no Connect, no DSP), the pairing secret is asked in the token dialog, and the link is drawn in Telegram's QR dialog. **The words are proposed, the owner's to confirm** (NEXT.md, "Signal through the Gateway"); **Signal's Terms line is the owner's to settle** and is not in the guide yet. Built against the stand-in only; a real Signal is untried. NEXT.md, "Signal through the Gateway" |
+| 16 | Signal via the Gateway first (decided 24 Dec 2026) | **Signal comes through the Gateway, as a linked device of the user's phone** (no number of its own); Direct is not built and there is no SIGBENCH, so decision 13's measurements are not needed. signal-cli runs behind the Gateway's `chat` service on a Pi or Linux box; EChat speaks the plain-TCP line protocol of `docs/GATEWAY-SIGNAL.md` (a pairing secret proved both ways, a QR link flow, flat chat rows, photos as baseline JPEGs). The adapter is `src/net/gateway/` (the Gateway's wire code, one engine for every network it serves; `gw_signal.c` is Signal's profile and table; third service, letter S); the window needs nothing Signal-specific beyond words: the rail and Service menu are generic (decision 15), a Settings > Signal page holds the Gateway's address (no Connect, no DSP), the pairing secret is asked in the token dialog, and the link is drawn in Telegram's QR dialog. **The words are proposed, the owner's to confirm** (NEXT.md, "Signal through the Gateway"); **Signal's Terms line is the owner's to settle** and is not in the guide yet. Built against the stand-in only; a real Signal is untried. NEXT.md, "Signal through the Gateway" |
 
 The project's own api_id (for the rigs and the live checks only) comes from the build machine's environment and is
 never written in a message, a document or git.
@@ -496,6 +496,34 @@ token of each line is the command.
 
 There are no TDLib JSON objects on the wire, and no Unicode for the ST to handle. The service keeps an id map, so
 chat and message ids are TDLib's 53-bit integers in decimal. They fit in an Atari `long long`.
+
+#### 4.3.1 Where protocol 1.0 departs from this table (recorded 25 Dec 2026)
+
+`docs/GATEWAY-PROTOCOL.md` (protocol 1.0, written for the Gateway session; its section 13 lists every change and
+refers here) replaces this table for the `chat` service. Two departures change principles stated above, and are
+recorded here; the Signal adapter (`src/net/gateway/`) is built to them:
+
+1. **The wire is UTF-8, not the Atari's charset (decided 24 Dec 2026).** "Text in the Atari's charset (the service
+   converts to and from UTF-8)" is replaced by: the service never converts; the adapter does. `ECN_NET` gives and takes
+   UTF-8 (`net.h`), the core converts with common's `charset.c` as it does for Telegram's Direct connection (a letter the
+   Atari's set lacks is `?` on the screen and kept as it is in the cache, so nothing is lost on the wire or in a reply;
+   Hebrew in the family's own encoding, 5.8). The reasons: one rule for every network and every machine, a Gateway
+   with no table of Atari sets, and emoji and scripts the Atari cannot show crossing intact. The cost is on the Atari
+   (the conversion, in the adapter's and the core's existing paths), not on the Pi.
+2. **`HELLO` names the network and opens a proof (decided 24 Dec 2026).** `HELLO 1 <version> <w>x<h> <pens> <lang>`
+   (with the api_id and api_hash, 4.6) becomes `HELLO 1 <network> <appver> <cnonce> <caps>`: the network
+   (`signal`; later `telegram`) selects the Gateway's backend; `cnonce` starts the pairing-secret exchange (`C`, `AUTH`,
+   protocol 3.2: HMAC-SHA-256 proofs both ways, **with the network's name inside both**, so one network's exchange
+   cannot serve the other); `caps` says what this machine wants (`machine`, `picture=pens|jpeg`, `colours`,
+   `maxpic`, `lang`, `charset=utf8`), replacing `<w>x<h> <pens> <lang>`. The api_id and api_hash leave `HELLO` (it comes
+   before `AUTH`, so it must carry nothing secret) and travel after `AUTH` where a network needs them (Telegram, a later
+   version; not Signal). The adapter's side: `gw_net.c` (`make_caps`, `gw_proof`), checked against the protocol's fixed
+   vectors (`tests/signal/test_sg.c`, `tests/standin/test_signal_standin.py`).
+
+Also changed there, not principles: `OPEN` marks nothing read (`READ` does); `SEND` and `PUT` carry a tag and are
+answered by the message or an error; photos as pens use `PIC ... pens=N;pal=CRC` and `EWPN` blocks (net.h's palette
+call and `ECN_PHOTO_PENS`: `docs/DESIGN-NOTE-GATEWAY-PALETTE.md`); no `N`, `U` or thumbnail lines; `SAVE` is Direct
+only in phase 1b.
 
 ### 4.4 What the Pi keeps
 

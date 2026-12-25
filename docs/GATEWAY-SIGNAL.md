@@ -1,6 +1,6 @@
 # EChat and the Gateway: the Signal service (protocol 1)
 
-Written 24 Dec 2026 for the Gateway session to implement and the EChat adapter (`src/net/signal/`) to speak.
+Written 24 Dec 2026 for the Gateway session to implement and the EChat adapter (`src/net/gateway/`) to speak.
 Decided 24 Dec 2026: Signal comes through the Gateway first; signal-cli runs behind the existing `chat` service on a
 Pi or Linux box; there is no Direct Signal and no SIGBENCH. This page is the contract between the two. The stand-in
 `tests/standin/signal_standin.py` implements it with fake data, and EChat's tests run against that.
@@ -61,10 +61,10 @@ The adapter upper-cases what was typed and drops spaces and dashes before it use
 lower case.
 
 ```
-Atari   HELLO  1  signal  <appver>  <cnonce>          cnonce: 16 random bytes as 32 hex characters
-Gateway C      1.0  <gwver>  <gnonce>  <gproof>       gproof = HMAC(secret, "gw1:" + cnonce + ":" + gnonce), 64 hex
+Atari   HELLO  1  signal  <appver>  <cnonce>  <caps>  cnonce: 16 random bytes as 32 hex characters; caps: GATEWAY-PROTOCOL 3.3
+Gateway C      1.0  <gwver>  <gnonce>  <gproof>       gproof = HMAC(secret, "gw1:signal:" + cnonce + ":" + gnonce), 64 hex
         (the Atari checks gproof; a mismatch: it closes without sending AUTH and asks for the secret again)
-Atari   AUTH   <proof>                                proof  = HMAC(secret, "at1:" + gnonce + ":" + cnonce)
+Atari   AUTH   <proof>                                proof  = HMAC(secret, "at1:signal:" + gnonce + ":" + cnonce)
 Gateway OK     1.0  4096  2000  1048576  196608  60   (minor version, max line, max text bytes, max PUT bytes, max
                                                       photo bytes down, QR life in seconds; section 11)
 Gateway A      <state> ...                            the sign-in state (section 4)
@@ -75,6 +75,10 @@ Gateway S      <text>                                 optional: the connection's
   `AUTH` proves the Atari does. A wrong `AUTH`: `X 401 AUTH`, and the Gateway closes. Five wrong `AUTH`s from one address
   in 60 s: `X 423 AUTH <seconds>` and no answer to that address for the seconds given. The Gateway answers nothing but
   `C`, `OK`, `X` before `AUTH` has passed: no `A`, no `I`, no `M`.
+- **The network's name is in both proofs (protocol 1.0, decided 24 Dec 2026)**, as `HELLO` sent it, and the fixed test
+  vectors are in `docs/GATEWAY-PROTOCOL.md` 3.2 (EChat's `tests/signal/test_sg.c` and `tests/standin/test_signal_standin.py`
+  copy them). `HELLO` also carries `caps` (machine, picture, colours, maxpic, lang, charset); a network not served is
+  `X 421 HELLO signal`.
 - `cnonce` and `gnonce` are exactly 32 hex characters (16 random bytes); anything else ends the connection.
 - The Gateway's log names the address of a connection and counts: never the secret, a proof, a nonce, a name or a text.
 - `HELLO`'s `appver` is "0.9" style text, kept for the Gateway's counts. A major version the Gateway does not speak:
@@ -392,7 +396,7 @@ against the release it ships and tells the hub what differs.
     no part of them (to be settled with the hub, NEXT.md "Planned: Signal").
 13. **Terms.** Signal's Terms on unofficial clients are not read (not decided). Nothing in EChat's tests touches Signal.
 
-## 13. EChat's side: what the adapter does with it (`src/net/signal/`, for the window's session)
+## 13. EChat's side: what the adapter does with it (`src/net/gateway/`, for the window's session)
 
 `ecn_signal` ("signal", "Signal", caps GATEWAY, GROUPS, PHOTOS, SEND_PHOTOS, REPLY, READ_RECEIPTS) is the third entry in
 `src/net/nets.c`. Its sign-in steps, in the order it asks: `ECN_ASK_SERVER` (the Gateway's address, only when the setting
@@ -410,7 +414,14 @@ The failures of a link and of the connection are told apart by the `ECN_EV_ERROR
 groups `ECN_CHAT_GROUP`, read-only groups `ECN_CHAT_READONLY`. Events: `A READY` is `ECN_ASK_NONE` after `Online`;
 `L`/`I` are chat rows; `M` a message; `G` an `ECN_EV_PAGE`; `D`, `R`, `Q` are `ECN_EV_DELETED`, `ECN_EV_READ`, `ECN_EV_GONE`;
 `Z` `ECN_EV_WAIT`; `X` an `ECN_EV_ERROR` (or a photo's failure for `PIC`); `H` and `S` status lines. Settings read through
-`ECN_HOST.setting`: `server` ("host" or "host:port", port 8880 by default) and, for the rigs only, `ping_ms`, `dead_ms`,
-`backoff_ms`, `send_ms`. The adapter holds about 33 KB on the heap (an input line, an output buffer, seven event slots)
+`ECN_HOST.setting`: `server` ("host" or "host:port", port 8880 by default); the machine's own, which the program sets and
+`HELLO`'s `caps` carry (protocol 3.3, 8): `machine` (`st`, `ste`, `tt`, `falcon`, `ct60`, `other`), `picture` (`pens` on a 68000,
+else `jpeg`; an INF line `PICTURE=` in `[SIGNAL]` wins), `colours` (the pens' count), `maxpic` (`WxH`, the screen's) and `lang`;
+and, for the rigs only, `ping_ms`, `dead_ms`, `backoff_ms`, `send_ms`. With `picture=pens` the adapter asks the host for the
+screen's pens (`ECN_HOST.palette`, `docs/DESIGN-NOTE-GATEWAY-PALETTE.md`), sends them once a connection (`PAL`), names their
+CRC in each `PIC` and hands the `EWPN` block on marked `ECN_PHOTO_PENS`; a Gateway that has no `aerapens` answers `P ... 0x0`
+with a text containing "for this screen are not available": EChat shows its own words ("Pictures for this screen are not
+available") and logs the Gateway's. Uploads go up to what `OK` announces, at most 8 MB (Signal: 1 MB). The adapter holds about
+33 KB on the heap (an input line, an output buffer, seven event slots)
 and a photo only while it is on its way to the core; its code is about 15 KB on a 68000. The one connection is opened with
 the host's `open`, which on the Atari waits for the connect (as Telegram's does); nothing else waits.

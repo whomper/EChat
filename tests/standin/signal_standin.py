@@ -14,6 +14,8 @@ usage: signal_standin.py [--port PORT] [--log FILE] [--secret S] [options]
   --qr-seconds F      a link QR lasts this long and a fresh one follows (default 60)
   --scan-after F      the "phone" scans the first QR this many seconds after it was shown (default: never)
   --link-fail R       the link attempt ends with A LINKFAIL R after the first QR's life
+  --link-fail-seq A,B the first attempt fails with reason A, the second with B, ... (the last one repeats): the rig's
+                      refused, limit and other alerts in one run
   --push-after F      F seconds after AUTH: a new message from Ann (M when her chat is open, I always),
                       then R (our message read) and D (a message deleted), a few 0.1 s apart
   --unlink-after F    F seconds after AUTH: A OUT unlinked (the account is unlinked on the phone)
@@ -153,6 +155,7 @@ class World:
         self.auth_bad = 0
         self.closed_once = False
         self.sends = 0
+        self.link_attempts = 0
         t0 = 1796900000
         ann = self.add("c1", "Ann Test", "U")
         ben = self.add("c2", "Ben Sample", "U")
@@ -293,8 +296,8 @@ def start_link(conn, n=1):
     t_scan = st["t_scan"]
     if t_scan is not None and time.time() + life > t_scan:
         conn.after(max(0.0, t_scan - time.time()), lambda: finish_link(conn))
-    elif OPTS.link_fail:
-        conn.after(life, lambda: fail_link(conn, OPTS.link_fail))
+    elif st.get("fail"):
+        conn.after(life, lambda: fail_link(conn, st["fail"]))
     else:
         conn.after(life, lambda: start_link(conn, n + 1))
 
@@ -476,7 +479,11 @@ def handle(conn, line):
         if w.linked:
             conn.send(mkline("X", 409, "LINK", "Already linked"))
         else:
-            conn.link = dict(done=False, t_scan=time.time() + OPTS.scan_after if OPTS.scan_after is not None else None)
+            seq = OPTS.link_fail_seq.split(",") if OPTS.link_fail_seq else []
+            fail = seq[min(w.link_attempts, len(seq) - 1)] if seq else OPTS.link_fail
+            w.link_attempts += 1
+            conn.link = dict(done=False, fail=fail,
+                             t_scan=time.time() + OPTS.scan_after if OPTS.scan_after is not None else None)
             start_link(conn)
     elif verb == "SIGNOUT":
         w.linked = False
@@ -641,6 +648,7 @@ def main():
     ap.add_argument("--qr-seconds", type=float, default=60.0)
     ap.add_argument("--scan-after", type=float, default=None)
     ap.add_argument("--link-fail")
+    ap.add_argument("--link-fail-seq")
     ap.add_argument("--push-after", type=float, default=None)
     ap.add_argument("--unlink-after", type=float, default=None)
     ap.add_argument("--expire-after", type=float, default=None)
