@@ -124,6 +124,16 @@ $(O)/tgnet.elf: $(OBJS) $(O)/tgnet.o $(COMMON)/atari/link.ld
 $(O)/tgnet.o: ../tests/hatari/tgnet/tgnet.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# PALCHG.ACC (tests/hatari/window/palchg.c): the window rig's accessory that changes the screen's pens while EChat runs
+# (standin_rig.py --signal ... --only palette); not in `all`, never in a release
+palchg: $(O)/PALCHG.ACC
+$(O)/PALCHG.ACC: $(O)/palchg.elf $(COMMON)/tools/elf2tos.py
+	python3 $(COMMON)/tools/elf2tos.py $< $@
+$(O)/palchg.elf: $(addprefix $(O)/,crt0.o nf.o gem.o libc.o tos.o palchg.o) $(COMMON)/atari/link.ld
+	$(CC) $(LDFLAGS) -o $@ $(addprefix $(O)/,crt0.o nf.o gem.o libc.o tos.o palchg.o) -lgcc
+$(O)/palchg.o: ../tests/hatari/window/palchg.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
 # TLSBENCH.TOS (tests/aranym: a key exchange's costs through TLS.OVL's crypto, no network); not in `all`
 tlsbench: $(O)/TLSBENCH.TOS
 $(O)/TLSBENCH.TOS: $(O)/tlsbench.elf $(COMMON)/tools/elf2tos.py

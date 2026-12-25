@@ -30,7 +30,9 @@ the screen's pens are the program's, not the network's: the same reason `file_re
 ## Who calls it
 
 - **The Gateway adapter** (`src/net/gateway/gw_net.c`), only when its host setting `picture` is `pens`:
-  after `OK`, and again when the Gateway answers `K need`. Never in a hot loop: one call a connection.
+  after `OK`, again when the Gateway answers `K need`, and when a picture is asked for (to see that the screen's pens are still the ones it
+  sent: a palette the user set; a different count is a new connection). Never in a hot loop: a call a connection and one for each
+  request for a picture, four to sixteen `vq_color` calls on an ST.
 - **The program** (`atari/echat_host.c`) implements it by asking `ui/echat.c`, which owns the screen
   (`scr_pens` of common, the table the dither already uses). The program also reads `ev->code` and
   `ECN_PHOTO_PENS` in its photo path (`ph_take`, `ph_job`): a pens picture skips the decoder and the dither and

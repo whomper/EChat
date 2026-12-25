@@ -42,6 +42,7 @@ package (NO_TLS060=1 in the environment leaves it out: a CT63 then stops at the 
 Make first: make -C atari (build/atari/ECHATT.PRG).
 """
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -1958,6 +1959,105 @@ def run_signal_pens(work, spec, transport):
     return r.ok
 
 
+def acc_wait(r, text, secs=20):
+    """a line the helper accessory (PALCHG.ACC) wrote to the emulator's console, from where the log is now"""
+    end = time.time() + secs
+    while time.time() < end:
+        if text in open(r.log, errors="replace").read():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def pal_lines(w):
+    """what the Signal stand-in says it was given as pens (rx PAL n crc C), and its K need answers, in order"""
+    try:
+        return [l.split()[2:] if l.startswith("rx PAL") else ["need"] for l in open(os.path.join(w, "signal-standin.log"))
+                if re.match(r"rx PAL \d", l) or l.startswith("tx K need")]
+    except FileNotFoundError:
+        return []
+
+
+def run_signal_palette(work, spec, transport, forget=1):
+    """an ST or STE, Signal linked, pictures as pens: the screen's pens changed while linked (PALCHG.ACC, the rig's
+    accessory, sets pens 1 to 3 through the VDI when C:\\PALCHG.TRG appears). EChat sends the pens as they are now
+    (PAL again, another CRC) when the next picture is asked for, before the picture. With forget = 1 the Gateway has
+    lost the palette after the first picture (--forget-pal 1) as well and answers the next K need: the pens go once
+    more and the big photo comes"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-palette%d" % forget)
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    sgp, sgport = sg_standin(w, *(["--forget-pal", forget] if forget else []))
+    inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=0\r\nSIGNAL=1\r\n") % (transport, 1, ) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+    r = Rig(w, spec, transport, 1, inf)
+    acc = os.path.join(ROOT, "build", "atari", "PALCHG.ACC")
+    r.expect(os.path.exists(acc), "PALCHG.ACC is built (make -C atari palchg)")
+    if os.path.exists(acc):
+        shutil.copy(acc, os.path.join(r.hd, "PALCHG.ACC"))
+    print("ECHATT on %s, Signal alone, its stand-in on port %d: the pens changed while linked (%s)"
+          % (r.m.describe(), sgport, "the Gateway forgets the palette too" if forget else "the Gateway keeps what it was sent"))
+    r.start()
+    try:
+        sg_secret(r)
+        rows = sg_rows(r, 120)
+        r.expect(len(rows) >= 6, "Signal linked: %d rows" % len(rows))
+        time.sleep(3)
+        r.shot("sq1-list")
+        png = os.path.join(r.shots, "sq1-list.png")
+        at_chat = len(r.lines())
+        at = [l for l in r.lines() if l.startswith("ECHAT list at ")][-1].split()
+        lx, ly, lw, lh = (int(x) for x in at[3:7])
+        dbl = 2 if spec.split(":")[0].startswith("ST") and spec.endswith("med") else 1
+        r.click(lx + lw // 2, (ly + lh + lh // 2) * dbl, png)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open signal c1"), 30), "Ann's chat opened")
+        ph = r.find(lambda l: l.startswith("ECHAT photo c1 ") and " at " in l, 120, at_chat)
+        r.expect(ph and "failed" not in ph, "her photo shown as pens: %s" % ph)
+        time.sleep(2)
+        r.shot("sq2-chat")
+        before = pal_lines(w)
+        r.expect(len(before) == 1 and before[0][0] == "4", "one palette sent, of 4 pens, for the first picture: %s" % before)
+        # the pens change under it
+        with open(os.path.join(r.hd, "PALCHG.TRG"), "w") as f:
+            f.write("1")
+        r.expect(acc_wait(r, "PALCHG done"), "the accessory changed pens 1 to 3 (the screen's colours moved)")
+        time.sleep(2)
+        r.shot("sq3-changed")
+        try:
+            from PIL import Image, ImageChops
+            a, b = (Image.open(os.path.join(r.shots, n + ".png")).convert("RGB") for n in ("sq2-chat", "sq3-changed"))
+            h = ImageChops.difference(a, b).convert("L").histogram()
+            r.expect(sum(h) - h[0] > 2000, "the screen's colours changed: %d pixels differ" % (sum(h) - h[0]))
+        except ImportError:
+            pass
+        if ph and " at " in ph:
+            vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
+            r.click(vx, vy * dbl, os.path.join(r.shots, "sq2-chat.png"))
+            r.expect(r.wait(lambda l: l.startswith("ECHAT viewer open "), 20), "the viewer opened")
+            vs = r.wait(lambda l: l.startswith("ECHAT viewer shown ") or l.startswith("ECHAT viewer failed"), 120)
+            r.expect(vs and "shown" in vs, "the big photo shown: %s" % vs)
+            time.sleep(1)
+            r.shot("sq4-viewer")
+            r.key(ESC)
+            r.expect(r.wait(lambda l: l == "ECHAT viewer closed", 20), "Esc closed the viewer")
+        after = pal_lines(w)
+        print("  (the stand-in's palette lines: %s)" % after)
+        r.expect(len(after) >= 2 and len(before) == 1 and after[1][0] == "4" and after[1][2] != before[0][2],
+                 "EChat sent the pens as they are now (another CRC) before the big picture: %s" % after)
+        if forget:
+            r.expect(len(after) == 4 and after[2] == ["need"] and after[3] == after[1],
+                     "the Gateway answered K need, and the same new pens went again: %s" % after)
+        else:
+            r.expect(len(after) == 2, "no K need, one palette more: %s" % after)
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        sgp.terminate()
+        sgp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def zbar(png, box):
     """the QR code in box (x, y, w, h) of the screenshot, read by zbarimg; None where it isn't there"""
     if not shutil.which("zbarimg"):
@@ -2007,7 +2107,9 @@ def main():
     if "--signal" in specs:         # DESIGN 16's scenarios (Telegram, Discord and Signal, the stand-ins): --signal MACHINE...
         specs = [s for s in specs if s != "--signal"] or ["Falcon-4"]
         runs = {"link": run_signal_link, "chats": run_signal_chats, "fail": run_signal_fail, "alerts": run_signal_alerts,
-                "gateway": run_signal_gateway, "pens": run_signal_pens}
+                "gateway": run_signal_gateway, "pens": run_signal_pens,
+                "palette": lambda w, s, t: run_signal_palette(w, s, t, 0),
+                "palette-lost": run_signal_palette}
         bad = [s for s in specs if not all([runs[k](sys.argv[1], s, transport) for k in only])]
         print("window with the stand-ins, Signal: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
         sys.exit(1 if bad else 0)

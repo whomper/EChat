@@ -75,6 +75,7 @@ struct ECN {
 	/* the pictures asked for (HELLO's caps): jpeg, or the screen's own pens with the palette the Gateway holds */
 	int pens, pens_n, pal_state, nopens, maxw, maxh;
 	char palcrc[9];
+	unsigned long palsum;		/* a sum of the pens the Gateway was last sent: the screen's pens may change under a connection */
 	long total;
 	/* the lines in and out */
 	char rx[RXN];
@@ -988,13 +989,37 @@ static void pump_out(ECN *n)
 	}
 }
 
-/* picture=pens: the screen's pens to the Gateway (PAL <n> <hex>), once a connection: the host gives them, the line is
-   written straight into the output (the colours are read into its far end, which is free: nothing else waits there) */
+/* a sum of the colours (rotate and xor: no multiply on a 68000) */
+static unsigned long pal_sum(const unsigned char *p, int len)
+{
+	unsigned long s = 0x811c9dc5UL;
+	while (len-- > 0)
+		s = ((s << 5) | (s >> 27)) ^ *p++;
+	return s;
+}
+
+/* a picture is waiting for the palette's answer or for its turn */
+static int pic_wanted(const ECN *n)
+{
+	int i;
+	for (i = 0; i < PW_N; i++)
+		if (n->w[i].st == W_WANT)
+			return 1;
+	return 0;
+}
+
+/* picture=pens: the screen's pens to the Gateway (PAL <n> <hex>): after OK, after K need, and when a picture is asked for
+   and the host's pens are not the ones last sent (a palette the user set; protocol 8.3). The host gives them, the line is
+   written straight into the output (the colours are read into its far end, which is free: nothing else waits there).
+   A change in their number (a new resolution) is a new HELLO */
 static void pal_run(ECN *n)
 {
 	int k, i;
 	char *o;
-	if (n->pal_state != PAL_NONE || n->txn != 0 || n->put.on)
+	unsigned long sum;
+	if (n->pal_state == PAL_SENT || n->txn != 0 || n->put.on)
+		return;
+	if (n->pal_state == PAL_OK && !pic_wanted(n))
 		return;
 	k = n->h->palette ? n->h->palette((unsigned char *)n->tx + TXN - 768, 256) : 0;
 	if (k != n->pens_n) {		/* the screen changed (a new resolution): a new HELLO says so */
@@ -1004,6 +1029,13 @@ static void pal_run(ECN *n)
 		n->backoff = 0;
 		return;
 	}
+	sum = pal_sum((const unsigned char *)(n->tx + TXN - 768), 3 * k);
+	if (n->pal_state == PAL_OK) {
+		if (sum == n->palsum)
+			return;
+		dlog(n, "pictures: the screen's colours changed, sending the pens again");
+	}
+	n->palsum = sum;
 	o = n->tx;
 	memcpy(o, "PAL\t", 4);
 	o += 4;

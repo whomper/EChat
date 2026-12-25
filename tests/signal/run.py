@@ -54,6 +54,11 @@ SCENARIOS = [
                     ("tx K need", 0, 0)]),
     ("pens256", [], [("hello picture=pens colours=256", 1, 1), ("rx PAL 256", 1, 1), ("rx PIC pens=256", 2, 2)]),
     ("pensneed", ["--forget-pal", "1"], [("rx PAL 16", 2, 2), ("tx K need", 1, 1), ("rx PIC pens=16", 3, 3)]),
+    # the screen's pens changed while linked: the same count (PAL again with another CRC before the next picture is asked for), or
+    # another count (a new HELLO)
+    ("pensrepal", [], [("rx PAL 4 crc", 2, 2), ("tx K need", 0, 0), ("rx PIC pens=4", 2, 2), ("auth ok", 1, 1)]),
+    ("pensresize", ["--forget-pal", "1"], [("hello picture=pens colours=4", 1, 1), ("hello picture=pens colours=16", 1, 1), ("rx PAL 16", 1, 1),
+                                           ("rx PIC pens=16", 1, 1), ("auth ok", 2, 2)]),
     ("pensgiveup", ["--need-always"], [("rx PIC pens=16", 3, 3), ("tx K need", 3, 3), ("auth ok", 1, 1)]),
     ("noaerapens", ["--no-aerapens"], [("rx PIC pens=16", 1, 1), ("auth ok", 1, 1)]),
     ("pensnopal", [], [("hello picture=jpeg colours=-", 1, 1), ("rx PAL", 0, 0), ("rx PIC", 1, 1)]),

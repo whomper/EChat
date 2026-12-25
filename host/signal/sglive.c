@@ -35,6 +35,7 @@ static char ping_ms[12] = "", dead_ms[12] = "", backoff_ms[12] = "100", send_ms[
 static int use_server = 1;
 static char s_picture[8] = "", s_colours[8] = "", s_machine[8] = "", s_maxpic[16] = "";
 static int pal_n;		/* the screen's pens the host gives (0: none); the grey ramp tests/standin's fixtures were made for */
+static int pal_tint;		/* not 0: pen 1's grey is this instead (the screen's pens changed under the program) */
 
 /* ---- the host's calls ---- */
 static unsigned long h_ms(void)
@@ -165,7 +166,7 @@ static int h_palette(unsigned char *rgb, int max)
 	if (pal_n < 2 || pal_n > max)
 		return 0;
 	for (i = 0; i < pal_n; i++)
-		rgb[3 * i] = rgb[3 * i + 1] = rgb[3 * i + 2] = (unsigned char)(i * 255 / (pal_n - 1));
+		rgb[3 * i] = rgb[3 * i + 1] = rgb[3 * i + 2] = (unsigned char)(i == 1 && pal_tint ? pal_tint : i * 255 / (pal_n - 1));
 	return pal_n;
 }
 /* the files a photo is sent from: the real file, except "big.jpg" which says it is 9 MB and "five.jpg", 5 MB of a JPEG's start
@@ -628,6 +629,67 @@ static void sc_pensneed(void)
 	check(pump(4000, p_photo, mark), "the second asked after K need: it comes");
 	q = last_photo(mark);
 	check(q && q->plen > 20 && (q->pcode & ECN_PHOTO_PENS), "as pens");
+	finish();
+	check_log();
+}
+
+/* the screen's pens changed while linked (a control panel's colours): when the next picture is asked for the adapter sends the pens as
+   the host has them now (another CRC, no K need), and the picture comes made for them */
+static void sc_pensrepal(void)
+{
+	int mark, n = pal_n;
+	REC *m, *p, *q;
+	unsigned char rgb[768];
+	int i;
+	up();
+	m = photo_msg();
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 0);
+	pump(3000, p_photo, mark);
+	p = last_photo(mark);
+	check(p && p->plen > 20, "the first picture, for the pens as they were");
+	pal_tint = 77;
+	for (i = 0; i < n; i++)
+		rgb[3 * i] = rgb[3 * i + 1] = rgb[3 * i + 2] = (unsigned char)(i == 1 ? pal_tint : i * 255 / (n - 1));
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 1);
+	check(pump(4000, p_photo, mark), "the second, after the new pens were sent: it comes");
+	q = last_photo(mark);
+	check(q && q->plen > 20 && (q->pcode & ECN_PHOTO_PENS), "as pens");
+	check(q && p && q->plen > 20 && ((unsigned long)q->pdata[16] << 24 | (unsigned long)q->pdata[17] << 16 | (unsigned long)q->pdata[18] << 8 | q->pdata[19])
+	      == crc32_(rgb, 3 * n), "its CRC is the changed palette's: the Gateway holds what the adapter sent last");
+	finish();
+	check_log();
+}
+
+/* the screen changed its number of pens while linked (a new resolution): when the next picture is asked for the adapter finds it, connects
+   again with the new count in HELLO (the picture asked for is not loaded, as on any lost link), sends that many pens, and the next
+   picture comes made for them */
+static void sc_pensresize(void)
+{
+	int mark;
+	REC *m, *p, *q, *s;
+	up();
+	m = photo_msg();
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 0);
+	pump(3000, p_photo, mark);
+	p = last_photo(mark);
+	check(p && p->plen > 20, "the first picture, 4 pens");
+	pal_n = 16;
+	strcpy(s_colours, "16");
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 1);
+	check(pump(8000, p_photo, mark), "the second: answered at once, not loaded (the link is made again)");
+	s = last_photo(mark);
+	check(s && s->plen == -1 && strstr(s->text, "link"), "no picture, and the link as the reason");
+	check(pump(8000, p_ready, mark), "the account is ready again, on the new screen");
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 1);
+	check(pump(8000, p_photo, mark), "the third comes");
+	q = last_photo(mark);
+	check(q && q->plen > 20 && (q->pcode & ECN_PHOTO_PENS), "as pens");
+	check(q && q->pdata[7] == 15, "made for 16 pens");
 	finish();
 	check_log();
 }
@@ -1200,7 +1262,7 @@ static const SC scenarios[] = {
 	{ "ratelimit", sc_ratelimit, "" }, { "silent", sc_silent, "ping=100,dead=600" }, { "sendsilent", sc_sendsilent, "send=400" },
 	{ "putstop", sc_putstop, "" },
 	{ "pens2", sc_pens2, "pens=2" }, { "pens4", sc_pens4, "pens=4" }, { "pens16", sc_pens16, "pens=16" },
-	{ "pens256", sc_pens256, "pens=256" }, { "pensneed", sc_pensneed, "pens=16" }, { "pensgiveup", sc_pensgiveup, "pens=16" },
+	{ "pens256", sc_pens256, "pens=256" }, { "pensneed", sc_pensneed, "pens=16" }, { "pensrepal", sc_pensrepal, "pens=4" }, { "pensresize", sc_pensresize, "pens=4" }, { "pensgiveup", sc_pensgiveup, "pens=16" },
 	{ "noaerapens", sc_noaerapens, "pens=16" }, { "pensnopal", sc_pensnopal, "pens=16 nopal" },
 	{ "pensmismatch", sc_pensmismatch, "pens=16 colours=4" }, { "hello421", sc_hello421, "" }, { "hello426", sc_hello426, "" },
 	{ "put5", sc_put5, "" }, { "put5capped", sc_put5capped, "" },

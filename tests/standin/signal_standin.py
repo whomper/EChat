@@ -574,7 +574,7 @@ def handle(conn, line):
             return
         conn.pal = rgb
         conn.send(mkline("K", "%08x" % (zlib.crc32(rgb) & 0xffffffff)))
-        log("rx PAL %d" % n)
+        log("rx PAL %d crc %08x" % (n, zlib.crc32(rgb) & 0xffffffff))
     elif verb == "PUT":
         n = int(f[6])
         if n > OPTS.max_put or n < 1:
