@@ -801,8 +801,7 @@ EChat can show your Signal chats beside the others. It does not sign up a phone 
 Signal for it. Nothing about Signal is kept on the Atari but the Gateway's address and the pairing secret. The
 service is off until you switch it on.
 
-*The Terms line (what Signal's terms say about programs like this one) is the owner's to settle: this
-paragraph is a placeholder and says nothing about it yet.*
+EChat is an unofficial program, not made or approved by Signal. Using it is subject to Signal's own Terms of Service; read the current terms at signal.org/legal/#terms-of-service, and use a spare account first if unsure.
 
 ### What you need
 
@@ -1109,6 +1108,15 @@ EChat is being built. What it doesn't do yet:
 - **Two-step verification** isn't done on the Gateway yet.
 - **Emoji** and scripts the Atari's fonts don't have show as "?".
 - A **desk accessory**: not yet.
+
+## Terms of service
+
+Each service has its own terms, and they are the service's to write and to change. EChat doesn't repeat or
+summarize them, so they can't go out of date here: read the current ones.
+
+- **Telegram:** EChat is an unofficial program, not made or approved by Telegram. Using it is subject to Telegram's own Terms of Service; read the current terms at telegram.org/tos, and use a spare account first if unsure.
+- **Discord:** EChat is an unofficial program, not made or approved by Discord. Using it is subject to Discord's own Terms of Service; read the current terms at discord.com/terms, and use a spare account first if unsure.
+- **Signal:** EChat is an unofficial program, not made or approved by Signal. Using it is subject to Signal's own Terms of Service; read the current terms at signal.org/legal/#terms-of-service, and use a spare account first if unsure.
 
 ## About EChat
 

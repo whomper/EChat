@@ -7,7 +7,7 @@ Pi or Linux box; there is no Direct Signal and no SIGBENCH. This page is the con
 
 **Decided 25 Dec 2026:** port 8880; Signal runs on the Pi; a spare Signal account first, the main account only after it
 has been seen to work; a plain store of the last 10,000 messages; the exception to guideline 7.3 (plain TCP) approved;
-the packages approved (JRE 25, signal-cli 0.14.11, an own libsignal arm64 build). **Still open:** Signal's Terms line.
+the packages approved (JRE 25, signal-cli 0.14.11, an own libsignal arm64 build). **Terms (decided 25 Dec 2026):** no summary of any provider's terms; the guide and README refer to each provider's own current terms.
 No account, number, token or traffic to Signal is used anywhere in EChat's tests.
 
 Marks: **[K]** is what I know of signal-cli from memory, unverified: the Gateway side checks each one against the
@@ -395,7 +395,7 @@ against the release it ships and tells the hub what differs.
     JRE 25, signal-cli 0.14.11, an own libsignal arm64 build). The Gateway session decides how signal-cli is started and supervised (its own unit).
 12. **Licenses:** signal-cli is GPLv3 and libsignal AGPLv3; the Gateway runs them as separate programs, EChat's zip carries
     no part of them (to be settled with the hub, NEXT.md "Planned: Signal").
-13. **Terms.** Signal's Terms on unofficial clients are not read (not decided). Nothing in EChat's tests touches Signal.
+13. **Terms.** No summary of Signal's terms (decided 25 Dec 2026): the guide refers to Signal's own current terms. Nothing in EChat's tests touches Signal.
 
 ## 13. EChat's side: what the adapter does with it (`src/net/gateway/`, for the window's session)
 

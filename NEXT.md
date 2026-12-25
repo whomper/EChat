@@ -371,7 +371,7 @@ history, send, reply, read marks, photos, errors, limits for a 4 MB machine, and
 (`sg_net.c`, `sg_wire.c`, `sg_sha.c`: the third service, "signal", letter S), `host/signal/sglive.c` and `tests/signal/`
 (`make test-sg`; 25 scenarios in `make itest`). **Decided 25 Dec 2026:** port 8880; Signal runs on the Pi; a spare Signal account first, the main account only after it
 has been seen to work; a plain store of the last 10,000 messages; the exception to guideline 7.3 approved; the packages approved (JRE 25,
-signal-cli 0.14.11, an own libsignal arm64 build). **Still open:** Signal's Terms line. **The window's part is built (24 Dec 2026, branch `signal-gw`, `ui/echat.c`, against the stand-in only):** the rail's letter
+signal-cli 0.14.11, an own libsignal arm64 build). **Terms (decided 25 Dec 2026):** no summary of any provider's terms; the guide and README refer to each provider's own current terms. **The window's part is built (24 Dec 2026, branch `signal-gw`, `ui/echat.c`, against the stand-in only):** the rail's letter
 S and the Service menu with Telegram + Signal and with all three (generic: a service's first letter, its color from its
 place); a Settings > Signal page (the Gateway's address, `host` or `host:port`, 8880 by default, kept as `SERVER=` in
 `[SIGNAL]`; no Connect and no DSP, as Signal has no Direct; a service switched on with no address gets the alert that opens
@@ -398,7 +398,7 @@ The window tells the link's failures apart by the adapter's `ECN_EV_ERROR` code 
 423 locked out, 901 expired, 902 not scanned in time, 903 refused, 904 the phone's device limit, 905 any other link failure, 906 the
 Gateway does not answer; `make itest` checks each). The new pairing secret: `sign_in(ECN_ASK_TOKEN, secret)` is taken while linked too, kept, and the link made
 again with it (a Gateway that does not know it gets the usual question again); Cancel leaves the link as it was. The user guide has a Signal section
-(its Terms paragraph is a placeholder: the Terms line is the owner's to settle). **Results (24 and 25 Dec 2026, stand-ins only):** `standin_rig.py WORK --signal MACHINE`
+(its Terms paragraph now refers to Signal's own terms: decided 25 Dec 2026). **Results (24 and 25 Dec 2026, stand-ins only):** `standin_rig.py WORK --signal MACHINE`
 (73 checks, with the secret button's) passes on Falcon-4, Falcon-4:256, TT:mono and TT:ttmed; the Telegram-only window and the Telegram + Discord window
 (`--discord`) matched 0.8's screens pixel for pixel except the clock times in the list and bubbles, the Settings page (a third check box and a Signal tab) and two
 timing-dependent shots (24 Dec). **Speed** (25 Dec, `speed.py` on Falcon-4:256, three runs of 0.8 and of this branch interleaved, AESGAP in ms): "the list scrolled a

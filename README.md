@@ -27,6 +27,10 @@ Atari with a 68020 or better). The Gateway, for the ST and STE, comes next.
   EHypView or ST-Guide.
 - **Hebrew**, in the Atari character set, with the family's fonts.
 
+**Terms of service.** EChat is an unofficial program, not made or approved by Telegram, Discord or Signal. Using it is
+subject to each service's own Terms of Service; read the current terms (telegram.org/tos, discord.com/terms,
+signal.org/legal/#terms-of-service), and use a spare account first if unsure.
+
 ## Getting started
 
 Download the latest `echat-x.y.zip` from **[Releases](../../releases/latest)** and unpack it. It contains:
