@@ -422,6 +422,6 @@ screen's pens (`ECN_HOST.palette`, `docs/DESIGN-NOTE-GATEWAY-PALETTE.md`), sends
 CRC in each `PIC` and hands the `EWPN` block on marked `ECN_PHOTO_PENS`; a Gateway that has no `aerapens` answers `P ... 0x0`
 with a text containing "for this screen are not available": EChat shows its own words ("Pictures for this screen are not
 available") and logs the Gateway's. Uploads go up to what `OK` announces, at most 8 MB (Signal: 1 MB). The adapter holds about
-33 KB on the heap (an input line, an output buffer, seven event slots)
-and a photo only while it is on its way to the core; its code is about 15 KB on a 68000. The one connection is opened with
+33.5 KB on the heap (33518 bytes) (an input line, an output buffer, seven event slots)
+and a photo only while it is on its way to the core; its code is about 18 KB on a 68000 (18240 bytes of the engine, the profile, the wire helpers and SHA; 15.5 KB before the pens, the caps and the profile). The one connection is opened with
 the host's `open`, which on the Atari waits for the connect (as Telegram's does); nothing else waits.

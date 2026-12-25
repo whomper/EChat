@@ -408,6 +408,53 @@ rig's sign-in typing** (`run()`'s wrong code): the same failure comes in 0.8 its
 branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), after a wrong code the alert's OK or the right code's keys are lost or late (a lost break, as the rig's `key()` says) and the rig waits its
 60 s out: a rig fault, not Signal's. **Not done:** the Gateway's own side, a real Signal, the owner's confirmation of the words.
 
+**Protocol 1.0 (25 Dec 2026, branch `signal-gw`; against the stand-in only, the Gateway's `chatgate.py` not seen):** EChat's side of
+`docs/GATEWAY-PROTOCOL.md` (on branch `gateway-protocol`), in these steps:
+- **Shared code first:** `docs/DESIGN-NOTE-GATEWAY-PALETTE.md` (what, why, signature, callers, memory, back-compat) and then `net.h` in a commit
+  of its own: `ECN_HOST.palette` (the screen's pens by register; last member, 0 in every host that has none) and `ECN_PHOTO_PENS` (bit 1 of
+  `ECN_EV_PHOTO`'s code; bit 0 is `ECN_PHOTO_BIG`). Telegram's and Discord's adapters did not change; the six positional host initialisers got a
+  trailing `0` (`-Wextra`).
+- **The wire code moved to `src/net/gateway/`** (`gw_net.c` the engine, `gw_signal.c` Signal's `GW_PROFILE` and `ecn_signal`, `gw_wire.c`,
+  `gw_sha.c`, `gw.h`, `gw_net.h`); `sg_` is `gw_`. What a network owns (its name in `HELLO` and the proofs, `SGSECRET`/`SGSERVER`, `sgnl://`, the
+  title in the words) is the profile; a second table (`ecn_telegram_gw`, with the TLS version) is one more file. Signal's behaviour is the same:
+  the 30 scenarios that were there pass unchanged.
+- **The network's name is in both proofs** (`gw1:signal:...`, `at1:signal:...`): `gw_proof(secret, kind, net, a, b)`; the document's four fixed
+  vectors are in `tests/signal/test_sg.c` (C) and `tests/standin/test_signal_standin.py` (Python), and `vec.py` checks both networks against Python.
+- **`HELLO`'s caps** (`machine`, `picture`, `colours`, `maxpic`, `lang`, `charset=utf8`, `asks=qr`) from host settings the program sets in
+  `svc_pictures_set` (`_MCH`, `_CPU`: pens on a 68000, jpeg from a 68020; `maxpic` the screen; the INF's `[SIGNAL] PICTURE=` wins).
+- **Pens (ST, STE):** `PAL` once a connection, `K <crc>` kept and named in each `PIC` (`pens=N;pal=CRC`), `K need` answered by `PAL` and the
+  asking again (twice at most), the `EWPN` block marked `ECN_PHOTO_PENS`; the core unpacks it (`ph_ewpn`: no decode, no dither) and gives it
+  to `ph_make`. `P 0x0` "...for this screen are not available" (a Gateway without `aerapens`): EChat's words "Pictures for this screen are
+  not available", the Gateway's text only in the log, no more asking on that connection. Save photo as on pens says it cannot. The stand-in
+  answers with real `aerapens` output (`tests/standin/ewpn_fixtures.py`, made by `mkpens.py` from the stand-in's picture: 2, 4, 16 and 256 pens).
+- **Uploads up to 8 MB** (`PUT_MAX`; `OK`'s own number still rules: Signal's 1 MB); the stand-in's `--max-put` and its X 413 + close.
+- **The stand-in:** `HELLO` caps read, `X 421 HELLO signal` for another network, `X 426 HELLO 1` for another major or a charset it cannot
+  speak, `OK`'s extras, `PAL`/`K`, `--no-aerapens`, `--forget-pal`, `--need-always`, `--hello-reject`, `--link-fail-seq`.
+- **Rigs:** `standin_rig.py --signal` has, besides link, chats and fail, **alerts** (refused, limit, other: each alert in its words and "New code"
+  asking again), **gateway** (X 423's lock-out alert; no Gateway at the address) and **pens** (an ST or STE: Ann's photo as pens, in the chat
+  and the viewer; ST medium's tall pixels allowed for). `RIG_TIMES=1` stamps its lines with seconds.
+- **Results (25 Dec 2026; stand-ins only; one rig at a time).** `make test`, `make itest` (Signal: 43 scenarios now, 13 new: pens at 2, 4, 16 and
+  256 pens, K need, giving up, no aerapens, no palette call, a disagreeing colours setting, X 421, X 426, an upload of 5 MB under an 8 MB cap and
+  refused under 1 MB), `make -C atari`, `make check060`, `make firebee` pass. The window rig `standin_rig.py --signal`, all five scenarios (88 checks) passes on
+  **Falcon-4, Falcon-4:256, TT:mono and TT:ttmed**; the new `pens` scenario (8 checks) passes on **ST:med, ST:mono and STE:med** (ST medium and
+  mono, EmuTOS and TOS 1.04 and 1.62): the photo comes as the stand-in's real `aerapens` pens (404 bytes with 2 pens, 788 with 4; a JPEG there is
+  about 700) in the chat and in the viewer, drawn with no decode and no dither. (Two earlier `chats` runs on Falcon-4 stalled at the viewer, 55 s late,
+  while the container was busy with other jobs and leftover serial bridges of killed rigs; the same build then passed twice with the machine idle, and the
+  commit before the program's changes passed too. Treat that scenario as sensitive to a loaded machine: it times the stand-in's pushes at 100 s.)
+  **Memory:** the adapter's code 15528 -> 18240 bytes (m68000, -Os: `gw_net.o` 15381, `gw_sha.o` 1650, `gw_wire.o` 930, `gw_signal.o` 279; +2.7 KB
+  for the caps, pens, K handling and the profile), its heap (`sizeof(struct ECN)`) 33474 -> 33518 bytes (+44); ECHAT.PRG 616065 -> 619935 bytes
+  with the core's `ph_ewpn` and settings. **Speed** (`speed.py`, interleaved pairs of 0.8 and this branch, AESGAP in ms, Falcon-4:256 two pairs, Falcon-4:16
+  four, TT:mono two): no row is newly over its time except one that was already at the edge: Falcon-4:16 "a long chat scrolled a line", limit 50, 0.8 gave
+  50, 45, 50, 50 and this branch 60, 45, 50, 55 (and, in two more runs against the commit before this work, 60 and 55 for that commit, 60 and 50
+  here), so it came with the Signal branch before this work, not with it. Other rows within 10 ms of 0.8's but "a chat with a photo opened"
+  (Falcon-4:256: 225, 225 against 245, 245; Falcon-4:16: 165 to 195 on both sides, the spread of the row) and "a channel opened" (Falcon-4:16: 195 to 205
+  against 210 to 220; limit 300). **Not proven:** a real Gateway (the stand-in's `aerapens` pens are real, its answers are not a Gateway's);
+  pens on a real ST or STE, a real TOS 1.x and a real STinG (Hatari's only); `_MCH` and `_CPU` on a CT60, a Hades or a Milan; pens at 16 colours on screen
+  (EChat does not run in ST low) and at 256 (the stand-in has them, no screen of that depth runs on a 68000 here); a palette that changes while
+  connected (`K need` covers a Gateway that lost it; a resolution switch connects again); the owner's words ("Pictures for this screen are not
+  available", the Save refusal) are proposals like the others.
+
+
 ## Planned: Signal, evaluated first (decided 18 Dec 2026; superseded 24 Dec 2026 by the Gateway-first decision above)
 
 Signal is EChat's next service after Telegram (DESIGN decision 13; the adapter interface of decision 9 fits).

@@ -842,10 +842,17 @@ square in the rail ([Several services in one window](#two-or-more-services)). Pe
 you may not write in is read only. A message shows its sender in a group, a **reply** shows the message it answers,
 and a photo is shown as a photo ([Photos](#photos)); other attachments are named in square brackets.
 
+On an ST or STE the Gateway makes each photo ready for the screen's own colours, as the pens EChat can draw at once
+(a 68000 could not decode a JPEG in any useful time); on a Falcon, a TT or a faster machine it sends a JPEG and EChat
+makes it ready itself. A Gateway installed without its picture tool cannot do this for an ST or STE: the photo's box then says
+"Pictures for this screen are not available". A photo made for the screen cannot be saved as a picture file
+(**Save photo as...** says so).
+
 ### Writing
 
 Type in the reply line; Return sends. **Reply**, and **File > Send photo...** (JPEG or PNG), work as in Telegram.
-Signal's limits are the Gateway's: a message is at most 2000 bytes.
+Signal's limits are the Gateway's: a message is at most 2000 bytes, and a photo to send up to the size the Gateway
+announces (1 MB for Signal for now).
 
 ### Staying linked
 
