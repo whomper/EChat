@@ -1628,7 +1628,10 @@ def run_signal_chats(work, spec, transport):
     tcp, http = standin.serve()
     dcp, dcport = dc_standin(w)
     pace = PACE
-    sgp, sgport = sg_standin(w, "--push-after", pace, "--offline-after", pace + 45, "--unlink-after", pace + 90)
+    # the stand-in's events count from a file the rig makes when the chat steps are done (seconds, not a clock from the sign-in: a
+    # busy machine slows the Atari's steps and not the stand-in's clock, and the push came in the middle of the viewer)
+    trigger = os.path.join(w, "events.go")
+    sgp, sgport = sg_standin(w, "--trigger", trigger, "--push-after", pace, "--offline-after", pace + 45, "--unlink-after", pace + 90)
     port = tcp if transport == "tcp" else http
     inf = (INF + "[DISCORD]\r\nSERVER=127.0.0.1:%d\r\n[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n") % (transport, port, dcport, sgport)
     r = Rig(w, spec, transport, port, inf)
@@ -1703,7 +1706,8 @@ def run_signal_chats(work, spec, transport):
                 r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " out " in l, 60), "the photo is in the chat as ours")
             time.sleep(3)
             r.shot("sc5-sent")
-            print("  (%d s since Signal's first row; the stand-in pushes at %d s)" % (time.time() - t0, pace))
+            print("  (%d s since Signal's first row; the stand-in's events begin: the push in %d s)" % (time.time() - t0, pace))
+            open(trigger, "w").close()
             # the pushed message: in the open chat, and the stand-in's other lines after it
             l = r.find(lambda l: l.startswith("ECHAT msg ") and "Dinner at 9" in l, pace + 60, at_chat)
             r.expect(l, "a message pushed into the open chat")
@@ -2093,7 +2097,7 @@ if KEEP_LOG:
     sys.argv.remove("--keep-log")
 
 
-PACE = 100          # --pace N: the Signal stand-in pushes its message N s after the sign-in, the rest 45 and 90 s after
+PACE = 15           # --pace N: the Signal stand-in pushes its message N s after the chat steps are done (the rig's file), the rest 45 and 90 s after
 
 
 def main():

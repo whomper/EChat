@@ -16,6 +16,8 @@ usage: signal_standin.py [--port PORT] [--log FILE] [--secret S] [options]
   --link-fail R       the link attempt ends with A LINKFAIL R after the first QR's life
   --link-fail-seq A,B the first attempt fails with reason A, the second with B, ... (the last one repeats): the rig's
                       refused, limit and other alerts in one run
+  --trigger FILE      the scripted events below (push, unlink, expire, offline, silent, close) count their seconds from the moment
+                      FILE exists instead of from AUTH (a rig that has more to do first than a clock can promise, on a busy machine)
   --push-after F      F seconds after AUTH: a new message from Ann (M when her chat is open, I always),
                       then R (our message read) and D (a message deleted), a few 0.1 s apart
   --unlink-after F    F seconds after AUTH: A OUT unlinked (the account is unlinked on the phone)
@@ -323,6 +325,15 @@ def fail_link(conn, why):
 
 def script_after_auth(conn):
     o = OPTS
+    if o.trigger and not os.path.exists(o.trigger):
+        def poll():
+            if os.path.exists(o.trigger):
+                log("trigger")
+                script_after_auth(conn)
+            else:
+                conn.after(0.5, poll)
+        conn.after(0.5, poll)
+        return
     if o.push_after is not None:
         def push():
             w = WORLD
@@ -649,6 +660,7 @@ def main():
     ap.add_argument("--scan-after", type=float, default=None)
     ap.add_argument("--link-fail")
     ap.add_argument("--link-fail-seq")
+    ap.add_argument("--trigger")
     ap.add_argument("--push-after", type=float, default=None)
     ap.add_argument("--unlink-after", type=float, default=None)
     ap.add_argument("--expire-after", type=float, default=None)
