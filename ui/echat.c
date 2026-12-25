@@ -7684,13 +7684,14 @@ static void net_turn(void)
 	in_turn = 0;
 }
 
-/* TCP/IP, and TLS.OVL's crypto for a Direct service: once, the answer
-   kept (while TLS.OVL is missing every call would search the disk again) */
+/* TCP/IP: asked each time while there is none (the stack may be started
+   after EChat: the question is a cookie and a socket, cheap), then kept.
+   TLS.OVL's crypto for a Direct service: once, the answer kept (while
+   TLS.OVL is missing every call would search the disk again) */
 static short tcp_ok(void)
 {
-	static short done, ok;
-	if (!done) {
-		done = 1;
+	static short ok;
+	if (!ok) {
 		ok = net_init();
 		if (!ok)
 			set_status("Offline: no TCP/IP stack");
@@ -7717,8 +7718,10 @@ static short crypto_ready(void)
 		flush_dirty();
 		if (err[0] && !strstr(err, "missing"))
 			alert(1, "[3][%s][ OK ]", err);
-		else
+		else {
+			NF_LINE("ECHAT alert TLS.OVL missing\n");
 			alert(1, "[3][EChat needs TLS.OVL 1.28 or later|beside ECHAT.PRG: copy it from|EChat's release.][ OK ]");
+		}
 	}
 	return crypto_ok;
 }
@@ -7761,6 +7764,8 @@ static void svc_keys_load(short i)
 
 /* service i started: its settings to the host, its account made and
    connected; events follow */
+static short nostack_told;	/* the "no network software" alert is shown once a session */
+
 static void svc_start(short i)
 {
 	short k;
@@ -7772,6 +7777,14 @@ static void svc_start(short i)
 	if (!tcp_ok()) {
 		snprintf(lg, sizeof(lg), "service %s: no TCP/IP stack", svc[i].net->name);
 		elog(lg);
+		/* in plain words, once a session: the status line alone is easy
+		   to miss, and a service that never starts looks like a fault */
+		if (!nostack_told) {
+			nostack_told = 1;
+			NF_LINE("ECHAT alert no network software for %s\n", svc[i].net->name);
+			alert(1, "[3][No network software (STinG|or MiNTnet) is running, so|%s can't connect.|Start it, then switch the|service on again.][ OK ]",
+			      svc[i].net->title);
+		}
 		return;
 	}
 	if ((svc[i].net->caps & ECN_CAP_DIRECT) && !svc[i].gateway && !crypto_ready()) {

@@ -134,6 +134,22 @@ carry the figures say the rest):
   150; TT mono 110), the same without the colour work. Not yet profiled; a lever is drawing the list's rows
   only when the first search answer comes.
 
+## 0.8.1 candidate (branch `release-0.8.1`, 22 Dec 2026; nothing released, `VERSION` stays 0.8)
+
+- **The log** says a service's start, a missing TCP/IP stack or TLS.OVL, and the kind of question a service asks
+  (words and a number only).
+- **A service that can't start says so in an alert**, once a session for each cause, besides the status line:
+  - no TCP/IP stack: the alert below (`svc_start`); the stack is asked again on every start, so starting STinG
+    or MiNTnet and switching the service on again works without quitting EChat;
+  - TLS.OVL missing or too old: the alert that was already there (`crypto_ready`), unchanged.
+- **Words for the owner to confirm:**
+  - No stack (`%s` is the service's name):
+    "No network software (STinG|or MiNTnet) is running, so|%s can't connect.|Start it, then switch the|service on again."
+  - TLS.OVL (as before): "EChat needs TLS.OVL 1.28 or later|beside ECHAT.PRG: copy it from|EChat's release."
+- **The check:** `tests/hatari/window/standin_rig.py WORK --nostack Falcon-4`: a machine with no stack (no
+  FAKESTNG) and one with no tls.ovl, Telegram and Discord both on; each alert is shown once, not again for the
+  second service or after a service is switched off and on in Settings; the log names the cause.
+
 ## Planned: other machines (decided 16 Dec 2026, built only on the owner's order)
 
 By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX); DESIGN decision 12. In this order:

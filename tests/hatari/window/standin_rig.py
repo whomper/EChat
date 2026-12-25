@@ -94,8 +94,10 @@ def opt(name, default):
 
 
 class Rig:
-    def __init__(self, w, spec, transport, port, inf_text=None):
+    def __init__(self, w, spec, transport, port, inf_text=None, nonet=False, notls=False):
         self.w = w
+        self.nonet = nonet              # no FAKESTNG: the machine has no TCP/IP stack
+        self.notls = notls              # no TLS.OVL beside the program
         self.hd = os.path.join(w, "hd")
         self.shots = os.path.join(w, "shots")
         self.fifo = os.path.join(w, "cmd.fifo")
@@ -106,11 +108,12 @@ class Rig:
         os.makedirs(self.hd, exist_ok=True)
         os.makedirs(self.shots, exist_ok=True)
         shutil.copy(os.path.join(ROOT, "build", "atari", "ECHATT.PRG"), os.path.join(self.hd, "ECHAT.PRG"))
-        shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "tls.ovl"))
+        if not notls:
+            shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "tls.ovl"))
         # tls060.ovl beside it, as the package has it: tls_ovl.c takes it on a 68060 (_CPU 60, no _CF_, not a
         # 68080), tls.ovl elsewhere. A CT63 stand-in has no 060 support package: tls.ovl's 64-bit mulu.l
         # stops it there (exception 61), so this file is what the machine's rows run on.
-        if not os.environ.get("NO_TLS060"):
+        if not os.environ.get("NO_TLS060") and not notls:
             shutil.copy(os.path.join(COMMON, "tlsovl", "tls060.ovl"), os.path.join(self.hd, "tls060.ovl"))
         # PIC.OVL beside it: the photos' dither on the DSP, its table of pens kept
         shutil.copy(os.path.join(COMMON, "picovl", "pic.ovl"), os.path.join(self.hd, "pic.ovl"))
@@ -126,7 +129,7 @@ class Rig:
         self.m = machines.Machine(spec, self.hd)
 
     def start(self):
-        net = self.m.network()
+        net = [] if self.nonet else self.m.network()
         if os.path.exists(self.fifo):
             os.remove(self.fifo)
         disp = os.environ.get("XDISPLAY") or os.environ.get("RIG_DISPLAY") or ":%d" % (70 + os.getpid() % 20)   # (XDISPLAY=:95: a display of one's own)
@@ -1386,6 +1389,55 @@ def run_discord_toggle(work, spec, transport):
     return r.ok
 
 
+def run_nostack(work, spec, transport):
+    """The two causes that keep a service from starting, each told once in an alert with plain words (and the
+    status line): no TCP/IP stack (no FAKESTNG in the machine) with Telegram and Discord both switched on, and
+    TLS.OVL missing (the stack there, no tls.ovl beside the program). Each alert is shown once for the session:
+    a service switched off and on again in Settings doesn't show it again"""
+    ok = True
+    for cause, kw, line in (("no stack", dict(nonet=True), "ECHAT alert no network software for "),
+                            ("no TLS.OVL", dict(notls=True), "ECHAT alert TLS.OVL missing")):
+        w = os.path.join(work, spec.replace(":", "-") + "-standin-" + cause.replace(" ", "").replace(".", ""))
+        shutil.rmtree(w, ignore_errors=True)
+        os.makedirs(w, exist_ok=True)
+        tcp, http = standin.serve()
+        dcp, dcport = dc_standin(w)
+        port = tcp if transport == "tcp" else http
+        r = Rig(w, spec, transport, port, INF_DC % (transport, port, dcport), **kw)
+        print("ECHATT on %s, %s: %s" % (r.m.describe(), transport, cause))
+        r.start()
+        try:
+            l = r.wait(lambda l: l.startswith(line), 120)
+            r.expect(l, "%s: the alert is shown" % cause)
+            time.sleep(2)
+            r.shot("t0-alert")
+            alert_button(r, ["x"], [" OK "], False)           # Return: its default button
+            time.sleep(2)
+            r.expect(not r.wait(lambda l: l.startswith(line), 6), "%s: and not again for the second service" % cause)
+            n0 = len(r.lines())
+            # the Telegram service off and on again in Settings: the same cause, the alert not shown again
+            png = os.path.join(r.shots, "t0-alert.png")
+            if set_service(r, "telegram", png):
+                time.sleep(2)
+                if set_service(r, "telegram", png):
+                    time.sleep(3)
+            again = [x for x in r.lines()[n0:] if x.startswith(line)]
+            r.expect(not again, "%s: not shown again after a service is switched on again (%d)" % (cause, len(again)))
+            r.expect(r.p.poll() is None, "%s: EChat still running" % cause)
+        finally:
+            r.stop()
+            dcp.terminate()
+            dcp.wait()
+        lg = machines.ci_path(os.path.join(w, "hd"), "echat.log")
+        txt = open(lg, errors="replace").read() if os.path.exists(lg) else ""
+        want = "no TCP/IP stack" if kw.get("nonet") else "TLS.OVL not loaded"
+        r.expect("service telegram: starting" in txt and want in txt, "%s: the log says it (%s)" % (cause, want))
+        for n in r.notes:
+            print("  " + n)
+        ok = ok and r.ok
+    return ok
+
+
 def zbar(png, box):
     """the QR code in box (x, y, w, h) of the screenshot, read by zbarimg; None where it isn't there"""
     if not shutil.which("zbarimg"):
@@ -1426,6 +1478,11 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     specs = sys.argv[2:] or ["Falcon-4"]
+    if "--nostack" in specs:        # the two causes that keep a service from starting: --nostack MACHINE...
+        specs = [s for s in specs if s != "--nostack"] or ["Falcon-4"]
+        bad = [s for s in specs if not run_nostack(sys.argv[1], s, transport)]
+        print("window with the stand-ins, no stack or no TLS.OVL: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
+        sys.exit(1 if bad else 0)
     if "--discord" in specs:        # only DESIGN 15's scenario (Telegram and Discord together): --discord MACHINE...
         specs = [s for s in specs if s != "--discord"] or ["Falcon-4"]
         bad = [s for s in specs if not (run_discord(sys.argv[1], s, transport) &
