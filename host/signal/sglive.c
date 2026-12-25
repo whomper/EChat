@@ -1388,6 +1388,52 @@ static void sc_gwlink(void)
 	check_log();
 }
 
+/* the real idle timers (PING after 20 s of silence, dead after 45 s) against a Gateway: the Gateway answers PING, EChat stays up */
+static void sc_gwidle(void)
+{
+	int mark;
+	unsigned long t0;
+	up();
+	mark = nrec;
+	t0 = h_ms();
+	pump(30000, 0, 0);
+	printf("     idle for %lu ms\n", h_ms() - t0);
+	check(count_status(mark, "Offline") == 0 && count_type(mark, ECN_EV_ERROR) == 0, "gw idle: 30 s without a drop or an alert (PING answered)");
+	mark = nrec;
+	check(net->list(ac, 0, 50) == ECN_OK && (pump(3000, p_rows6, mark) || count_type(mark, ECN_EV_CHAT) >= 3), "gw idle: still working");
+	finish();
+}
+
+/* the Gateway's H degraded (signal-cli cannot reach Signal) and H ok (it can again): Offline with the reason, then Online */
+static int p_ready_online(int from) { return count_status(from, "Online") >= 1; }
+static int p_degraded(int from) { return find_status(from, "Offline: Signal is not reachable from the Gateway") >= 0; }
+static void sc_gwdegraded(void)
+{
+	int mark;
+	up();
+	mark = nrec;
+	check(pump(4000, p_degraded, mark), "gw degraded: the status line says Signal is not reachable from the Gateway");
+	check(count_status(mark, "Offline") >= 1 && count_type(mark, ECN_EV_ERROR) == 0, "gw degraded: Offline, no alert");
+	mark = find_status(mark, "Offline: Signal is not reachable from the Gateway") + 1;
+	check(pump(4000, p_ready_online, mark), "gw degraded: H ok -> Online again");
+	finish();
+}
+
+/* the Gateway goes silent (stopped by the rig): dead after 45 s, Offline, then Online again when it is back */
+static int p_offline(int from) { return count_status(from, "Offline") >= 1; }
+static void sc_gwdead(void)
+{
+	int mark;
+	unsigned long t0;
+	up();
+	mark = nrec;
+	t0 = h_ms();
+	check(pump(75000, p_offline, mark), "gw dead: the silent Gateway is dropped");
+	printf("     Offline after %lu ms from Online\n", h_ms() - t0);
+	check(pump(40000, p_online2, mark), "gw dead: Online again when the Gateway is back");
+	finish();
+}
+
 typedef struct { const char *name; void (*fn)(void); const char *settings; } SC;
 static const SC scenarios[] = {
 	{ "list", sc_list, "" }, { "history", sc_history, "" }, { "photo", sc_photo, "" }, { "photofail", sc_photofail, "" },
@@ -1405,6 +1451,7 @@ static const SC scenarios[] = {
 	{ "pensmismatch", sc_pensmismatch, "pens=16 colors=4" }, { "hello421", sc_hello421, "" }, { "hello426", sc_hello426, "" },
 	{ "put5", sc_put5, "" }, { "put5capped", sc_put5capped, "" },
 	{ "gw", sc_gw, "" }, { "gwpens2", sc_gwpens, "pens=2" }, { "gwpens4", sc_gwpens, "pens=4" }, { "gwpens16", sc_gwpens, "pens=16" }, { "gwpens256", sc_gwpens, "pens=256" }, { "gwlink", sc_gwlink, "" },
+	{ "gwidle", sc_gwidle, "" }, { "gwdegraded", sc_gwdegraded, "" }, { "gwdead", sc_gwdead, "" },
 	{ 0, 0, 0 }
 };
 
