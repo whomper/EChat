@@ -86,6 +86,10 @@ typedef struct {
 	   read at an offset; -1 when it can't be read. NULL: no files to send */
 	long (*file_size)(const char *path);
 	long (*file_read)(const char *path, long offset, void *buf, long n);
+	/* the screen's pens, as the program shows pictures (a Gateway asked for pens, GATEWAY-PROTOCOL 8.3): n
+	   colours (R G B, 0-255, by hardware register) into rgb, at most max of them; returns n, 0 when there are
+	   none. NULL: the host has none (docs/DESIGN-NOTE-GATEWAY-PALETTE.md) */
+	int (*palette)(unsigned char *rgb, int max);
 } ECN_HOST;
 
 /* ---------------- what comes back ---------------- */
@@ -99,9 +103,11 @@ enum {
 	ECN_EV_DELETED,			/* msg.chat, msg.id */
 	ECN_EV_READ,			/* the other side read up to msg.id in msg.chat */
 	ECN_EV_PHOTO,			/* a photo's bytes came: msg.chat, msg.id, msg.photo_w/h,
-					   data, len (a JPEG); code 1 the big one. data 0: it
-					   couldn't be fetched, and text says why. The core may
-					   keep data past the next poll without a copy: take_data */
+					   data, len (a JPEG, or with ECN_PHOTO_PENS in code the
+					   screen's pens as EWeb's EWPN file); code & ECN_PHOTO_BIG the
+					   big one. data 0: it couldn't be fetched, and text says why.
+					   The core may keep data past the next poll without a copy:
+					   take_data */
 	ECN_EV_WAIT,			/* the network asks for a pause: seconds */
 	ECN_EV_ERROR,			/* text, for an alert; code the network's */
 	ECN_EV_AD,			/* a sponsored message for a channel (Telegram's terms 3.3), to
@@ -122,6 +128,8 @@ enum {
 					   have no GROUP or CHANNEL); code 1: one of the account's own chats */
 	ECN_EV_FOUND_END		/* the search is answered: all its results came before this */
 };
+/* ECN_EV_PHOTO's code, bits */
+enum { ECN_PHOTO_BIG = 1, ECN_PHOTO_PENS = 2 };
 enum { ECN_LINK_CHAT = 1, ECN_LINK_INVITE, ECN_LINK_NONE };
 enum { ECN_PAGE_NEWEST, ECN_PAGE_OLDER, ECN_PAGE_NEWER };
 
