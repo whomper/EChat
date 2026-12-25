@@ -10503,8 +10503,9 @@ static void settings_open(void)
 		svc[i].gateway = sd_way[i];
 		if ((svc[i].net->caps & ECN_CAP_ACCOUNTS) && sd_kind[i] != svc[i].kind) {
 			/* the bot's account and the person's own are two sign-ins: the one running stops, the other starts.
-			   Choosing the own account says once what Discord's terms may mean (decided 23 Dec 2026) */
-			if (sd_kind[i] && alert(2, "[2][Discord may not allow EChat|on a regular account, and may|end an account that uses it.|Try a spare account first.|Use My account anyway?][Use it|Cancel]") != 1)
+			   Choosing the own account asks to confirm, and points to Discord's own terms without
+			   interpreting them (decided 23 Dec 2026; the wording rule 25 Dec 2026) */
+			if (sd_kind[i] && alert(2, "[2][EChat is unofficial, not made|or approved by Discord. Using|it is subject to Discord's own|Terms: read discord.com/terms.|Use a spare account if unsure.][Use it|Cancel]") != 1)
 				sd_kind[i] = svc[i].kind;
 			else {
 				svc[i].kind = sd_kind[i];

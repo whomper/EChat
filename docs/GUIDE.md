@@ -640,8 +640,8 @@ switched on ([Connecting EChat](#connecting-echat)).
 
 Under them, **Account**: **Bot** (the default: a bot you made, [Making the bot](#making-the-bot-once-on-a-computer-with-a-browser))
 or **My account** (your own, [Using your own account](#using-your-own-account)). Choosing My account and OK shows a
-short alert first: Discord's terms may not allow a program like EChat on a regular account, and may end an account that
-uses one; it suggests a spare account, and **Cancel** (the default) keeps Bot. Changing the choice signs the
+short alert first: EChat is unofficial and subject to Discord's own Terms of Service, which it points to
+(discord.com/terms), and it suggests a spare account if unsure; **Cancel** (the default) keeps Bot. Changing the choice signs the
 service in again, with the token of the new kind (EChat keeps the two apart, so changing back needs no new token).
 
 ### Notices
@@ -792,17 +792,17 @@ and group chats, and all your servers, as in Discord's own app. This part of ECh
 stand-in Discord only and has not been tried on a real account; what is said here about Discord's side is from
 memory and not verified (marked **[K]**).
 
-**Read this first.** Discord's terms may not allow a program like EChat on a regular account, and Discord may end
-an account that uses one **[K]**. It is your choice and your risk. **Use a spare account first**, not the one that
-matters. A bot ([Making the bot](#making-the-bot-once-on-a-computer-with-a-browser)) is the safer route, and sees
-less: no private messages. EChat says this in a short alert when you choose My account.
+**Read this first.** EChat is an unofficial program, not made or approved by Discord. Using your own account is
+subject to Discord's own Terms of Service; read the current terms at discord.com/terms, and use a spare account first
+if unsure. A bot ([Making the bot](#making-the-bot-once-on-a-computer-with-a-browser)) sees less: no private
+messages. EChat says this in a short alert when you choose My account.
 
 **The token.** EChat asks for **the account's token**: a "Sign in to Discord" box with the line "Your account token:"
 and a **Token** field that shows stars. The token is the account's password in another form: whoever has it is you,
 without a password or a code. **Never share it, never put it in a file or a message, never send it to anyone.**
 EChat keeps it encrypted next to the program, as it keeps the bot's token (apart from it), and never writes it
 in `ECHAT.INF` or the log. Discord shows no screen that gives it: it is a key your browser keeps once you are signed in
-to Discord there, and fetching it is a step you take yourself, in your own browser, at your own risk. This guide
+to Discord there, and fetching it is a step you take yourself, in your own browser. This guide
 doesn't give the steps. If it leaks, change the account's password in Discord: the old token stops working **[K]**.
 
 EChat doesn't sign in with an e-mail address and a password, and can't answer what Discord asks of a login: a

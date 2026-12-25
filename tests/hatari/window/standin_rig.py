@@ -1293,6 +1293,27 @@ def run_discord(work, spec, transport):
         r.expect(r.wait(lambda l: l == "ECHAT service telegram", 20), "Alt+1: Telegram again")
         time.sleep(2)
         r.shot("d8-telegram-again")
+        # 7b. Settings > Discord > Account > My account, OK: the confirm alert (the rule's words: no summary of
+        # Discord's terms, a pointer to discord.com/terms), seen in a shot; Return is its Cancel, which keeps Bot
+        png = os.path.join(r.shots, "d8-telegram-again.png")
+        r.cmd("hatari-event keydown 29")
+        r.key(SCAN[","])
+        r.cmd("hatari-event keyup 29")
+        l = r.wait(lambda l: l.startswith("ECHAT settings account discord tab "), 30)
+        r.expect(l, "Settings has Discord's account choice")
+        if l:
+            f = l.split()
+            r.click(int(f[5]), int(f[6]), png)
+            time.sleep(1)
+            r.click(int(f[11]), int(f[12]), png)
+            time.sleep(0.5)
+            r.key(RETURN)                           # OK: the alert comes
+            time.sleep(1.5)
+            r.shot("d9-account-alert")
+            r.key(RETURN)                           # its default: Cancel
+            time.sleep(1.5)
+            r.expect(not any(x.startswith("ECHAT account discord user") for x in r.lines()), "Cancel kept the bot")
+            r.key(ESC)
         # 8. the Service menu is there, whatever the screen
         # (its title: "Service" among the menus: the window's NatFeats say where the menu bar's titles are only for
         # one, so the check is on the picture: the menu bar's text is read by eye from the shot)

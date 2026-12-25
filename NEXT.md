@@ -355,8 +355,8 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   first live check.** Branch `discord-user`. Everything about Discord's side of a user account below is from memory, not fetched or verified,
   and marked **[K]**; the code ignores unknown fields and defaults missing ones. Bot stays the default.
   - *Choice*: `ECN_CAP_ACCOUNTS` (net.h), Settings > Discord > Account: **Bot** or **My account** (`[DISCORD] ACCOUNT=bot|user`, default bot,
-    handed to the adapter as the setting `account`). Choosing My account and OK shows the family's question alert once (Discord may not
-    allow EChat on a regular account, may end it, try a spare one first; Use it / Cancel, Cancel the default); changing the kind stops the
+    handed to the adapter as the setting `account`). Choosing My account and OK shows the family's question alert once (EChat is unofficial, not made or approved by Discord; subject to Discord's own Terms, read discord.com/terms; use a spare account if unsure: five lines
+    of at most 30 letters, no summary of the terms; Use it / Cancel, Cancel the default); changing the kind stops the
     service and starts it again. The token is kept as `DCUTOKEN` (the bot's `DCTOKEN` stays), encrypted by the host, typed into the
     window's dialog ("Sign in to Discord", "Your account token:"), never in a file, the log or a message.
   - *Adapter* (`src/net/discord/dc_net.c`): REST `Authorization` is the bare token and the User-Agent says what EChat is
