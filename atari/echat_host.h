@@ -14,6 +14,8 @@ extern const ECN_HOST echat_hosts[ECHAT_SLOTS];
 extern char echat_dir[160];
 /* the time zone's offset from UTC, in minutes (east positive) */
 extern int echat_tz_minutes;
+/* the screen's pens a Gateway asked for pens is given (ECN_HOST.palette): the window registers its own */
+void echat_palette_set(int (*fn)(unsigned char *rgb, int max));
 /* a service's setting, in its slot (net.h: transport, test, server, api_id ...) */
 void echat_set(int slot, const char *name, const char *value);
 /* TLS.OVL 1.28 or later loaded: its cryptography and random bytes (asked

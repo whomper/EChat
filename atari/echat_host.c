@@ -313,13 +313,26 @@ static void h_log(const char *line)
 	conn_log("net", " -- ", line, (long)strlen(line));
 }
 
+/* the screen's pens (net.h's palette): the window's, registered by ui/echat.c; none until it is (a rig without a window) */
+static int (*palette_fn)(unsigned char *rgb, int max);
+
+void echat_palette_set(int (*fn)(unsigned char *rgb, int max))
+{
+	palette_fn = fn;
+}
+
+static int h_palette(unsigned char *rgb, int max)
+{
+	return palette_fn ? palette_fn(rgb, max) : 0;
+}
+
 /* one ECN_HOST per service slot: the same calls, and the slot's own settings */
 #define HOST_SLOT(n) \
 	static const char *h_setting##n(const char *name) { return setting_of(n, name); }
 HOST_SLOT(0) HOST_SLOT(1) HOST_SLOT(2) HOST_SLOT(3)
 #define HOST_INIT(n) \
 	{ h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting##n, (void *)n, \
-	  h_file_size, h_file_read, 0 }
+	  h_file_size, h_file_read, h_palette }
 const ECN_HOST echat_hosts[ECHAT_SLOTS] = { HOST_INIT(0), HOST_INIT(1), HOST_INIT(2), HOST_INIT(3) };
 
 /* ---------------- MTProto's cryptography: TLS.OVL 1.26 ---------------- */

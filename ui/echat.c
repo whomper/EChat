@@ -4572,6 +4572,7 @@ typedef struct {
 	long jlen;
 	long used;
 	short told;			/* its rig line printed */
+	short pens;			/* jpg holds the screen's pens, EWPN (ECN_PHOTO_PENS), not a JPEG */
 } PHOTO;
 static PHOTO photos[PH_N];
 /* the photo viewer's picture (DESIGN 5.3), its id "v:" and the message's */
@@ -4850,7 +4851,7 @@ static void viewer_take(short sv, const ECN_EVENT *ev);
 static void ph_take(short sv, const ECN_EVENT *ev)
 {
 	PHOTO *e;
-	if (ev->code) {			/* the big one: the viewer's (5.3) */
+	if (ev->code & ECN_PHOTO_BIG) {	/* the big one: the viewer's (5.3) */
 		viewer_take(sv, ev);
 		return;
 	}
@@ -4873,6 +4874,7 @@ static void ph_take(short sv, const ECN_EVENT *ev)
 	}
 	memcpy(e->jpg, ev->data, (size_t)ev->len);
 	e->jlen = ev->len;
+	e->pens = (ev->code & ECN_PHOTO_PENS) != 0;
 	e->st = PH_GOT;
 }
 
@@ -4921,7 +4923,7 @@ static struct {
 	char id[ECN_ID];
 	unsigned char *jpg;
 	long jlen;
-	short w, h, gen;
+	short w, h, gen, pens;		/* pens: jpg is the screen's pens (EWPN), not a JPEG */
 } ph_in;
 
 /* the photo's decode may hold the DSP (common's dspjpeg.c, its Dsp_Lock)
@@ -5125,6 +5127,77 @@ static PIC *ph_viewer_decode(short *w, short *h, unsigned char **pens, void **af
 	}
 }
 
+/* EWeb's EWPN pens (what a Gateway made for the palette it was sent, net.h's palette: this screen's) as a byte a pen,
+   w by h: the box exactly (*w, *h: a chat's photo, the pens stretched or squeezed to it by nearest pixel) or, with fit,
+   the pens' own size cut down, its shape kept, to the room (*w, *h) and no bigger (the viewer's); *w and *h are the size
+   made. 0: not pens for this screen (a header that is not EWPN's, more pens than the screen has, too short) or no memory.
+   The pens' bits are 1, 2, 4 or 8 a pixel, a row a whole number of bytes, high bits first (aerapens.c) */
+static unsigned char *ph_ewpn(const unsigned char *d, long n, short *w, short *h, short fit)
+{
+	short sw, sh, bits, rb, tw = *w, th = *h, x, y, sy = 0;
+	long err;
+	unsigned char *out, *o;
+	short *xmap;
+	if (n < 20 || memcmp(d, "EWPN", 4) || d[4] != 1 || planes > 8)
+		return 0;
+	bits = d[5];
+	if ((bits != 1 && bits != 2 && bits != 4 && bits != 8) || d[7] + 1 > (1 << planes))
+		return 0;
+	sw = (short)(d[8] << 8 | d[9]);
+	sh = (short)(d[10] << 8 | d[11]);
+	rb = (short)((sw * bits + 7) / 8);
+	if (sw < 1 || sh < 1 || n < 20 + (long)rb * sh)
+		return 0;
+	if (fit) {			/* no bigger than it is, and its shape kept (ST medium: its pixels are twice as tall) */
+		short eh = sys_ch < 16 ? (short)((sh + 1) / 2) : sh;
+		if (sw <= tw && eh <= th)
+			tw = sw, th = eh;
+		else if ((long)sw * th > (long)eh * tw)
+			th = (short)((long)eh * tw / sw);
+		else
+			tw = (short)((long)sw * th / eh);
+		if (tw < 1 || th < 1)
+			return 0;
+	}
+	out = malloc((size_t)tw * th);
+	xmap = malloc((size_t)tw * sizeof(short));
+	if (!out || !xmap) {
+		free(out);
+		free(xmap);
+		return 0;
+	}
+	err = 0;
+	for (x = 0, sy = 0; x < tw; x++) {		/* the source column of each: no division in the loops */
+		xmap[x] = sy;
+		for (err += sw; err >= tw; err -= tw)
+			sy++;
+	}
+	o = out;
+	err = 0;
+	for (y = 0, sy = 0; y < th; y++) {
+		const unsigned char *r = d + 20 + (long)sy * rb;
+		for (x = 0; x < tw; x++) {
+			short sx = xmap[x];
+			unsigned char v = r[sx * bits >> 3];
+			if (bits == 8)
+				*o++ = v;
+			else
+				*o++ = (unsigned char)((v >> (8 - bits - ((sx * bits) & 7))) & ((1 << bits) - 1));
+		}
+		for (err += sh; err >= th; err -= th)
+			sy++;
+		if ((y & 15) == 15 && pic_poll && !pic_poll()) {
+			free(out);
+			free(xmap);
+			return 0;
+		}
+	}
+	free(xmap);
+	*w = tw;
+	*h = th;
+	return out;
+}
+
 /* the photo decoded, dithered and made into the screen's form, on its
    own stack (ph_work started it). The DSP's dither is PIC.OVL's of the
    whole picture (pic_ovl_dither), its poll every 4 rows a turn's chance;
@@ -5179,7 +5252,19 @@ static void ph_job(void *arg)
 	/* (not when the DSP failed its check or stopped answering before:
 	   the 68030's decode then, and the services go on) */
 	ph_dsp_job = pic_dsp != 0 && strcmp(pic_dsp_state(), "68030");
-	if (ph_in.id[0] == 't' && ph_in.id[1] == ':') {
+	if (ph_in.pens) {
+		/* the Gateway made it for this screen's pens (net.h's palette): no decode and no dither, the pens as they
+		   are, to the box's size (a chat's photo) or no bigger than its window (the viewer's) */
+		pens = ph_ewpn(ph_in.jpg, ph_in.jlen, &w, &h, ph_in.id[0] == 'v');
+		if (pens && ph_in.id[0] == 'v' && (w != v_ph.w || h != v_ph.h)) {
+			v_ph.w = w;
+			v_ph.h = h;
+		}
+		if (!pens)
+			why = PIC_DAMAGED;
+		p = 0;
+		ph_dsp_job = 0;
+	} else if (ph_in.id[0] == 't' && ph_in.id[1] == ':') {
 		/* a thumbnail (DESIGN 3.5): at its own few pixels, then enlarged
 		   smoothly to the box, blurred as it should look */
 		long sw = 0, sh = 0;
@@ -5337,6 +5422,7 @@ static void ph_work(void)
 	ph_in.w = e->w;
 	ph_in.h = e->h;
 	ph_in.gen = ph_gen;
+	ph_in.pens = e->pens;
 	e->jpg = 0;
 	if (!coro_start(ph_job, 0, ph_stack, PH_STACK)) {
 		e->jpg = ph_in.jpg;	/* (never: one job at a time, and this is it) */
@@ -5583,6 +5669,7 @@ static void viewer_take(short sv, const ECN_EVENT *ev)
 		memcpy(v_jpg, ev->data, (size_t)ev->len);
 	v_ph.jpg = v_jpg;		/* the job's to read, the viewer's to keep (Save) */
 	v_jlen = v_ph.jlen = ev->len;
+	v_ph.pens = (ev->code & ECN_PHOTO_PENS) != 0;
 	v_ph.st = PH_GOT;
 	file_menu_update();
 	if (v_save_due) {
@@ -5882,6 +5969,10 @@ static void viewer_save(void)
 	char name[FP_NAMEW], path[FP_PATH + 16];
 	if (v_win < 0 || !v_msg[0])
 		return;
+	if (v_jpg && v_ph.pens) {	/* what came is pens for this screen, not a picture file */
+		say_notice("This picture can't be saved: it was made for this screen");
+		return;
+	}
 	if (!v_jpg) {
 		if (!v_save_due) {	/* once it has come; the title says so */
 			v_save_due = 1;
@@ -7954,6 +8045,34 @@ static void svc_keys_load(short i)
 	NF_LINE("ECHAT api %s\n", echat_api_isset(i) ? "set" : "not set");
 }
 
+/* the screen's pens for a Gateway asked for pens (net.h's palette): the registers' colours, by register (common's
+   scrpens.c, as the dither takes them), 0 past 8 planes. rgb has room for 256 */
+static int ui_palette(unsigned char *rgb, int max)
+{
+	if (max < 1 << planes)
+		return 0;
+	return planes <= 8 ? scr_pens(vh, planes, (unsigned char (*)[3])rgb) : 0;
+}
+
+/* what a Gateway is told of this machine in HELLO (GATEWAY-PROTOCOL 3.3, 8.1): its class from the cookies (_MCH: ST,
+   STE, TT, Falcon; a 68060 on a Falcon is a CT60), the pictures it wants (pens on a 68000, which cannot decode a JPEG
+   in any useful time; the 68020 and up decode their own), the pens' count and the biggest picture the screen shows.
+   Set before the INF's own keys, so a line in the INF ([SIGNAL] PICTURE=pens or jpeg) wins */
+static void svc_pictures_set(short i)
+{
+	long mch = get_cookie(0x5F4D4348L) >> 16, cpu = get_cookie(0x5F435055L);	/* '_MCH', '_CPU' */
+	char b[16];
+	echat_set(i, "machine", mch == 0 ? "st" : mch == 1 ? "ste" : mch == 2 ? "tt" : mch == 3 ? (cpu >= 60 ? "ct60" : "falcon") : "other");
+	if (cpu < 20 && planes <= 8) {
+		echat_set(i, "picture", "pens");
+		snprintf(b, sizeof(b), "%d", 1 << planes);
+		echat_set(i, "colours", b);
+	} else
+		echat_set(i, "picture", "jpeg");
+	snprintf(b, sizeof(b), "%dx%d", scr_w, scr_h);
+	echat_set(i, "maxpic", b);
+}
+
 /* service i started: its settings to the host, its account made and
    connected; events follow */
 static void svc_start(short i)
@@ -7967,6 +8086,8 @@ static void svc_start(short i)
 		return;
 	secret_ready();
 	svc_keys_load(i);
+	if (svc[i].net->caps & ECN_CAP_GATEWAY)
+		svc_pictures_set(i);
 	for (k = 0; k < svc[i].nset; k++) {
 		char low[16];
 		short j;
@@ -11690,6 +11811,7 @@ int app_main(void)
 	scr_h = work_out[1] + 1;
 	ncolors = work_out[13];
 	pens_init();
+	echat_palette_set(ui_palette);	/* the pens a Gateway asked for pens is given */
 	if (!screen_check("EChat", scr_w)) {	/* not in ST low */
 		v_clsvwk(vh);
 		appl_exit();
