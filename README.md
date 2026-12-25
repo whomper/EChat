@@ -8,6 +8,10 @@ Atari with a 68020 or better). The Gateway, for the ST and STE, comes next.
 
 *EChat 0.6 on a Falcon030 in 256 colours (Hatari). The chats are made up for the picture.*
 
+![EChat 0.8 on a Falcon030 in 256 colors with two services on: a rail of service squares at the left, Discord's channels in a folding tree of categories (one folded), and a channel open with its messages on the right](docs/echat-discord.png)
+
+*EChat 0.8 with Telegram and Discord on (Falcon030, 256 colors, Hatari). The rail at the left switches between the services (Alt+1, Alt+2); Discord's channels are a tree of categories that fold with a click. The servers, people and messages are made up for the picture.*
+
 **Highlights** *(the design: [docs/DESIGN.md](docs/DESIGN.md))*
 
 - **Telegram, straight from the Atari:** MTProto on the Falcon or TT itself, with the DSP doing the
