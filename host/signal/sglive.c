@@ -33,6 +33,8 @@ static int port;
 static char server[48];
 static char ping_ms[12] = "", dead_ms[12] = "", backoff_ms[12] = "100", send_ms[12] = "";
 static int use_server = 1;
+static char s_picture[8] = "", s_colours[8] = "", s_machine[8] = "", s_maxpic[16] = "";
+static int pal_n;		/* the screen's pens the host gives (0: none); the grey ramp tests/standin's fixtures were made for */
 
 /* ---- the host's calls ---- */
 static unsigned long h_ms(void)
@@ -147,15 +149,35 @@ static const char *h_setting(const char *name)
 		return backoff_ms;
 	if (!strcmp(name, "send_ms"))
 		return send_ms;
+	if (!strcmp(name, "picture"))
+		return s_picture;
+	if (!strcmp(name, "colours"))
+		return s_colours;
+	if (!strcmp(name, "machine"))
+		return s_machine;
+	if (!strcmp(name, "maxpic"))
+		return s_maxpic;
 	return "";
 }
-/* the files a photo is sent from: the real file, except "big.jpg" which says it is 9 MB */
+static int h_palette(unsigned char *rgb, int max)
+{
+	int i;
+	if (pal_n < 2 || pal_n > max)
+		return 0;
+	for (i = 0; i < pal_n; i++)
+		rgb[3 * i] = rgb[3 * i + 1] = rgb[3 * i + 2] = (unsigned char)(i * 255 / (pal_n - 1));
+	return pal_n;
+}
+/* the files a photo is sent from: the real file, except "big.jpg" which says it is 9 MB and "five.jpg", 5 MB of a JPEG's start
+   and 0x55 (made as it is read) */
 static long h_fsize(const char *path)
 {
 	FILE *f;
 	long n;
 	if (!strcmp(path, "big.jpg"))
 		return 9L * 1024 * 1024;
+	if (!strcmp(path, "five.jpg"))
+		return 5L * 1024 * 1024;
 	f = fopen(path, "rb");
 	if (!f)
 		return -1;
@@ -166,8 +188,17 @@ static long h_fsize(const char *path)
 }
 static long h_fread(const char *path, long off, void *buf, long n)
 {
-	FILE *f = fopen(path, "rb");
+	FILE *f;
 	long got;
+	if (!strcmp(path, "five.jpg")) {
+		long i;
+		if (off + n > 5L * 1024 * 1024)
+			n = 5L * 1024 * 1024 - off;
+		for (i = 0; i < n; i++)
+			((unsigned char *)buf)[i] = off + i == 0 ? 0xff : off + i == 1 ? 0xd8 : 0x55;
+		return n;
+	}
+	f = fopen(path, "rb");
 	if (!f)
 		return -1;
 	fseek(f, off, SEEK_SET);
@@ -175,7 +206,10 @@ static long h_fread(const char *path, long off, void *buf, long n)
 	fclose(f);
 	return got;
 }
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_fsize, h_fread, 0 };
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_fsize, h_fread, h_palette };
+/* a host with no palette call (a program that has none: net.h says NULL) */
+static const ECN_HOST host_nopal = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_fsize, h_fread, 0 };
+static const ECN_HOST *hostp = &host;
 
 /* ---- the events seen ---- */
 typedef struct {
@@ -228,7 +262,7 @@ static void drain(void)
 			r->plen = ev.data ? ev.len : -1;
 			if (ev.data)
 				memcpy(r->pdata, ev.data, (size_t)(ev.len < 64 ? ev.len : 64));
-			if (ev.data && ev.code && net->take_data) {	/* the big one: handed over, then freed */
+			if (ev.data && (ev.code & ECN_PHOTO_BIG) && net->take_data) {	/* the big one: handed over, then freed */
 				void *p = net->take_data(ac, &ev);
 				r->plen = p && !memcmp(p, ev.data, (size_t)ev.len) ? ev.len : -2;
 				if (p && net->free_data)
@@ -324,7 +358,7 @@ static int p_phone(int from) { return find_status(from, "Phone not seen") >= 0; 
 static void start(void)
 {
 	nrec = 0;
-	ac = net->create(&host);
+	ac = net->create(hostp);
 	check(ac != 0, "create");
 	net->start(ac);
 }
@@ -507,6 +541,201 @@ static void sc_photo(void)
 	check(p && p->pcode == 1 && p->plen > 100, "the big one handed over (take_data), the same bytes");
 	finish();
 	check_log();
+}
+
+/* ---- pictures as pens (picture=pens, GATEWAY-PROTOCOL 8.3) ---- */
+static unsigned long crc32_(const unsigned char *d, int n)
+{
+	unsigned long c = 0xFFFFFFFFUL;
+	int i, k;
+	for (i = 0; i < n; i++) {
+		c ^= d[i];
+		for (k = 0; k < 8; k++)
+			c = c & 1 ? (c >> 1) ^ 0xEDB88320UL : c >> 1;
+	}
+	return c ^ 0xFFFFFFFFUL;
+}
+
+static REC *last_photo(int from)
+{
+	int i;
+	REC *p = 0;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_PHOTO)
+			p = &rec[i];
+	return p;
+}
+
+/* the chat c1 opened and its photo's message found */
+static REC *photo_msg(void)
+{
+	int mark = nrec;
+	net->open(ac, "c1", "", 30);
+	pump(3000, p_page, mark);
+	return msg_with(mark, "Look at this");
+}
+
+static void pens_check(int n)
+{
+	int mark, bits = n == 2 ? 1 : n == 4 ? 2 : n == 16 ? 4 : 8;
+	REC *m, *p;
+	unsigned char rgb[768];
+	unsigned long want;
+	int i;
+	up();
+	m = photo_msg();
+	check(m != 0, "the photo message");
+	mark = nrec;
+	check(net->get_photo(ac, "c1", m->mid, 0) == ECN_OK, "get_photo");
+	check(pump(3000, p_photo, mark), "its bytes come");
+	p = last_photo(mark);
+	for (i = 0; i < n; i++)
+		rgb[3 * i] = rgb[3 * i + 1] = rgb[3 * i + 2] = (unsigned char)(i * 255 / (n - 1));
+	want = crc32_(rgb, 3 * n);
+	check(p && p->plen == 20 + ((64 * bits + 7) / 8) * 48, "the pens file: a header and the rows");
+	check(p && p->pcode == ECN_PHOTO_PENS, "marked as pens, small");
+	check(p && !memcmp(p->pdata, "EWPN", 4) && p->pdata[7] == n - 1 && p->pdata[5] == bits, "EWPN, with its pens' count");
+	check(p && ((unsigned long)p->pdata[16] << 24 | (unsigned long)p->pdata[17] << 16 | (unsigned long)p->pdata[18] << 8 | p->pdata[19]) == want,
+	      "its CRC is the palette's: the Gateway holds the palette the adapter sent");
+	check(p && p->mw == 64 && p->mh == 48, "the size from P's header");
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 1);
+	pump(3000, p_photo, mark);
+	p = last_photo(mark);
+	check(p && p->pcode == (ECN_PHOTO_BIG | ECN_PHOTO_PENS) && p->plen > 100, "the big one: both bits, handed over (take_data)");
+	finish();
+	check_log();
+}
+static void sc_pens2(void) { pens_check(2); }
+static void sc_pens4(void) { pens_check(4); }
+static void sc_pens16(void) { pens_check(16); }
+static void sc_pens256(void) { pens_check(256); }
+
+/* the Gateway lost the palette after one picture: K need, PAL again, the picture comes */
+static void sc_pensneed(void)
+{
+	int mark;
+	REC *m, *p, *q;
+	up();
+	m = photo_msg();
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 0);
+	pump(3000, p_photo, mark);
+	p = last_photo(mark);
+	check(p && p->plen > 20, "the first picture");
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 1);
+	check(pump(4000, p_photo, mark), "the second asked after K need: it comes");
+	q = last_photo(mark);
+	check(q && q->plen > 20 && (q->pcode & ECN_PHOTO_PENS), "as pens");
+	finish();
+	check_log();
+}
+
+/* the Gateway never keeps the palette: the adapter gives up after three tries, with EChat's words */
+static void sc_pensgiveup(void)
+{
+	int mark;
+	REC *m, *p;
+	up();
+	m = photo_msg();
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 0);
+	check(pump(6000, p_photo, mark), "the answer comes");
+	p = last_photo(mark);
+	check(p && p->plen == -1 && !strcmp(p->text, "Pictures for this screen are not available"), "no data, and EChat's words");
+	check(net->list(ac, 0, 50) == ECN_OK, "the link goes on");
+	finish();
+	check_log();
+}
+
+/* a Gateway without aerapens: EChat's words for the user, the Gateway's only in the log, and no more asking */
+static void sc_noaerapens(void)
+{
+	int mark;
+	REC *m, *p;
+	up();
+	m = photo_msg();
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 0);
+	check(pump(3000, p_photo, mark), "the answer comes");
+	p = last_photo(mark);
+	check(p && p->plen == -1 && !strcmp(p->text, "Pictures for this screen are not available"), "no data, and EChat's words");
+	check(p && !strstr(p->text, "Gateway") && !strstr(p->text, "aerapens"), "the Gateway's text is not in what the user sees");
+	check(strstr(logbuf, "pictures refused by the Gateway: Pictures for this screen are not available") != 0,
+	      "but it is in the log");
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 1);
+	check(pump(3000, p_photo, mark), "a second picture: refused at once, with the same words");
+	p = last_photo(mark);
+	check(p && p->plen == -1 && !strcmp(p->text, "Pictures for this screen are not available"), "the same words");
+	finish();
+	check_log();
+}
+
+/* picture=pens asked of a host that has no palette call (or whose colours do not agree): jpeg, and the log says so */
+static void sc_pensnopal(void)
+{
+	int mark;
+	REC *m, *p;
+	hostp = &host_nopal;
+	up();
+	m = photo_msg();
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 0);
+	pump(3000, p_photo, mark);
+	p = last_photo(mark);
+	check(p && p->plen > 100 && p->pdata[0] == 0xff && p->pcode == 0, "a JPEG, not marked as pens");
+	check(strstr(logbuf, "no palette") != 0, "the log says there was no palette");
+	finish();
+}
+static void sc_pensmismatch(void)
+{
+	int mark;
+	REC *m, *p;
+	up();
+	m = photo_msg();
+	mark = nrec;
+	net->get_photo(ac, "c1", m->mid, 0);
+	pump(3000, p_photo, mark);
+	p = last_photo(mark);
+	check(p && p->plen > 100 && p->pdata[0] == 0xff && p->pcode == 0, "a JPEG: the colours setting is not the screen's");
+	check(strstr(logbuf, "not the screen's") != 0, "the log says so");
+	finish();
+}
+
+/* HELLO refused: another network is served (X 421), another version (X 426): an alert once, no more tries */
+static void hello_refused(int code, const char *words)
+{
+	REC *e;
+	h_save("SGSECRET", "ABCDEFGHJKMNPQRS", 16);
+	start();
+	check(pump(3000, p_error, 0), "an alert");
+	e = error_with(0, words);
+	check(e && e->code == code, "its words and its code");
+	pump(800, 0, 0);
+	check(count_type(0, ECN_EV_ERROR) == 1, "once");
+	finish();
+}
+static void sc_hello421(void) { hello_refused(421, "does not serve Signal"); }
+static void sc_hello426(void) { hello_refused(426, "another version"); }
+
+/* the upload's cap is the Gateway's own (OK's fifth field), up to 8 MB */
+static void sc_put5(void)
+{
+	int mark;
+	up();
+	mark = nrec;
+	check(net->send_photo(ac, "c1", "five.jpg", "") == ECN_OK, "5 MB is taken where the Gateway announced 8 MB");
+	check(pump(8000, p_message, mark), "its message comes back");
+	check(net->send_photo(ac, "c1", "big.jpg", "") == ECN_E_NOTSUP, "9 MB is still refused");
+	finish();
+}
+static void sc_put5capped(void)
+{
+	up();
+	check(net->send_photo(ac, "c1", "five.jpg", "") == ECN_E_NOTSUP, "5 MB is refused where the Gateway announced 1 MB");
+	finish();
 }
 
 static void sc_photofail(void)
@@ -970,6 +1199,11 @@ static const SC scenarios[] = {
 	{ "down", sc_down, "" }, { "slow", sc_slow, "" }, { "oversize", sc_oversize, "" }, { "oversizephoto", sc_oversizephoto, "" },
 	{ "ratelimit", sc_ratelimit, "" }, { "silent", sc_silent, "ping=100,dead=600" }, { "sendsilent", sc_sendsilent, "send=400" },
 	{ "putstop", sc_putstop, "" },
+	{ "pens2", sc_pens2, "pens=2" }, { "pens4", sc_pens4, "pens=4" }, { "pens16", sc_pens16, "pens=16" },
+	{ "pens256", sc_pens256, "pens=256" }, { "pensneed", sc_pensneed, "pens=16" }, { "pensgiveup", sc_pensgiveup, "pens=16" },
+	{ "noaerapens", sc_noaerapens, "pens=16" }, { "pensnopal", sc_pensnopal, "pens=16 nopal" },
+	{ "pensmismatch", sc_pensmismatch, "pens=16 colours=4" }, { "hello421", sc_hello421, "" }, { "hello426", sc_hello426, "" },
+	{ "put5", sc_put5, "" }, { "put5capped", sc_put5capped, "" },
 	{ 0, 0, 0 }
 };
 
@@ -992,6 +1226,19 @@ int main(int argc, char **argv)
 				strcpy(ping_ms, "100"), strcpy(dead_ms, "600");
 			if (strstr(scenarios[i].settings, "send="))
 				strcpy(send_ms, "400");
+			{
+				const char *q = strstr(scenarios[i].settings, "pens=");
+				if (q) {	/* the screen of an ST or STE with this many pens: pictures as pens, the pens from the host */
+					pal_n = atoi(q + 5);
+					strcpy(s_picture, "pens");
+					strcpy(s_machine, "st");
+					strcpy(s_maxpic, "640x400");
+					snprintf(s_colours, sizeof s_colours, "%d", pal_n);
+				}
+				q = strstr(scenarios[i].settings, "colours=");
+				if (q)
+					snprintf(s_colours, sizeof s_colours, "%d", atoi(q + 8));
+			}
 			scenarios[i].fn();
 			printf("sglive %s: %d failure(s)\n", argv[2], fails);
 			return fails;

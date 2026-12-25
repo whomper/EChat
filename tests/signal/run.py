@@ -17,7 +17,7 @@ STANDIN = os.path.join(HERE, "..", "standin", "signal_standin.py")
 
 # scenario: (name, stand-in options, checks on its log: (substring, minimum count, maximum count))
 SCENARIOS = [
-    ("list", [], [("auth ok", 1, 1), ("rx LIST", 1, 1)]),
+    ("list", [], [("auth ok", 1, 1), ("rx LIST", 1, 1), ("hello picture=jpeg colours=- machine=other maxpic=640x400", 1, 1)]),
     ("history", [], [("rx OPEN", 4, 4), ("rx NEXT", 1, 1)]),
     ("photo", [], [("rx PIC", 2, 2)]),
     ("photofail", ["--no-photo"], [("rx PIC", 1, 1)]),
@@ -47,6 +47,23 @@ SCENARIOS = [
     ("silent", ["--silent-after", "0.5"], [("silent now", 1, 1), ("auth ok", 2, 2)]),
     ("sendsilent", ["--send-silent"], [("rx SEND", 2, 2)]),
     ("putstop", [], [("rx PUT block", 0, 0), ("auth ok", 2, 2)]),
+    # pictures as pens (picture=pens: an ST or STE), the palette sent once, the Gateway's K, the EWPN pens back
+    ("pens2", [], [("hello picture=pens colours=2 machine=st maxpic=640x400", 1, 1), ("rx PAL 2", 1, 1), ("rx PIC pens=2", 2, 2)]),
+    ("pens4", [], [("hello picture=pens colours=4 machine=st maxpic=640x400", 1, 1), ("rx PAL 4", 1, 1), ("rx PIC pens=4", 2, 2)]),
+    ("pens16", [], [("hello picture=pens colours=16 machine=st maxpic=640x400", 1, 1), ("rx PAL 16", 1, 1), ("rx PIC pens=16", 2, 2),
+                    ("tx K need", 0, 0)]),
+    ("pens256", [], [("hello picture=pens colours=256", 1, 1), ("rx PAL 256", 1, 1), ("rx PIC pens=256", 2, 2)]),
+    ("pensneed", ["--forget-pal", "1"], [("rx PAL 16", 2, 2), ("tx K need", 1, 1), ("rx PIC pens=16", 3, 3)]),
+    ("pensgiveup", ["--need-always"], [("rx PIC pens=16", 3, 3), ("tx K need", 3, 3), ("auth ok", 1, 1)]),
+    ("noaerapens", ["--no-aerapens"], [("rx PIC pens=16", 1, 1), ("auth ok", 1, 1)]),
+    ("pensnopal", [], [("hello picture=jpeg colours=-", 1, 1), ("rx PAL", 0, 0), ("rx PIC", 1, 1)]),
+    ("pensmismatch", [], [("hello picture=jpeg colours=-", 1, 1), ("rx PAL", 0, 0), ("rx PIC", 1, 1)]),
+    # HELLO refused (X 421: the network is not served, X 426: another version): one alert, no more tries
+    ("hello421", ["--hello-reject", "421"], [("hello refused 421", 1, 1), ("conn open", 1, 1)]),
+    ("hello426", ["--hello-reject", "426"], [("hello refused 426", 1, 1), ("conn open", 1, 1)]),
+    # PUT up to what OK announces: 8 MB (Telegram's) is taken, Signal's 1 MB is not exceeded
+    ("put5", ["--max-put", "8388608"], [("rx PUT block 5242880 bytes", 1, 1)]),
+    ("put5capped", [], [("rx PUT block", 0, 0)]),
 ]
 
 

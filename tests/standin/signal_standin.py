@@ -433,7 +433,8 @@ def handle(conn, line):
                 conn.send(mkline("X", 400, "HELLO", "Bad nonce"))
                 conn.dead = True
                 return
-            log("hello picture=%s colours=%s" % (conn.picture[:5], conn.caps.get("colours", "-")[:3]))
+            log("hello picture=%s colours=%s machine=%s maxpic=%s" % (conn.picture[:5], conn.caps.get("colours", "-")[:3],
+                                                                    conn.caps.get("machine", "-")[:6], conn.caps.get("maxpic", "-")[:9]))
             conn.cnonce = f[4]
             conn.gnonce = hashlib.sha256((conn.cnonce + "gnonce").encode()).hexdigest()[:32]
             gp = proof(SECRET, "gw1", NETWORK, conn.cnonce, conn.gnonce)

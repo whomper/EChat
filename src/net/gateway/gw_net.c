@@ -36,7 +36,7 @@
 #define PIC_OUT 2		/* of them asked of the Gateway at once */
 #define PHOTO_MAX 196608L	/* the most of a photo taken: a baseline JPEG of a screen's size */
 #define SMALL_MAX 32768L
-#define PUT_MAX 1048576L	/* the most of a photo sent */
+#define PUT_MAX 8388608L	/* the most of a photo sent: Telegram announces 8 MB (Signal 1 MB: OK's own value rules) */
 #define TAGN 9
 
 enum { S_IDLE, S_NEEDADDR, S_NEEDSECRET, S_WAIT, S_HELLO, S_AUTH, S_LIVE, S_FATAL };
@@ -52,9 +52,12 @@ typedef struct {
 
 typedef struct {
 	char chat[ECN_ID], msg[ECN_ID];
-	unsigned char st, big;
+	unsigned char st, big, tries;	/* tries: K need answers to it (pens) */
 	char why[64];
 } WISH;
+
+enum { PAL_NONE, PAL_SENT, PAL_OK };	/* picture=pens: the palette is to be sent, was, and the Gateway holds it */
+#define PENS_WHY "Pictures for this screen are not available"	/* EChat's own words for a Gateway without aerapens */
 
 struct ECN {
 	const ECN_HOST *h;
@@ -69,6 +72,9 @@ struct ECN {
 	unsigned long pause_until, last_list, rnd;
 	int have_pause, listed_once, want_list, first_fail_said, manual_link, ever_live, refill;
 	long max_text, max_put, max_photo;
+	/* the pictures asked for (HELLO's caps): jpeg, or the screen's own pens with the palette the Gateway holds */
+	int pens, pens_n, pal_state, nopens, maxw, maxh;
+	char palcrc[9];
 	long total;
 	/* the lines in and out */
 	char rx[RXN];
@@ -265,6 +271,7 @@ static void drop(ECN *n, const char *why, int hold)
 		n->refill = n->open_chat[0] != 0;
 	}
 	n->have_pause = 0;
+	n->pal_state = PAL_NONE;
 	n->link = L_UNKNOWN;
 	if (hold) {
 		unsigned long d = hold > 1 ? (unsigned long)hold : n->backoff ? n->backoff : n->backoff0;
@@ -293,6 +300,57 @@ static void rand_hex(ECN *n, char *out)
 	gw_hex(d, 16, out);
 }
 
+/* one setting of the host's, "" when it has none */
+static const char *setting(ECN *n, const char *name)
+{
+	const char *v = n->h->setting ? n->h->setting(name) : 0;
+	return v ? v : "";
+}
+
+static int in_list(const char *v, const char *list)	/* v is one of the words of list (space between) */
+{
+	size_t k = strlen(v);
+	const char *p = list;
+	if (!k)
+		return 0;
+	while ((p = strstr(p, v)) != 0) {
+		if ((p == list || p[-1] == ' ') && (p[k] == ' ' || p[k] == 0))
+			return 1;
+		p += k;
+	}
+	return 0;
+}
+
+/* HELLO's caps (GATEWAY-PROTOCOL 3.3) from the program's settings for this network: machine (st ste tt falcon ct60 other),
+   picture (pens or jpeg), colours (the pens' count), maxpic (WxH), lang. Pictures as pens only when the host can give
+   the screen's pens (net.h's palette) and they are 2, 4, 16 or 256, and the colours setting, where there is one, says
+   so too; else jpeg, and the log says why */
+static void make_caps(ECN *n, char *out, int cap)
+{
+	const char *m = setting(n, "machine"), *pic = setting(n, "picture"), *col = setting(n, "colours"), *lang = setting(n, "lang");
+	char c[16], l[12];
+	n->pens = 0;
+	n->nopens = 0;
+	if (!strcmp(pic, "pens")) {
+		int k = n->h->palette ? n->h->palette((unsigned char *)n->tx + TXN - 768, 256) : 0;
+		if (k != 2 && k != 4 && k != 16 && k != 256)
+			dlog(n, "pictures: no palette from the host, asking for jpeg");
+		else if (col[0] && gw_num(col) != k)
+			dlog(n, "pictures: the colours setting is not the screen's, asking for jpeg");
+		else
+			n->pens = 1, n->pens_n = k;
+	}
+	n->pal_state = PAL_NONE;
+	c[0] = 0;
+	if (n->pens)
+		snprintf(c, sizeof c, "colours=%d;", n->pens_n);
+	l[0] = 0;
+	if (lang[0] >= 'a' && lang[0] <= 'z' && lang[1] >= 'a' && lang[1] <= 'z' && !lang[2])
+		snprintf(l, sizeof l, "lang=%s;", lang);
+	snprintf(out, (size_t)cap, "machine=%s;picture=%s;%smaxpic=%dx%d;%scharset=utf8;asks=qr",
+		 in_list(m, "st ste tt falcon ct60 other") ? m : "other", n->pens ? "pens" : "jpeg", c, n->maxw, n->maxh, l);
+}
+
 static void connect_now(ECN *n)
 {
 	unsigned long now = n->h->ms();
@@ -310,7 +368,9 @@ static void connect_now(ECN *n)
 	rand_hex(n, n->cnonce);
 	{
 		const char *v = n->h->setting ? n->h->setting("version") : 0;
-		if (tx_line(n, "HELLO", "1", n->pf->name, v && v[0] ? v : "0", n->cnonce, (const char *)0)) {
+		char caps[128];
+		make_caps(n, caps, (int)sizeof caps);
+		if (tx_line(n, "HELLO", "1", n->pf->name, v && v[0] ? v : "0", n->cnonce, caps, (const char *)0)) {
 			drop(n, "hello", 1);
 			return;
 		}
@@ -427,6 +487,14 @@ static void on_photo_header(ECN *n, char **f, int nf)
 		n->w[k].st = W_FREE;
 	}
 	if (bytes <= 0) {
+		if (n->pens && !gw_none(f[4]) && strstr(f[4], "for this screen are not available")) {
+			/* a Gateway without aerapens: EChat's own words to the user, the Gateway's only in the log, and no
+			   more asking on this connection */
+			dlog(n, "pictures refused by the Gateway: %.50s", f[4]);
+			n->nopens = 1;
+			photo_failed(n, f[1], f[2], big, PENS_WHY);
+			return;
+		}
 		photo_failed(n, f[1], f[2], big, gw_none(f[4]) ? "" : f[4]);
 		return;
 	}
@@ -457,7 +525,10 @@ static void block_done(ECN *n)
 		QE *e = qpush(n);
 		if (e) {
 			e->ev.type = ECN_EV_PHOTO;
-			e->ev.code = n->blk.big;
+			e->ev.code = n->blk.big ? ECN_PHOTO_BIG : 0;
+			/* pens: what came is the EWPN file (the Gateway of an older make may send a JPEG still) */
+			if (n->pens && n->blk.len >= 20 && !memcmp(n->blk.buf, "EWPN", 4))
+				e->ev.code |= ECN_PHOTO_PENS;
 			gw_copy(e->ev.msg.chat, ECN_ID, n->blk.chat);
 			gw_copy(e->ev.msg.id, ECN_ID, n->blk.msg);
 			e->ev.msg.photo_w = n->blk.w;
@@ -517,6 +588,10 @@ static void on_x(ECN *n, char **f, int nf)
 	} else if (!strcmp(ctx, "HELLO") && code == 426) {
 		sayf(n, ECN_EV_ERROR, 426, "This Gateway speaks another version of the %s protocol. Update it or EChat.", n->pf->title);
 		drop(n, "version", 0);
+		n->state = S_FATAL;
+	} else if (!strcmp(ctx, "HELLO") && code == 421) {
+		sayf(n, ECN_EV_ERROR, 421, "This Gateway does not serve %s.", n->pf->title);
+		drop(n, "network not served", 0);
 		n->state = S_FATAL;
 	} else if (!strncmp(ctx, "SEND:", 5) || !strncmp(ctx, "PUT:", 4)) {
 		const char *tag = ctx[0] == 'S' ? ctx + 5 : ctx + 4;
@@ -604,6 +679,30 @@ static void on_a(ECN *n, char **f, int nf)
 			say(n, ECN_EV_ERROR, "The phone has too many linked devices.", ECN_ERR_LINK_LIMIT);
 		else
 			sayf(n, ECN_EV_ERROR, ECN_ERR_LINK_FAILED, "%s could not start linking.", n->pf->title);
+	}
+}
+
+/* K <crc>: the palette is held (pens); K need <chat> <id>: it is not, send it again and ask again (twice at most) */
+static void on_k(ECN *n, char **f, int nf)
+{
+	if (!has(nf, 2) || !n->pens)
+		return;
+	if (!strcmp(f[1], "need")) {
+		int i;
+		n->pal_state = PAL_NONE;
+		for (i = 0; has(nf, 4) && i < PW_N; i++)
+			if (n->w[i].st == W_SENT && !strcmp(n->w[i].chat, f[2]) && !strcmp(n->w[i].msg, f[3])) {
+				if (++n->w[i].tries > 2) {
+					n->w[i].st = W_FAIL;
+					gw_copy(n->w[i].why, (int)sizeof n->w[i].why, PENS_WHY);
+					dlog(n, "pictures: the Gateway lost the palette again");
+				} else
+					n->w[i].st = W_WANT;
+				break;
+			}
+	} else if (strlen(f[1]) == 8 && n->pal_state == PAL_SENT) {
+		memcpy(n->palcrc, f[1], 9);
+		n->pal_state = PAL_OK;
 	}
 }
 
@@ -718,6 +817,9 @@ static void on_line(ECN *n, char *line)
 		break;
 	case 'P':
 		on_photo_header(n, f, nf);
+		break;
+	case 'K':
+		on_k(n, f, nf);
 		break;
 	case 'A':
 		on_a(n, f, nf);
@@ -886,19 +988,72 @@ static void pump_out(ECN *n)
 	}
 }
 
+/* picture=pens: the screen's pens to the Gateway (PAL <n> <hex>), once a connection: the host gives them, the line is
+   written straight into the output (the colours are read into its far end, which is free: nothing else waits there) */
+static void pal_run(ECN *n)
+{
+	int k, i;
+	char *o;
+	if (n->pal_state != PAL_NONE || n->txn != 0 || n->put.on)
+		return;
+	k = n->h->palette ? n->h->palette((unsigned char *)n->tx + TXN - 768, 256) : 0;
+	if (k != n->pens_n) {		/* the screen changed (a new resolution): a new HELLO says so */
+		dlog(n, "pictures: the screen's pens changed, connecting again");
+		drop(n, "palette", 1);
+		n->retry_at = n->h->ms();
+		n->backoff = 0;
+		return;
+	}
+	o = n->tx;
+	memcpy(o, "PAL\t", 4);
+	o += 4;
+	i = snprintf(o, 8, "%d", k);
+	o += i;
+	*o++ = '\t';
+	gw_hex((const unsigned char *)(n->tx + TXN - 768), 3 * k, o);
+	n->txn = (int)(o - n->tx) + 6 * k;
+	n->tx[n->txn++] = '\n';
+	n->last_tx = n->h->ms();
+	n->pal_state = PAL_SENT;
+}
+
 static void pic_run(ECN *n)
 {
 	int i, out = 0;
 	for (i = 0; i < PW_N; i++)
 		out += n->w[i].st == W_SENT;
 	for (i = 0; i < PW_N && out < PIC_OUT; i++) {
-		char lim[24];
+		char lim[24], wh[16], opts[24];
+		long cap;
+		int w, h;
 		if (n->w[i].st != W_WANT)
 			continue;
-		snprintf(lim, sizeof lim, "%ld", n->w[i].big ? (n->max_photo < PHOTO_MAX ? n->max_photo : PHOTO_MAX) :
-			 (n->max_photo < SMALL_MAX ? n->max_photo : SMALL_MAX));
-		if (tx_line(n, "PIC", n->w[i].chat, n->w[i].msg, n->w[i].big ? "1" : "0", n->w[i].big ? "640x400" : "320x240",
-			    lim, (const char *)0))
+		if (n->pens) {
+			long bits = n->pens_n == 2 ? 1 : n->pens_n == 4 ? 2 : n->pens_n == 16 ? 4 : 8;
+			if (n->nopens) {
+				n->w[i].st = W_FAIL;
+				gw_copy(n->w[i].why, (int)sizeof n->w[i].why, PENS_WHY);
+				continue;
+			}
+			if (n->pal_state != PAL_OK)
+				return;		/* the Gateway answers K, then these go */
+			w = n->w[i].big ? n->maxw : n->maxw < 240 ? n->maxw : 240;
+			h = n->w[i].big ? n->maxh : n->maxh < 320 ? n->maxh : 320;
+			cap = ((w * bits + 7) / 8) * h + 64;
+			if (cap > n->max_photo || cap > PHOTO_MAX)
+				cap = n->max_photo < PHOTO_MAX ? n->max_photo : PHOTO_MAX;
+			snprintf(opts, sizeof opts, "pens=%d;pal=%s", n->pens_n, n->palcrc);
+		} else {
+			w = n->w[i].big ? n->maxw : n->maxw < 320 ? n->maxw : 320;
+			h = n->w[i].big ? n->maxh : n->maxh < 240 ? n->maxh : 240;
+			cap = n->w[i].big ? (n->max_photo < PHOTO_MAX ? n->max_photo : PHOTO_MAX) :
+			      (n->max_photo < SMALL_MAX ? n->max_photo : SMALL_MAX);
+			opts[0] = 0;
+		}
+		snprintf(lim, sizeof lim, "%ld", cap);
+		snprintf(wh, sizeof wh, "%dx%d", w, h);
+		if (n->pens ? tx_line(n, "PIC", n->w[i].chat, n->w[i].msg, n->w[i].big ? "1" : "0", wh, lim, opts, (const char *)0) :
+			      tx_line(n, "PIC", n->w[i].chat, n->w[i].msg, n->w[i].big ? "1" : "0", wh, lim, (const char *)0))
 			return;
 		n->w[i].st = W_SENT;
 		out++;
@@ -939,6 +1094,8 @@ void gw_step(ECN *n, unsigned ms)
 	case S_AUTH:
 	case S_LIVE:
 		pump_in(n, ms);
+		if (n->fd >= 0 && n->state == S_LIVE && n->pens && !n->have_pause)
+			pal_run(n);
 		if (n->fd >= 0 && n->state == S_LIVE && !n->have_pause)
 			pic_run(n);
 		if (n->fd >= 0)
@@ -1001,6 +1158,13 @@ ECN *gw_create(const ECN_HOST *host, const GW_PROFILE *pf)
 	n->fd = -1;
 	n->rnd = host->ms();
 	n->max_text = 2000, n->max_put = PUT_MAX, n->max_photo = PHOTO_MAX;
+	n->maxw = 640, n->maxh = 400;
+	{
+		int w = 0, h = 0;
+		if (host->setting && host->setting("maxpic") && gw_wxh(host->setting("maxpic"), &w, &h) && w >= 32 && h >= 32 &&
+		    w <= 4096 && h <= 4096)
+			n->maxw = w, n->maxh = h;
+	}
 	n->ping_ms = 20000UL, n->dead_ms = 45000UL, n->backoff0 = 1000UL, n->send_ms = 30000UL;
 	/* the rigs' (and nobody else's) shorter times */
 	s = host->setting ? host->setting("ping_ms") : 0;
@@ -1277,6 +1441,7 @@ int gw_get_photo(ECN *n, const char *chat, const char *msg, int big)
 	gw_copy(n->w[f].chat, ECN_ID, chat);
 	gw_copy(n->w[f].msg, ECN_ID, msg);
 	n->w[f].big = big != 0;
+	n->w[f].tries = 0;
 	n->w[f].st = W_WANT;
 	n->w[f].why[0] = 0;
 	return ECN_OK;

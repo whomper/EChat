@@ -3,7 +3,7 @@
 # Copyright (C) 2026 AERA | Erez Yaary
 """mkpens.py - makes tests/standin/ewpn_fixtures.py: EWeb's EWPN pens (what common/tools/pens/aerapens writes) of
 signal_standin.py's own 64x48 picture, for the stand-in's PIC with pens (docs/GATEWAY-PROTOCOL.md 8.3), one for
-each of the Gateway's pen counts (2, 4, 16) with the grey ramp the tests use as the screen's palette
+each of the Gateway's pen counts (2, 4, 16, 256) with the grey ramp the tests use as the screen's palette
 (PALETTE below: pen i is grey i*255/(n-1)). The fixtures are committed; run this only to make them again:
 
     make -C common/tools/pens B=/some/dir        (builds /some/dir/aerapens, the TJpgDec edition 't' is used)
@@ -32,7 +32,7 @@ def main():
            '# Copyright (C) 2026 AERA | Erez Yaary',
            '"""Made by mkpens.py (aerapens, the TJpgDec edition) from signal_standin.py\'s picture: do not edit."""',
            "", "EWPN = {"]
-    for n in (2, 4, 16):
+    for n in (2, 4, 16, 256):
         req = b"AEPQ" + bytes([1, ord("t"), n - 1, 0]) + struct.pack(">HHI", mod.JPEG_W, mod.JPEG_H, len(mod.JPEG)) + palette(n) + mod.JPEG
         r = subprocess.run([sys.argv[1]], input=req, capture_output=True, check=True)
         ans = r.stdout[r.stdout.index(b"\n") + 1:]

@@ -301,7 +301,7 @@ def main():
     def pal(n):
         return bytes(v for i in range(n) for v in [i * 255 // (n - 1)] * 3)
     import zlib
-    for n in (2, 4, 16):
+    for n in (2, 4, 16, 256):
         s = Standin()
         try:
             c = Client(s.port)
@@ -316,7 +316,7 @@ def main():
             check(p[0] == "P" and p[3] == "64x48" and int(p[5]) > 20, "PIC pens=%d: P" % n)
             d = c.block(int(p[5]))
             check(d[:4] == b"EWPN" and d[7] == n - 1 and d[16:20] == bytes.fromhex(crc) and d[4] == 1, "an EWPN block with the palette's CRC")
-            rowbytes = (64 * {2: 1, 4: 2, 16: 4}[n] + 7) // 8
+            rowbytes = (64 * {2: 1, 4: 2, 16: 4, 256: 8}[n] + 7) // 8
             check(len(d) == 20 + rowbytes * 48, "its size is the header and the rows")
             c.tx("PIC", "c1", "x", 0, "240x180", 32768, "pens=%d;pal=%08x" % (n, 0))
             check(c.line() == ["K", "need", "c1", "x"], "another palette's CRC: K need chat id")
