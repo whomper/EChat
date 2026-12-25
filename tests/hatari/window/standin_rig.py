@@ -1411,7 +1411,7 @@ def run_discord_toggle(work, spec, transport):
 # ---- DESIGN 16: Signal through the Gateway (the Signal stand-in, tests/standin/signal_standin.py) ----
 SG_STANDIN = os.path.join(ROOT, "tests", "standin", "signal_standin.py")
 SG_SECRET = "ABCD-EFGH-JKMN-PQRS"        # the Signal stand-in's own (fake) pairing secret
-SG_QR = "sgnl://linkdevice?uuid=FAKE"    # its fake link text; no real one is ever shown
+SG_QR = ("sgnl://linkdevice?uuid=FAKE", "sgnl://linkdevice?uuid=EXAMPLE-FAKE")   # the stand-in's and the Gateway's fake link text; no real one is ever shown
 
 
 SG_CMD = opt("--sg-cmd", "")        # --sg-cmd "SCRIPT ARGS...": another server in the stand-in's place (the real Gateway's chatgate with
