@@ -455,6 +455,34 @@ branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), a
   available", the Save refusal) are proposals like the others.
 
 
+**Follow-up on the speed rows and the rigs (25 Dec 2026, branch `signal-gw`; stand-ins only, one rig at a time on an idle machine).**
+- **"A long chat scrolled a line" (Falcon-4:16, limit 50) is placement.** `profpad.py` links the timed build at the shipped build's places
+  modulo 256; the speed rig links it at its own shipped build's. Linked at 0.8's places instead (a scratch copy of profpad that leaves out
+  the objects whose gc'd functions differ, `dlgbuild.o` and `settings.o`, and pads after them: 1575 symbols at 0.8's places modulo 256, none
+  out; nearly every object of the shipped branch build is out of place against 0.8's), the branch's row is 0.8's. Interleaved, `speed.py`
+  on Falcon-4:16, the row in ms: 0.8 60 50 60 50 55 55 45 (mean 53.6, n 7); the branch 60 60 60 60 60 50 (58.3, n 6; a seventh run lost to
+  the rig's sign-in, "Telegram doesn't answer"); the branch at 0.8's places 60 55 55 50 55 50 50 (53.6, n 7). 0.8 itself sits at the limit.
+  The row's work is the same; where the hot code falls in the 68030's 256-byte cache moves it by one tick. Nothing in the program was changed for it.
+- **"A channel opened" and "a chat with a photo opened" beyond a tick: not seen, and not work.** Same pairs: Falcon-4:16, a channel 209 (0.8, n 7),
+  205 (branch, n 6), 210 (branch at 0.8's places, n 7); a photo chat 174, 171, 176. Falcon-4:256 (n 5, 4, 5): a channel 268, 271, 267; a photo chat 226,
+  236, 233 (the spread of one build is 215 to 245). `gemprof` (the whole first turn, from `open_item_msg`, Falcon-4:256, one run each): the program's
+  own functions take 72.2, 72.2, 72.1 ms for the photo chat and 74.3, 72.6, 74.4 ms for the channel (0.8, branch, branch at 0.8's places); TOS 143.3,
+  143.0, 142.8 and 175.4, 173.5, 175.2 ms. What differed (10.1, 11.9, 9.9 and 18.2, 37.6, 20.0 ms) is the profile's last bucket, code above the
+  program's symbols (an overlay's, the network driver's: it depends on how much of the stand-in's traffic falls in the stretch), not EChat's.
+- **A palette changed while linked was not seen** (found in the rig). `PAL` went once a connection and every `PIC` named that CRC, so with the same
+  number of pens the Gateway went on making pictures for the old colours (protocol 8.3 says `PAL` goes again when the screen's pens change). The
+  adapter now reads the host's pens when a picture is asked for and sends `PAL` first if their sum is not the one last sent; another number of pens is a
+  new connection (the asked picture is not loaded, as on any lost link). `make itest`: `pensrepal`, `pensresize`. Window rig on ST:med (TOS 1.04 is the
+  rig's ST): `PALCHG.ACC` (`make -C atari palchg`, `tests/hatari/window/palchg.c`) sets pens 1 to 3 through the VDI; `standin_rig.py WORK --signal ST:med --only
+  palette` (the viewer's picture after a new `PAL` with another CRC) and `--only palette-lost` (the Gateway forgot the palette as well: `K need`, the same
+  new pens again) pass. EChat itself never changes its number of pens (no `AP_RESCHG` handling, `planes` is read once), so the resolution switch is checked by
+  `make itest` only.
+- **The `chats` scenario's stall** was not reproduced (four Falcon-4 runs: the old rig idle and under eight busy loops, the new one idle and under four).
+  The cause that fits: the stand-in pushed at 100 s, 145 s and 190 s by its own clock from the sign-in while the Atari's steps (the viewer at 46 s on an idle
+  machine) ran as fast as the load allowed. The stand-in's `--trigger FILE` now counts those from a file the rig makes when the chat steps are done; `--pace` (15 s)
+  is the seconds from there.
+
+
 ## Planned: Signal, evaluated first (decided 18 Dec 2026; superseded 24 Dec 2026 by the Gateway-first decision above)
 
 Signal is EChat's next service after Telegram (DESIGN decision 13; the adapter interface of decision 9 fits).
