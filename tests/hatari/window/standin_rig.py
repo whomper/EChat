@@ -1414,9 +1414,15 @@ SG_SECRET = "ABCD-EFGH-JKMN-PQRS"        # the Signal stand-in's own (fake) pair
 SG_QR = "sgnl://linkdevice?uuid=FAKE"    # its fake link text; no real one is ever shown
 
 
+SG_CMD = opt("--sg-cmd", "")        # --sg-cmd "SCRIPT ARGS...": another server in the stand-in's place (the real Gateway's chatgate with
+                                    # fakesignal, from a launcher that takes the stand-in's options); the rig adds --port 0, --log and its own
+
+
 def sg_standin(work, *args):
     """the Signal stand-in on 127.0.0.1 (plain TCP, fake data); (process, port)"""
-    p = subprocess.Popen([sys.executable, "-I", SG_STANDIN, "--port", "0", "--log", os.path.join(work, "signal-standin.log"),
+    import shlex
+    cmd = shlex.split(SG_CMD) if SG_CMD else [SG_STANDIN]
+    p = subprocess.Popen([sys.executable, "-I", *cmd, "--port", "0", "--log", os.path.join(work, "signal-standin.log"),
                           *[str(a) for a in args]], stdout=subprocess.PIPE, text=True)
     return p, int(p.stdout.readline().split()[-1])
 

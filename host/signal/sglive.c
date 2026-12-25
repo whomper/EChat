@@ -1250,6 +1250,144 @@ static void sc_putstop(void)
 	finish();
 }
 
+
+/* ---- against the real Gateway (chatgate + fakesignal): no fixed ids or counts, the chats found by their titles ---- */
+static char gw_ann[48], gw_grp[48];
+
+static void gw_rows(void)
+{
+	REC *a, *g;
+	net->list(ac, 0, 50);
+	pump(4000, p_rows6, 0);
+	pump(500, 0, 0);
+	a = chat_row(0, "Ann Test");
+	g = chat_row(0, "Family group");
+	check(a != 0 && g != 0, "gw: Ann's and the family group's rows come");
+	snprintf(gw_ann, sizeof gw_ann, "%s", a ? a->chat.id : "x");
+	snprintf(gw_grp, sizeof gw_grp, "%s", g ? g->chat.id : "x");
+	check(a && !(a->chat.flags & ECN_CHAT_GROUP) && g && (g->chat.flags & ECN_CHAT_GROUP), "gw: person and group");
+}
+
+static void sc_gw(void)
+{
+	int mark, i, n = 0;
+	REC *m, *p, *q;
+	up();
+	gw_rows();
+	mark = nrec;
+	check(net->open(ac, gw_grp, "", 30) == ECN_OK, "gw: open the group");
+	check(pump(3000, p_page, mark), "gw: its page comes");
+	for (i = mark; i < nrec; i++)
+		n += rec[i].type == ECN_EV_MESSAGE;
+	check(n == 30, "gw: 30 messages");
+	q = msg_with(mark, "group note 45");
+	check(q != 0, "gw: the newest is last");
+	mark = nrec;
+	net->open(ac, gw_ann, "", 30);
+	pump(3000, p_page, mark);
+	m = msg_with(mark, "Look at this");
+	check(m && m->mkind == ECN_KIND_PHOTO && m->mw == 640 && m->mh == 480, "gw: the photo message, its size");
+	check(msg_with(mark, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d") != 0, "gw: Hebrew arrives");
+	if (m) {
+		mark = nrec;
+		check(net->get_photo(ac, gw_ann, m->mid, 0) == ECN_OK, "gw: get_photo small");
+		check(pump(5000, p_photo, mark), "gw: its bytes come");
+		p = last_photo(mark);
+		check(p && p->plen > 100 && p->pdata[0] == 0xff && p->pdata[1] == 0xd8 && p->plen <= 32768 && p->mw <= 320 && p->mh <= 240 && p->pcode == 0,
+		      "gw: a small baseline JPEG that fits 320x240 and 32 KB");
+		mark = nrec;
+		net->get_photo(ac, gw_ann, m->mid, 1);
+		pump(5000, p_photo, mark);
+		p = last_photo(mark);
+		check(p && p->pcode == ECN_PHOTO_BIG && p->plen > 100 && p->plen <= 196608 && p->mw <= 640 && p->mh <= 400, "gw: the big one, handed over");
+	}
+	mark = nrec;
+	check(net->send_text(ac, gw_grp, q ? q->mid : "", "Hi\nthere \xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d\tend") == ECN_OK, "gw: send_text with a reply");
+	check(pump(4000, p_message, mark), "gw: the sent message comes back");
+	m = msg_with(mark, "there");
+	check(m && (m->mflags & ECN_MSG_OUT) && q && !strcmp(m->mreply, q->mid) && !strcmp(m->mchat, gw_grp) &&
+	      !strcmp(m->mtext, "Hi\nthere \xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d\tend"), "gw: outgoing, reply id, text unchanged");
+	pump(300, 0, 0);
+	{
+		char big[2100];
+		memset(big, 'x', 2000);
+		big[2000] = 0;
+		for (i = 0; i < 1000; i++)
+			big[i * 2] = '\n';
+		mark = nrec;
+		check(net->send_text(ac, gw_grp, "", big) == ECN_OK, "gw: 2000 bytes with 1000 newlines goes");
+		check(pump(4000, p_message, mark), "gw: and comes back");
+	}
+	pump(300, 0, 0);
+	mark = nrec;
+	check(net->mark_read(ac, gw_ann, "99999") == ECN_OK, "gw: mark_read");
+	pump(2000, 0, 0);
+	check(chat_row(mark, "Ann Test") && chat_row(mark, "Ann Test")->chat.unread == 0, "gw: the row comes back with nothing unread");
+	if (getenv("SGLIVE_JPEG")) {
+		mark = nrec;
+		check(net->send_photo(ac, gw_ann, getenv("SGLIVE_JPEG"), "Look!") == ECN_OK, "gw: send_photo");
+		check(pump(6000, p_message, mark), "gw: the picture's message comes back");
+		m = msg_with(mark, "Look!");
+		check(m && m->mkind == ECN_KIND_PHOTO && (m->mflags & ECN_MSG_OUT) && m->mw == 64, "gw: a photo, ours, caption, size");
+	}
+	finish();
+	check_log();
+}
+
+static void sc_gwpens(void)
+{
+	int mark;
+	REC *m, *p;
+	up();
+	gw_rows();
+	mark = nrec;
+	net->open(ac, gw_ann, "", 30);
+	pump(3000, p_page, mark);
+	m = msg_with(mark, "Look at this");
+	check(m != 0, "gw: the photo message");
+	if (m) {
+		mark = nrec;
+		net->get_photo(ac, gw_ann, m->mid, 0);
+		pump(8000, p_photo, mark);
+		p = last_photo(mark);
+		check(p != 0, "gw: a photo event");
+		printf("     small: plen=%ld code=%d size=%dx%d text=[%.60s]\n", p ? p->plen : -9, p ? p->pcode : -9, p ? p->mw : 0, p ? p->mh : 0, p ? p->text : "");
+		check(p && p->plen > 20 && p->pcode == ECN_PHOTO_PENS && !memcmp(p->pdata, "EWPN", 4), "gw: the small one as pens (EWPN)");
+		check(p && p->plen <= ((240 * (pal_n == 2 ? 1 : pal_n == 4 ? 2 : pal_n == 16 ? 4 : 8) + 7) / 8) * 320 + 64, "gw: small pens within the bytes the adapter asked for");
+		mark = nrec;
+		net->get_photo(ac, gw_ann, m->mid, 1);
+		pump(8000, p_photo, mark);
+		p = last_photo(mark);
+		printf("     big: plen=%ld code=%d size=%dx%d\n", p ? p->plen : -9, p ? p->pcode : -9, p ? p->mw : 0, p ? p->mh : 0);
+		check(p && (p->pcode & ECN_PHOTO_PENS) && p->plen > 20, "gw: the big one as pens");
+		check(p && p->plen <= 196608, "gw: big pens within the 192 KB the adapter asked for");
+	}
+	finish();
+}
+
+static void sc_gwlink(void)
+{
+	REC *q;
+	int i, mark;
+	h_save("SGSECRET", "ABCDEFGHJKMNPQRS", 16);
+	start();
+	check(pump(6000, p_qr1, 0), "gw: a QR comes on its own (first A UNLINKED asks for a link)");
+	q = 0;
+	for (i = 0; i < nrec; i++)
+		if (rec[i].type == ECN_EV_SIGNIN && rec[i].ask == ECN_ASK_QR) {
+			q = &rec[i];
+			break;
+		}
+	check(q && !strncmp(q->text, "sgnl://linkdevice?", 18) && q->seconds >= 1 && q->hint[0], "gw: text, life, steps");
+	check(pump(12000, p_ready, 0), "gw: linked after the scan");
+	check(count_ask(0, ECN_ASK_QR) >= 2, "gw: QR codes refreshed");
+	mark = nrec;
+	check(net->list(ac, 0, 50) == ECN_OK, "gw: list");
+	check(pump(3000, p_rows6, mark) || count_type(mark, ECN_EV_CHAT) >= 3, "gw: rows (3 or more: the contacts and the group)");
+	finish();
+	check_log();
+}
+
 typedef struct { const char *name; void (*fn)(void); const char *settings; } SC;
 static const SC scenarios[] = {
 	{ "list", sc_list, "" }, { "history", sc_history, "" }, { "photo", sc_photo, "" }, { "photofail", sc_photofail, "" },
@@ -1266,6 +1404,7 @@ static const SC scenarios[] = {
 	{ "noaerapens", sc_noaerapens, "pens=16" }, { "pensnopal", sc_pensnopal, "pens=16 nopal" },
 	{ "pensmismatch", sc_pensmismatch, "pens=16 colors=4" }, { "hello421", sc_hello421, "" }, { "hello426", sc_hello426, "" },
 	{ "put5", sc_put5, "" }, { "put5capped", sc_put5capped, "" },
+	{ "gw", sc_gw, "" }, { "gwpens2", sc_gwpens, "pens=2" }, { "gwpens4", sc_gwpens, "pens=4" }, { "gwpens16", sc_gwpens, "pens=16" }, { "gwpens256", sc_gwpens, "pens=256" }, { "gwlink", sc_gwlink, "" },
 	{ 0, 0, 0 }
 };
 
