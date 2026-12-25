@@ -391,18 +391,22 @@ phone-silence alert and the unlink alert; Signal alone with a failed link). **Pr
 - The phone's silence (Gateway `H offline N`): status bar `The phone was not opened for N days` (back to `Signed in` on `Phone seen again`); from 25 days an alert `The phone has not been opened|for N days. Signal will|unlink EChat soon. Open|Signal on the phone.` `[ OK ]`.
 - Gateway: `The Gateway does not answer.|Is it running, and is its|address right?` `[Settings...| OK ]`; `The Gateway has locked this|address out for a while.|Try again in a few minutes.`; the adapter's own other words (`This Gateway speaks another version...`, `The link to the Gateway was lost...`, send failures) in the generic alert.
 - Sign out: `Sign out of Signal?|The Gateway forgets this|account and its messages.|Remove EChat in Signal,|Linked devices, on the phone.` `[Sign out|Cancel]`.
-The window tells these apart from the adapter's `ECN_EV_ERROR` code and, where it has one code for several (the link's
-failures, 0), its first words: **a fault in that**: the adapter should give each its own code. The user guide has a Signal section
-(its Terms paragraph is a placeholder: the Terms line is the owner's to settle). **Results (24 Dec 2026, stand-ins only):** `standin_rig.py WORK --signal MACHINE` (63 checks) passes on Falcon-4, Falcon-4:256, TT:mono
-and TT:ttmed; the Telegram-only window and the Telegram + Discord window (`--discord`) match 0.8's screens pixel for pixel
-except the clock times in the list and bubbles, the Settings page (a third tick and a Signal tab) and two timing-dependent
-shots; the Telegram-only rig passed on TT:mono and, on Falcon-4, at the second try (the first two died at the sign-in
-dialogs' typing, a known flake of the rig's keyboard, once in the base too). Speed rows against 0.8's (Falcon-4:16, Falcon-4:256,
-TT:mono): none newly over on Falcon-4:16 or TT:mono (every row within 10 ms of 0.8's); on Falcon-4:256 one: "the list scrolled a
-line" 55 ms against 40 to 45 (limit 50), twice, a path this work doesn't touch (a guess: a buffer's alignment moved by the
-bigger program); that machine's other rows are equal to 0.8's, most of them over their limits there already. **Not done:** a way to enter a new pairing
-secret from Settings (the adapter asks only when none is kept or the Gateway refuses it), the Gateway's own side, a real Signal,
-the owner's confirmation of the words.
+- Settings > Signal, the new pairing secret (25 Dec): the button `Pairing secret...` (it opens the "Sign in to Signal" secret dialog above, no new words in it); with Signal switched off, the alert `Signal is switched off.|Tick it under Services,|press OK, then try again.` `[ OK ]`.
+
+The window tells the link's failures apart by the adapter's `ECN_EV_ERROR` code alone (25 Dec 2026: `ECN_ERR_...` in `net.h`: 401 unlinked,
+423 locked out, 901 expired, 902 not scanned in time, 903 refused, 904 the phone's device limit, 905 any other link failure, 906 the
+Gateway does not answer; `make itest` checks each). The new pairing secret: `sign_in(ECN_ASK_TOKEN, secret)` is taken while linked too, kept, and the link made
+again with it (a Gateway that does not know it gets the usual question again); Cancel leaves the link as it was. The user guide has a Signal section
+(its Terms paragraph is a placeholder: the Terms line is the owner's to settle). **Results (24 and 25 Dec 2026, stand-ins only):** `standin_rig.py WORK --signal MACHINE`
+(73 checks, with the secret button's) passes on Falcon-4, Falcon-4:256, TT:mono and TT:ttmed; the Telegram-only window and the Telegram + Discord window
+(`--discord`) matched 0.8's screens pixel for pixel except the clock times in the list and bubbles, the Settings page (a third tick and a Signal tab) and two
+timing-dependent shots (24 Dec). **Speed** (25 Dec, `speed.py` on Falcon-4:256, three runs of 0.8 and of this branch interleaved, AESGAP in ms): "the list scrolled a
+line" 45, 45, 55 (0.8) against 45, 55, 40 (here), and, in two runs before, 45 (0.8) against 40 and 45 (here): the same spread in both, one 55 in each, so the 55 of 24 Dec was
+the rig's noise (5 ms steps), not a lasting loss; every other row is within 10 ms of 0.8's (Settings 95 against 100, the button is on a page the rig does not open).
+The symbols of the two builds differ by 52 bytes from the first function on and by more later (modulo 256, nearly every one differs), with no effect that can be measured; nothing was padded. **The Telegram-only
+rig's sign-in typing** (`run()`'s wrong code): the same failure comes in 0.8 itself, at about the same rate (the sign-in part alone, eight runs of each interleaved: 0.8 passed 7, this
+branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), after a wrong code the alert's OK or the right code's keys are lost or late (a lost break, as the rig's `key()` says) and the rig waits its
+60 s out: a rig fault, not Signal's. **Not done:** the Gateway's own side, a real Signal, the owner's confirmation of the words.
 
 ## Planned: Signal, evaluated first (decided 18 Dec 2026; superseded 24 Dec 2026 by the Gateway-first decision above)
 
