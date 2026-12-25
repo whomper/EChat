@@ -3447,7 +3447,7 @@ static void page_done(ECN *n, int tag, int rows)
 	}
 	n->hp[tag].cnt = 0;
 }
-/* a chat read up to a message: Telegram tells the other side (their ticks) and keeps the unread count */
+/* a chat read up to a message: Telegram tells the other side (their check marks) and keeps the unread count */
 static int tg_mark_read(ECN *n, const char *chat, const char *upto)
 {
 	unsigned char b[64];

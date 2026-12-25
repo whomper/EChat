@@ -24,7 +24,7 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 | 11 | The api_id (decided 13 Dec 2026) | **Each user brings their own api_id and api_hash**, from my.telegram.org, typed into Settings' Telegram page and kept encrypted on the Atari with its keys. A release carries none. Section 4.6 |
 | 12 | Other machines (decided 16 Dec 2026) | **Planned, built only on the owner's order, by the family's rules (ATARI-APP-GUIDELINES 7.4, 6.5; TEST-MATRIX)**: the 68060 first (ECHAT.PRG free of 64-bit mulu.l/divu.l and MOVEP, checked by `make check060` (common's mkfirebee.py has no --68060 now); a V4SA's 68080 told by cpu_is_080() and given the 68030 files), then the FireBee as a native ColdFire package of its own (echat-x.y-firebee.zip: mkfirebee.py's rules, tlsfb.ovl, no PIC.OVL: it is never loaded where `_CF_` is set). **The 68040** (Milan040, Afterburner040) is unverified and not a supported row: it runs the 68030 build (`tls_ovl.c` picks `tls060.ovl` only on `_CPU` 60 or more, kept so by the hub), and a tester with a real 040 decides. ARAnyM's 68040 gave this much, and no more: both TLS files load and compute the right answers, `tls060.ovl` is about 4 times slower there (six 2048-bit exponentiations in 1.5 to 1.9 s against 0.39 to 0.46 s), and ARAnyM's 040 executes the 64-bit `mulu.l` natively without a trap, so it can't show a real 040's support package. No speed pairs on these machines: they are only faster than the stock ones. NEXT.md, "Planned: other machines" |
 | 13 | Signal as the next service (decided 18 Dec 2026) | **Planned; evaluate before deciding the path.** First measure whether EChat can speak Signal itself on the Atari: on a Falcon with its DSP and on the accelerated machines (68060, FireBee, V4SA). Only then decide: Direct, Gateway only (signal-cli on the Pi), or both. Linked as a device by QR code, not registered as a number. Reviewed when work starts again; nothing is built. NEXT.md, "Planned: Signal" **Superseded on the path by decision 16 (decided 24 Dec 2026): the Gateway first.** |
-| 14 | More color (decided 16 Dec 2026) | **The family's blue and a few colors of EChat's own, from the theme's roles**: blue pane headings, unread counts on blue badges, green read ticks, a blue Send button and quote bar, a round letter avatar before each chat; with 256 colors also a pale blue-gray chat, theirs white and yours pale green, and day headings on pills. Mono unchanged. Section 5.1 |
+| 14 | More color (decided 16 Dec 2026) | **The family's blue and a few colors of EChat's own, from the theme's roles**: blue pane headings, unread counts on blue badges, green read check marks, a blue Send button and quote bar, a round letter avatar before each chat; with 256 colors also a pale blue-gray chat, theirs white and yours pale green, and day headings on pills. Mono unchanged. Section 5.1 |
 | 15 | Discord before Signal; several services at once (decided 19 Dec 2026) | **The window is built (20 Dec 2026, branch `discord-ui`; the adapter's steps 3 and 4 are on `discord-adapter`); real Discord and TLS to it are untried.** EChat becomes a multi-service client: Telegram and Discord connected together, one window. **Layout A**: a 46-pixel rail of service squares with unread badges (Alt+1, Alt+2), the list and chat panes belong to the active service, the status bar shows every link. Telegram's list stays flat; Discord gets a server picker and a folding tree of direct messages and channels. On mono and small screens there is no rail: a Service menu does the same. **The rail and the Service menu exist only while two or more services are on** (decided 20 Dec 2026: with one, the window is 0.7's, pixel for pixel); the rail is for color screens of 640 pixels or more, Alt+1, Alt+2 and Alt+Tab work wherever two are on. **Layout A is the owner's choice (19 Dec 2026)**; option B (a View setting for one all-services list) is not planned, and is only kept as an idea. Discord is native on the Falcon and up (TLS), not on the ST. Order: a service interface, Telegram moved behind it with no visible change, Discord read-only, then sending. **A bot account first, the owner's own account considered later (decided 19 Dec 2026): a bot is the route Discord allows, a user login may breach its Terms; stand-in first.** Signal waits until Discord is in place (decision 13). NEXT.md, "Planned: Discord" |
 | 16 | Signal via the Gateway first (decided 24 Dec 2026) | **Signal comes through the Gateway, as a linked device of the user's phone** (no number of its own); Direct is not built and there is no SIGBENCH, so decision 13's measurements are not needed. signal-cli runs behind the Gateway's `chat` service on a Pi or Linux box; EChat speaks the plain-TCP line protocol of `docs/GATEWAY-SIGNAL.md` (a pairing secret proved both ways, a QR link flow, flat chat rows, photos as baseline JPEGs). The adapter is `src/net/gateway/` (the Gateway's wire code, one engine for every network it serves; `gw_signal.c` is Signal's profile and table; third service, letter S); the window needs nothing Signal-specific beyond words: the rail and Service menu are generic (decision 15), a Settings > Signal page holds the Gateway's address (no Connect, no DSP), the pairing secret is asked in the token dialog, and the link is drawn in Telegram's QR dialog. **The words are proposed, the owner's to confirm** (NEXT.md, "Signal through the Gateway"); **Signal's Terms line is the owner's to settle** and is not in the guide yet. **Decided 25 Dec 2026:** port 8880; Signal runs on the Pi; a spare Signal account first, the main account only after it has been seen to work; a plain store of the last 10,000 messages; the exception to guideline 7.3 (plain TCP on the `chat` port) approved; the Pi's packages approved (JRE 25, signal-cli 0.14.11, an own libsignal arm64 build). Built against the stand-in only; a real Signal is untried. NEXT.md, "Signal through the Gateway" |
 
@@ -101,7 +101,7 @@ does. One binary serves both ways of connecting (G 7.4):
 - **Direct connection** on a 68020 or better (Falcon, TT, CT60/63). Our own MTProto 2.0 client runs on the Atari.
   It uses TLS.OVL's AES and SHA-256, the DSP for the 2048-bit key exchange, and common's pic.c, with PIC.OVL on the
   Falcon, for photos.
-- **Through the Gateway** for an ST, or for anyone who ticks it off. A new Gateway service runs TDLib on the Pi and
+- **Through the Gateway** for an ST, or for anyone who unchecks it. A new Gateway service runs TDLib on the Pi and
   talks a small, plain line protocol to the Atari. The Gateway sends photos as the screen's pens (G 7.3, webgate's
   `X-Gateway-Picture`), so an ST decodes no JPEG.
 
@@ -146,7 +146,7 @@ since terms 2.4 forbid Telegram's logo. The icon goes to the owner with the name
 ```
 
 Settings decides the way, under the family's words: **Options > Direct connection**, and Settings' Connection page
-with the Gateway's address and port (G 7.3, 7.4). On a 68000 the Direct tick is grayed out, with the family's
+with the Gateway's address and port (G 7.3, 7.4). On a 68000 the Direct check box is grayed out, with the family's
 tls_ovl_load error.
 
 ---
@@ -632,21 +632,21 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   on white, and mine a 1 px black edge and a 2 px black shadow at the right and the bottom; no text is ever drawn
   over a dither. A run of one sender's messages are 2 px apart; a new speaker starts 6 px lower. The time is inside
   the bubble at its bottom right, on the last line where it fits, else on a line of its own; ✓ means sent and ✓✓
-  read, after it. With 256 colors the time and ticks are in the lightest gray that has 4.5:1 contrast or more on
+  read, after it. With 256 colors the time and check marks are in the lightest gray that has 4.5:1 contrast or more on
   the darker bubble (the stock palette's pen 26, #555555; NVDI's 254), else black; with 16 colors they are black
   (dark gray can't be read on light gray). In a group, the sender's name is the first line of their run's first
   bubble, bold, in one of 6 dark colors (in mono bold and underlined, with the 1 px black edge). A reply's quoted
   line stays in the bubble above the text after ↳, in the time's color, with a 2 px bar at its left; the ↳ and the
   bar are dark gray (black in mono). **In color (decision 14, decided 16 Dec 2026):** the quote's bar is the
-  family's blue, and yours read (✓✓) have the ticks green; with 256 colors the chat's ground is a pale blue-gray
-  (#DCE6F2), theirs white and yours pale green (#C8E6C9) in place of the grays above, the time, ticks and quoted
+  family's blue, and yours read (✓✓) have the check marks green; with 256 colors the chat's ground is a pale blue-gray
+  (#DCE6F2), theirs white and yours pale green (#C8E6C9) in place of the grays above, the time, check marks and quoted
   words #555555, and a day's heading white on a small gray-blue pill (#66778F). 16 colors keep the pale gray
   bubbles on white: they have no pale tints, and neither has a screen past 8 planes (true color: the theme's pens
   are not set there). The roles are theme.c's: P_HEAD, P_SEL, P_PANEL, P_DIM, P_TEXT and P_LINE, and EChat's ten after
-  P_BASE (the read ticks, four more avatar colors, the 256-color pane, theirs, yours, the day pill and the times'
+  P_BASE (the read check marks, four more avatar colors, the 256-color pane, theirs, yours, the day pill and the times'
   ink). With 16 colors each is the screen's pen nearest its color (a TT's 9 to 14 are light, a Falcon's dark), and a
   role that would carry white letters or be read on white but whose pen is too light takes black; the avatar's letter
-  and the ticks' two marks still tell them apart. Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
+  and the check marks' two marks still tell them apart. Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
   the stripped thumbnail until the real one comes, in the bubble with the same padding, the caption and time under
   them; a click opens the viewer. Until a picture is in it the box says "Loading the photo..." centered (a narrower
   one "Loading...", one narrower still nothing), dark gray on its light gray, black in mono on a white piece of the
@@ -672,7 +672,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   "Checking your password… 40%"). While working it shows G 7.3's three phases ("Sending to the Gateway… 12 KB",
   "Receiving… 30 KB") or Direct's own ("Connecting to Telegram's DC 4…", "Checking your password… 3 min left").
   ClaudeST's connection dot is not in it (decided 14 Dec 2026: the family's bar, words only).
-- **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute (ticked while muted), Save photo…,
+- **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute (checked while muted), Save photo…,
   Copy text.
 - **Notices** appear in gray at the right of the title bar for a few seconds ("Photo sent"), as in ClaudeST.
 
@@ -710,7 +710,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   double-click action is first, G 3.3).
 - **The right-click menu on a chat:** Open, Mark as read, Mute, Pin to top (phase 2: pinning is a write; listed but
   grayed in phase 1), then Delete chat... (decided 19 Dec 2026). Delete chat... always asks first, Cancel the
-  default: a one-to-one chat in the family's box with a tick "Also delete for <name>" (the other side's copy too:
+  default: a one-to-one chat in the family's box with a check box "Also delete for <name>" (the other side's copy too:
   messages.deleteHistory with revoke); a basic group in an alert, since deleting it leaves it first
   (messages.deleteChatUser for oneself, then deleteHistory); a supergroup or channel is "Leave and delete..." in
   an alert (channels.leaveChannel). The row goes from the list and an open chat closes. The Chat menu has the same
@@ -826,7 +826,7 @@ dialog (G 5.6) with the title band.
 - **Where BGEM.NG runs** (G 4.5), the sender is `EChat`, the title "New message", the text "Ann Levi: See you at 8"
   (or "3 new messages in Atari Club"), and the buttons [Open] [Later]. Open brings the window forward with that chat.
   - One notice per chat until it is read. Never for the open chat while the window is on top, nor for a muted chat
-    (unless ticked).
+    (unless checked).
 - **Elsewhere:**
   - The family's bell through `bell.c` (G 5.13: the YM chime on a Falcon, never another program's sound).
   - The window's title gets the count: "EChat (3)".

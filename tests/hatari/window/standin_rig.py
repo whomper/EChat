@@ -649,7 +649,7 @@ def run(work, spec, transport):
             r.click(v[4], v[5], png)
             r.type(API_HASH)
             r.shot("7b-settings-keys")
-            # Settings > Notices: the bell unticked, alone of its settings changed (6.5: saved at once)
+            # Settings > Notices: the bell unchecked, alone of its settings changed (6.5: saved at once)
             nt = [l for l in r.lines() if l.startswith("ECHAT settings notices tab ")]
             r.expect(nt, "Notices' tab and its bell")
             if nt:
@@ -690,7 +690,7 @@ def run(work, spec, transport):
     r.expect(API_HASH.encode() not in inf and b"API_" not in inf, "and not in ECHAT.INF")
     # ECHAT.INF written at once for Notices' bell, the rig's note and unknown line where they were (6.1, 6.5)
     opts = inf.split(b"[SERVICES]")[0]
-    r.expect(b"\nBELL=0\r\n" in opts, "Notices' bell unticked: BELL=0 in [OPTIONS] at once")
+    r.expect(b"\nBELL=0\r\n" in opts, "Notices' bell unchecked: BELL=0 in [OPTIONS] at once")
     r.expect(inf.startswith(b"; the rig's own note\r\n[OPTIONS]\r\n"), "the INF's own note kept, first")
     r.expect(b"LOG=1\r\nRIG_UNKNOWN=kept\r\nTZ=Europe/London\r\n" in inf, "a line EChat doesn't know kept in its place")
     # 5. a second start: signed in with the kept key
@@ -824,7 +824,7 @@ def alert_button(r, text, labels, first, which=0):
 def run_chats(work, spec, transport):
     """Delete chat and Leave (DESIGN 5.2), from the chat list's menu: a group deleted (an alert: Cancel first,
     then the first button: it is left, then deleted), a one-to-one chat deleted for both (the family's box and
-    its tick), a channel left; each row goes from the list and the calls reach the stand-in"""
+    its check box), a channel left; each row goes from the list and the calls reach the stand-in"""
     w = os.path.join(work, spec.replace(":", "-") + "-standin-chats")
     shutil.rmtree(w, ignore_errors=True)
     tcp, http = standin.serve()
@@ -856,7 +856,7 @@ def run_chats(work, spec, transport):
         r.expect(r.wait(lambda l: l == "ECHAT gone g3001", 30), "the group's row went from the list")
         time.sleep(1)
         r.shot("c2-group-gone")
-        # Ann (one-to-one): the family's box with its tick, "Also delete for Ann Levi"
+        # Ann (one-to-one): the family's box with its check box, "Also delete for Ann Levi"
         r.key(ESC)
         list_menu(r, "u2001", 0)
         for _ in range(5):
@@ -870,11 +870,11 @@ def run_chats(work, spec, transport):
         if tick:
             tx, ty = (int(v) for v in tick.split()[4:6])
             r.click(tx, ty, os.path.join(r.shots, "c3-delete-box.png"))
-            r.shot("c4-delete-box-ticked")
+            r.shot("c4-delete-box-checked")
         if okb:                                     # Delete (Cancel is the default)
             r.click(int(okb.split()[4]), int(okb.split()[5]), os.path.join(r.shots, "c3-delete-box.png"))
         r.expect(r.wait(lambda l: l in ("ECHAT delete u2001 both", "ECHAT delete canceled"), 20) ==
-                 "ECHAT delete u2001 both", "the tick ticked: deleted for both")
+                 "ECHAT delete u2001 both", "the check box checked: deleted for both")
         r.expect(r.wait(lambda l: l == "ECHAT gone u2001", 30), "Ann's row went from the list")
         # Falcon News (a channel): Leave channel...
         r.key(ESC)
@@ -1329,7 +1329,7 @@ def run_discord(work, spec, transport):
 
 
 def set_service(r, name, png):
-    """Settings (^,) opened, the service's tick clicked and OK: the Services page's ticks and OK as the window says
+    """Settings (^,) opened, the service's check box clicked and OK: the Services page's check boxes and OK as the window says
     where they are"""
     n0 = len(r.lines())
     r.cmd("hatari-event keydown 29")
@@ -1339,7 +1339,7 @@ def set_service(r, name, png):
     ls = r.lines()[n0:]
     tick = [l for l in ls if l.startswith("ECHAT settings service %s tick " % name)]
     ok = [l for l in ls if l.startswith("ECHAT settings keys tab ")]
-    r.expect(tick and ok, "Settings: the %s tick and OK" % name)
+    r.expect(tick and ok, "Settings: the %s check box and OK" % name)
     if not (tick and ok):
         r.key(ESC)
         return False
@@ -1347,7 +1347,7 @@ def set_service(r, name, png):
     ox, oy = (int(v) for v in ok[-1].split()[-2:])
     r.shot("t-settings")
     r.click(tx, ty, png)
-    r.shot("t-settings-ticked")
+    r.shot("t-settings-checked")
     r.click(ox, oy, png)
     return True
 
@@ -1376,7 +1376,7 @@ def run_discord_toggle(work, spec, transport):
         n0 = len(r.lines())
         if set_service(r, "discord", png):
             r.expect(r.wait(lambda l: l == "ECHAT rail %d" % (0 if mono else 46), 30),
-                     "Discord ticked: %s" % ("still no rail on mono" if mono else "the rail, 46 pixels"))
+                     "Discord checked: %s" % ("still no rail on mono" if mono else "the rail, 46 pixels"))
             l = r.wait(lambda l: l.startswith("ECHAT ask token"), 120)
             r.expect(l, "Discord asks for its token")
             time.sleep(1)
@@ -1393,7 +1393,7 @@ def run_discord_toggle(work, spec, transport):
             r.expect(v and ("head open", "TEXT", 0) in v and ("row", "#general", 0) in v, "its tree: %s" % (v,))
             # off again
             if set_service(r, "discord", png):
-                r.expect(r.wait(lambda l: l == "ECHAT rail 0", 30), "Discord unticked: no rail again")
+                r.expect(r.wait(lambda l: l == "ECHAT rail 0", 30), "Discord unchecked: no rail again")
                 time.sleep(3)
                 r.shot("t3-alone-again")
                 same = r.lines()[n0:]
@@ -1473,7 +1473,7 @@ def sg_show(r, spec, n):
 
 
 def sg_address(r, port):
-    """Signal ticked with no address: the alert offers Settings, its page opened, the address typed and kept"""
+    """Signal checked with no address: the alert offers Settings, its page opened, the address typed and kept"""
     r.expect(r.wait(lambda l: l == "ECHAT ask server signal", 120), "Signal asks for the Gateway's address")
     time.sleep(1.5)
     r.shot("sg-address-alert")
@@ -1555,7 +1555,7 @@ def sg_new_secret(r):
 
 
 def run_signal_link(work, spec, transport):
-    """Telegram and Signal (both stand-ins) in one window: Signal ticked in Settings with no address (the alert, its
+    """Telegram and Signal (both stand-ins) in one window: Signal checked in Settings with no address (the alert, its
     page, the address typed), the pairing secret in its dialog, the link dialog in Signal's words with the QR code
     read back and refreshed in place, the phone's scan, the list, Signal's flat rows, back and forth by the rail"""
     w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-link")

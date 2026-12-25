@@ -116,7 +116,7 @@ Three branches from the same base, merged:
   - Join a public channel or group found by a link or a search, or just look.
   The stand-in takes joining and leaving; a real account never does (checked by `make itest` and the window rig).
 - **Color (branch `colour`, DESIGN decision 14):** the family's blue headings, unread counts on blue badges, round
-  avatars, green read ticks, and with 256 colors a tinted chat. Mono is unchanged and 16 colors keep 0.6's grays.
+  avatars, green read check marks, and with 256 colors a tinted chat. Mono is unchanged and 16 colors keep 0.6's grays.
 - **Other machines (`mach`, DESIGN decision 12):** ECHAT.PRG without the 68030's 64-bit instructions (a 68060 runs
   it, with `tls060.ovl` beside `tls.ovl`), `make check060`, the FireBee package (`make firebee`, ColdFire code, tested
   under QEMU with `make test-cf`), `make dist` making two zips (the standard one last), TLSBENCH under ARAnyM's 68040.
@@ -392,7 +392,7 @@ phone-silence alert and the unlink alert; Signal alone with a failed link). **Pr
 - The phone's silence (Gateway `H offline N`): status bar `The phone was not opened for N days` (back to `Signed in` on `Phone seen again`); from 25 days an alert `The phone has not been opened|for N days. Signal will|unlink EChat soon. Open|Signal on the phone.` `[ OK ]`.
 - Gateway: `The Gateway does not answer.|Is it running, and is its|address right?` `[Settings...| OK ]`; `The Gateway has locked this|address out for a while.|Try again in a few minutes.`; the adapter's own other words (`This Gateway speaks another version...`, `The link to the Gateway was lost...`, send failures) in the generic alert.
 - Sign out: `Sign out of Signal?|The Gateway forgets this|account and its messages.|Remove EChat in Signal,|Linked devices, on the phone.` `[Sign out|Cancel]`.
-- Settings > Signal, the new pairing secret (25 Dec): the button `Pairing secret...` (it opens the "Sign in to Signal" secret dialog above, no new words in it); with Signal switched off, the alert `Signal is switched off.|Tick it under Services,|press OK, then try again.` `[ OK ]`.
+- Settings > Signal, the new pairing secret (25 Dec): the button `Pairing secret...` (it opens the "Sign in to Signal" secret dialog above, no new words in it); with Signal switched off, the alert `Signal is switched off.|Check it under Services,|press OK, then try again.` `[ OK ]`.
 
 The window tells the link's failures apart by the adapter's `ECN_EV_ERROR` code alone (25 Dec 2026: `ECN_ERR_...` in `net.h`: 401 unlinked,
 423 locked out, 901 expired, 902 not scanned in time, 903 refused, 904 the phone's device limit, 905 any other link failure, 906 the
@@ -400,7 +400,7 @@ Gateway does not answer; `make itest` checks each). The new pairing secret: `sig
 again with it (a Gateway that does not know it gets the usual question again); Cancel leaves the link as it was. The user guide has a Signal section
 (its Terms paragraph is a placeholder: the Terms line is the owner's to settle). **Results (24 and 25 Dec 2026, stand-ins only):** `standin_rig.py WORK --signal MACHINE`
 (73 checks, with the secret button's) passes on Falcon-4, Falcon-4:256, TT:mono and TT:ttmed; the Telegram-only window and the Telegram + Discord window
-(`--discord`) matched 0.8's screens pixel for pixel except the clock times in the list and bubbles, the Settings page (a third tick and a Signal tab) and two
+(`--discord`) matched 0.8's screens pixel for pixel except the clock times in the list and bubbles, the Settings page (a third check box and a Signal tab) and two
 timing-dependent shots (24 Dec). **Speed** (25 Dec, `speed.py` on Falcon-4:256, three runs of 0.8 and of this branch interleaved, AESGAP in ms): "the list scrolled a
 line" 45, 45, 55 (0.8) against 45, 55, 40 (here), and, in two runs before, 45 (0.8) against 40 and 45 (here): the same spread in both, one 55 in each, so the 55 of 24 Dec was
 the rig's noise (5 ms steps), not a lasting loss; every other row is within 10 ms of 0.8's (Settings 95 against 100, the button is on a page the rig does not open).
@@ -463,7 +463,7 @@ branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), a
   out; nearly every object of the shipped branch build is out of place against 0.8's), the branch's row is 0.8's. Interleaved, `speed.py`
   on Falcon-4:16, the row in ms: 0.8 60 50 60 50 55 55 45 (mean 53.6, n 7); the branch 60 60 60 60 60 50 (58.3, n 6; a seventh run lost to
   the rig's sign-in, "Telegram doesn't answer"); the branch at 0.8's places 60 55 55 50 55 50 50 (53.6, n 7). 0.8 itself sits at the limit.
-  The row's work is the same; where the hot code falls in the 68030's 256-byte cache moves it by one tick. Nothing in the program was changed for it.
+  The row's work is the same; where the hot code falls in the 68030's 256-byte cache moves it by one check mark. Nothing in the program was changed for it.
 - **"A channel opened" and "a chat with a photo opened" beyond a tick: not seen, and not work.** Same pairs: Falcon-4:16, a channel 209 (0.8, n 7),
   205 (branch, n 6), 210 (branch at 0.8's places, n 7); a photo chat 174, 171, 176. Falcon-4:256 (n 5, 4, 5): a channel 268, 271, 267; a photo chat 226,
   236, 233 (the spread of one build is 215 to 245). `gemprof` (the whole first turn, from `open_item_msg`, Falcon-4:256, one run each): the program's
@@ -534,6 +534,7 @@ the FireBee and V4SA, as the family's tests say):
 
 ## Things to know
 
+- **"Check", not "tick"** (decided 25 Dec 2026): a check box is checked and unchecked, the read receipt is a check mark; "select" where "check" would read as the verb of verifying. Identifiers and the rig's wire lines keep "tick" (`P_TICK`, `db_tick`, `ECHAT settings service X tick`). `common/` still says tick (the hub's): its `ui/langs.c` alert "Change the ticks or cancel." is the only user-visible string; the rest is comments, `README.md` rows and tests (`dlgbuild.h`'s "tick box", `langs.h`, `popup`, `settings`, `langs` tests).
 - This container's network passes only HTTP on ports 80 and 443. The live tests use MTProto's HTTP
   transport (`host/telegram/mtplive.c`).
 - `common/` is a subtree of AERA-Atari's `common` branch (ad123726 on 12 Dec, TLS.OVL 1.30: tlscrypto,

@@ -149,7 +149,7 @@ static short gdos_fonts = -1;		/* GDOS fonts loaded; -1 not yet */
    the "Hebrew in fonts" setting went in 2.11 (17 Nov 2026; HEBFONT=
    read once and dropped) */
 /* Write a log (Options, LOG= in ECHAT.INF): ECHAT.LOG (set_logging),
-   only when on; off until the user ticks it (the guidelines,
+   only when on; off until the user checks it (the guidelines,
    6.5: no log without its switch; 14 Nov 2026) */
 static short log_on;
 /* how the current font gets Hebrew: */
@@ -620,7 +620,7 @@ static const MBAR_ITEM m_view[] = {
 	{ 0, 0, 0 }
 };
 /* the Chat menu (DESIGN 5.2) as far as the services do it: Mute and Pin
-   to top ticked as the open chat is, grayed while its service has no
+   to top checked as the open chat is, grayed while its service has no
    set_chat (chat_menu_update) */
 static const MBAR_ITEM m_chat[] = {
 	{ "Reply", "^R", C_REPLY },
@@ -655,7 +655,7 @@ static MBAR mb;
 static short n_on(void);
 
 /* the Service menu (DESIGN 15: the only way to another service on monochrome and small screens,
-   where there is no rail): a line for each service that is on, ticked as it is shown, with its
+   where there is no rail): a line for each service that is on, checked as it is shown, with its
    Alt key; Next service; Add a service... (Settings). Only while two or more are on, between Chat
    and Options, so one service alone has the menu bar 0.7 had */
 static MBAR_ITEM m_svc[ECHAT_SLOTS + 5];
@@ -684,7 +684,7 @@ static void nf_menu_at(int cmd, const char *name)
 		ix + 2 * sys_cw, iy + t[o].ob_height / 2);
 }
 
-/* Write a log's tick in Options, as log_on has it */
+/* Write a log's check mark in Options, as log_on has it */
 static void log_menu(void)
 {
 	short o = mbar_object(&mb, C_LOG);
@@ -753,7 +753,7 @@ static short menu_make(short live)
 	return 0;
 }
 
-/* the Service menu's tick on the service shown */
+/* the Service menu's check mark on the service shown */
 static void svc_menu_tick(void)
 {
 	short i;
@@ -1337,7 +1337,7 @@ static short row_ground;		/* draw_row: the bubble's ground pen, with row_grey */
 static short bub_pen[2] = { 8, 8 }, bub_ink = 1;	/* the bubbles' grounds and gray (bubble_pens) */
 static void text_white(short x, short y, const char *s, short n, short fx, short color);
 
-/* a bubble's time, ticks or quoted words in its gray (bub_ink): black ones
+/* a bubble's time, check marks or quoted words in its gray (bub_ink): black ones
    as its words (text_white) */
 static void ink_text(short x, short y, const char *s, short n)
 {
@@ -1446,9 +1446,9 @@ static void pens_init(void)
    crash_quit), with 16 the screen's own pen nearest want16 (a TT's 9 to 14
    are light where a Falcon's are dark). The family's blue (P_SEL) is also
    the unread badge, Send, a reply's quote bar and an avatar; the read
-   ticks' green an avatar too. Pane to ink are for 256 colors only */
+   check marks' green an avatar too. Pane to ink are for 256 colors only */
 enum {
-	P_TICK = P_BASE,	/* the read ticks; an avatar */
+	P_TICK = P_BASE,	/* the read check marks; an avatar */
 	P_AV_RED, P_AV_MAG, P_AV_CYAN, P_AV_OLIVE,	/* the avatars' other four */
 	P_PANE,			/* the chat pane's ground (256) */
 	P_THEIRS, P_YOURS,	/* the bubbles' grounds (256) */
@@ -1474,7 +1474,7 @@ static const THEME_ROLE echat_roles[P_END - P_BASE] = {
 static short pane_pen;
 
 /* the bubbles' grounds (5.1): theirs [0] and yours [1], and the gray of
-   their times, ticks and quoted lines. With 16 colors both VDI 8, the
+   their times, check marks and quoted lines. With 16 colors both VDI 8, the
    palest there is, and the times black (VDI 9 on it can't be read). With
    256 (decided 16 Dec 2026) theirs white and yours pale green on the pane's
    pale blue-gray, the times #555555: the theme's pens (above) */
@@ -1507,11 +1507,11 @@ static short reads_on_white(short p)
 }
 
 /* the theme's roles for EChat (after planes): with 16 colors a role that
-   must be read on white (the ticks) or carry white letters (the avatars)
+   must be read on white (the check marks) or carry white letters (the avatars)
    but whose pen is too light for it (3:1: a Falcon's dark cyan and dark
    yellow are 2.8 and 2.5, a TT's green 1.4) takes black, P_TEXT (the dark
    gray reads under white letters, but a sender's name in it not on a
-   bubble's gray); the ticks keep their two marks, an avatar its letter
+   bubble's gray); the check marks keep their two marks, an avatar its letter
    (5.2: never color alone) */
 void statbar_colours(short ground, short ink_pen) __attribute__((weak));
 
@@ -1543,7 +1543,7 @@ static void echat_theme(void)
 }
 
 /* the six colors of the avatars and of a group's senders (5.1): the
-   family's blue and the ticks' green among them */
+   family's blue and the check marks' green among them */
 static short av_pen(unsigned short k)
 {
 	static const unsigned char r[6] = { P_AV_RED, P_TICK, P_SEL, P_AV_CYAN, P_AV_MAG, P_AV_OLIVE };
@@ -2334,7 +2334,7 @@ static short msg_at(long off)
 static int id_cmp(const char *a, const char *b);
 
 /* a message's last line: its time at the right in gray (5.1), and yours
-   ticked: \x08 (the Atari's check mark) sent, two read */
+   marked: \x08 (the Atari's check mark) once sent, two when read */
 static void draw_photo_row(short li, short y);
 static void ph_flush(void);
 static short ph_defer;
@@ -2355,8 +2355,8 @@ static void draw_time(short li, short y)
 	}
 	n = strlen(t);
 	if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16 && read && colour) {
-		/* read: the two ticks green (5.1, decided 16 Dec 2026), the
-		   time in the bubble's gray; sent's one tick as the time */
+		/* read: the two check marks green (5.1, decided 16 Dec 2026), the
+		   time in the bubble's gray; sent's one check mark as the time */
 		ink_text(msgs[m].bx2 - 7 - n * cw, y, t, n - 2);
 		text(msgs[m].bx2 - 7 - 2 * cw, y, t + n - 2, 2, 0, pen[P_TICK]);
 	} else if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16)	/* in its bubble, at the bottom right, its gray (bub_ink) */
@@ -2369,7 +2369,7 @@ static void draw_time(short li, short y)
 
 /* what a row shows beyond its text (draw_text's diff): whose message it
    is (a photo's box is the same text for every photo), and on its last
-   line the time and the ticks draw_time draws; 0 for a row of no message */
+   line the time and the check marks draw_time draws; 0 for a row of no message */
 static u16 row_meta(short li)
 {
 	short m;
@@ -4319,7 +4319,7 @@ static short cat_find(short gi, const char *name)
 }
 
 /* the unread count of service sv's chats, as the window's title counts them (muted ones only with
-   Also for muted chats ticked): the rail's badge */
+   Also for muted chats checked): the rail's badge */
 static short svc_unread(short sv)
 {
 	long n = 0;
@@ -4432,7 +4432,7 @@ static short chat_shown(short i)
 
 /* the window's title with the unread count (5.6): "EChat (3)", the
    messages of the chats that aren't muted (or of all, with Also for muted
-   chats ticked); set only when it changes */
+   chats checked); set only when it changes */
 static void title_count(void)
 {
 	char t[40], *p;
@@ -4477,7 +4477,7 @@ static void title_count(void)
 
 /* a new message in chat i: the bell, and BGEM.NG's notice where it runs,
    once for each chat until it is read; never for the chat on show, nor
-   for a muted one unless Also for muted chats is ticked */
+   for a muted one unless Also for muted chats is checked */
 static void new_msg_notice(short i)
 {
 	ITEM *it = &items[i];
@@ -6660,7 +6660,7 @@ static void render_pane(void)
 			}
 	loading_shown = 0;
 	/* the rows on the screen kept as they are where they show the same
-	   line (its text summed, whose message, its time and ticks: row_meta),
+	   line (its text summed, whose message, its time and check marks: row_meta),
 	   so that a message coming draws only what it changed, not the pane
 	   (85 ms on a Falcon) */
 	forget_shown();
@@ -7159,10 +7159,10 @@ static void net_event(short i, const ECN_EVENT *ev)
 			newer_wait = pane_due ? 2 : 0;
 		}
 		break;
-	case ECN_EV_READ:		/* yours read up to here: two ticks */
+	case ECN_EV_READ:		/* yours read up to here: two check marks */
 		if (open) {
 			strlcpy_(read_upto, ev->msg.id, sizeof(read_upto));
-			text_dirty_row = 0;	/* the rows whose ticks changed (row_meta) */
+			text_dirty_row = 0;	/* the rows whose check marks changed (row_meta) */
 			dirty |= D_TEXT;
 		}
 		break;
@@ -9623,9 +9623,9 @@ static void context_menu(short i, short x, short y)
 	y1 = y0 + lrow_h;
 	chat_menu[0] = "Open";
 	chat_menu[1] = "Mark as read";
-	/* Mute and Pin to top ticked as the chat is, as the Chat menu has
-	   them (D14); grayed while its service can't, the tick kept
-	   (popup.c's "~\x08": grayed and ticked, as the menu bar shows it) */
+	/* Mute and Pin to top checked as the chat is, as the Chat menu has
+	   them (D14); grayed while its service can't, the check mark kept
+	   (popup.c's "~\x08": grayed and checked, as the menu bar shows it) */
 	chat_menu[2] = items[i].muted ? (can ? "\x08" "Mute" : "~\x08" "Mute") : can ? "Mute" : "~Mute";
 	chat_menu[3] = items[i].pinned ? (can ? "\x08" "Pin to top" : "~\x08" "Pin to top") :
 		       can ? "Pin to top" : "~Pin to top";
@@ -9653,7 +9653,7 @@ static void context_menu(short i, short x, short y)
 		chat_leave(i);
 }
 
-/* the Chat menu's Mute and Pin to top: ticked as the open chat is,
+/* the Chat menu's Mute and Pin to top: checked as the open chat is,
    grayed without one or while its service has no set_chat */
 static void chat_menu_update(void)
 {
@@ -9896,8 +9896,8 @@ static void ask_name(const char *label, char *out, short max, short visual)
 	}
 }
 
-/* Delete chat for a one-to-one chat: the family's box (as Keys' is built), with the tick "Also
-   delete for <name>"; Cancel is the default. 1: Delete, *both the tick */
+/* Delete chat for a one-to-one chat: the family's box (as Keys' is built), with the check box "Also
+   delete for <name>"; Cancel is the default. 1: Delete, *both the check box */
 static short delete_box(const char *label, short *both)
 {
 	DLGB b;
@@ -9939,7 +9939,7 @@ static short delete_box(const char *label, short *both)
 	return r == ok;
 }
 
-/* the chat's row i asked to be deleted: a one-to-one chat in the box, with its tick (for the
+/* the chat's row i asked to be deleted: a one-to-one chat in the box, with its check box (for the
    other side too); a group in an alert (the account leaves it, and its messages go); a supergroup
    or channel left to be deleted */
 static void chat_delete(short i)
@@ -10574,7 +10574,7 @@ static void move_cursor(short d)
 
 /* Options > Settings... (^,): the family's dialog (common/ui/settings.c;
  * the guidelines, 6.1; ClaudeST's use of it): the list of pages at the
- * left, Cancel and OK at the bottom right. Services first: a tick for each
+ * left, Cancel and OK at the bottom right. Services first: a check box for each
  * service this build has, its own line under it; then a page for each,
  * with its connection: Direct, or through the Gateway (grayed until phase
  * 1b), and the DSP for the key exchange. OK starts or stops what changed */
@@ -10588,7 +10588,7 @@ static void sd_services(SETTINGS *s, short x, short y, void *user)
 {
 	short i;
 	(void)y; (void)user;
-	/* a tick each, no line under it: what a service is, is the guide's
+	/* a check box each, no line under it: what a service is, is the guide's
 	   Settings chapter's (the guidelines, 6.1: no explanations in Settings) */
 	sd_s = s;		/* (the rigs' line: sd_drawn) */
 	for (i = 0; i < nsvc; i++)
@@ -10615,7 +10615,7 @@ static void sd_secret(SETTINGS *s, void *user)
 	short i = (short)(long)user;
 	(void)s;
 	if (i < 0 || i >= nsvc || !svc[i].acct) {
-		alert(1, "[1][%s is switched off.|Tick it under Services,|press OK, then try again.][ OK ]", svc[i < 0 || i >= nsvc ? 0 : i].net->title);
+		alert(1, "[1][%s is switched off.|Check it under Services,|press OK, then try again.][ OK ]", svc[i < 0 || i >= nsvc ? 0 : i].net->title);
 		return;
 	}
 	ask_pending = ECN_ASK_TOKEN;
@@ -10711,7 +10711,7 @@ static void sd_drawn(OBJECT *tree, short band)
 		return;
 	for (i = 1; !(tree[i - 1].ob_flags & LASTOB); i++) {
 		short k;
-		for (k = 0; k < nsvc; k++)	/* (the Services page's ticks: DESIGN 15's rig switches a service on and off) */
+		for (k = 0; k < nsvc; k++)	/* (the Services page's check boxes: DESIGN 15's rig switches a service on and off) */
 			if (tree[i].ob_type == G_STRING && tree[i].ob_spec == (long)svc[k].net->title) {
 				objc_offset(tree, i, &ix, &iy);
 				NF_LINE("ECHAT settings service %s tick %d %d\n", svc[k].net->name, ix + 8, iy + 4);
