@@ -454,6 +454,10 @@ branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), a
   (EChat does not run in ST low) and at 256 (the stand-in has them, no screen of that depth runs on a 68000 here); a palette that changes while
   connected (`K need` covers a Gateway that lost it; a resolution switch connects again); the owner's words ("Pictures for this screen are not
   available", the Save refusal) are proposals like the others.
+  - *The Save refusal's words* (25 Dec): the passing notice `Can't save: made for this screen` (32 letters; it was "This picture can't be saved: it was made for this
+    screen", 57, which the chat's header never had room for beside the list on an ST in medium). A notice is drawn in the header's free part, right-aligned;
+    one that does not fit beside the chat's name now takes the room from the name (the name stays in the list and its tooltip), down to nothing,
+    and one over the header's width is not drawn. `Pictures for this screen are not available` (43) is shown that way on an ST in medium (the name is cut away).
 
 
 **Follow-up on the speed rows and the rigs (25 Dec 2026, branch `signal-gw`; stand-ins only, one rig at a time on an idle machine).**

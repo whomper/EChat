@@ -845,7 +845,7 @@ On an ST or STE the Gateway makes each photo ready for the screen's own colors, 
 (a 68000 could not decode a JPEG in any useful time); on a Falcon, a TT or a faster machine it sends a JPEG and EChat
 makes it ready itself. A Gateway installed without its picture tool cannot do this for an ST or STE: the photo's box then says
 "Pictures for this screen are not available". A photo made for the screen cannot be saved as a picture file
-(**Save photo as...** says so).
+(**Save photo as...** says "Can't save: made for this screen").
 
 ### Writing
 

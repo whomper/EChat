@@ -2287,6 +2287,14 @@ static void draw_title(void)
 	title_xr = xr - badge * cw;
 	if (n > maxc)
 		n = maxc;
+	/* a passing notice that would not fit beside the title takes the room from it (all of it when under 6
+	   letters would be left): it is there for a few seconds, the chat's name is in the list and its tooltip */
+	if (notice[0] && tl > maxc - n - 1 && tl < maxc) {
+		n = maxc - tl - 1;
+		if (n < 6)
+			n = 0;
+		title_cut = 1;
+	}
 	text_bidi_on(tx, ty0, chat_title, n, 1, colour ? 0 : 1, 0, !colour);
 	/* a passing notice, else "group" or "channel", right-aligned in gray
 	   (in color white, not bold): whole, or not at all */
@@ -5970,7 +5978,7 @@ static void viewer_save(void)
 	if (v_win < 0 || !v_msg[0])
 		return;
 	if (v_jpg && v_ph.pens) {	/* what came is pens for this screen, not a picture file */
-		say_notice("This picture can't be saved: it was made for this screen");
+		say_notice("Can't save: made for this screen");
 		return;
 	}
 	if (!v_jpg) {

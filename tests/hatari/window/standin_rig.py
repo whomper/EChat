@@ -1969,6 +1969,161 @@ def run_signal_pens(work, spec, transport):
     return r.ok
 
 
+def pics_rig(work, spec, transport, name, sgargs, signal_on=True):
+    """one short rig for the alert pictures: Signal alone (its stand-in with sgargs), or (signal_on False) Telegram's
+    stand-in and Signal switched off with its address kept"""
+    w = os.path.join(work, spec.replace(":", "-") + "-pics-" + name)
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    sgp, sgport = sg_standin(w, *sgargs)
+    if signal_on:
+        inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=0\r\nSIGNAL=1\r\n") % (transport, 1, ) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+        port = 1
+    else:
+        tcp, http = standin.serve()
+        port = tcp if transport == "tcp" else http
+        inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=1\r\nSIGNAL=0\r\n") % (transport, port) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+    r = Rig(w, spec, transport, port, inf)
+    r.start()
+    return r, sgp
+
+
+def run_signal_pics(work, spec, transport):
+    """pictures of the Signal alerts (unlinked, the phone silent 25 days and 30 days, Sign out, switched off)"""
+    out = os.path.join(work, "pics-out")
+    os.makedirs(out, exist_ok=True)
+    for kind in ("unlinked", "phone25", "expired", "signout", "off"):
+        sg = {"unlinked": ["--unlink-after", 10], "phone25": ["--offline-after", 8], "expired": ["--expire-after", 8],
+              "signout": [], "off": []}[kind]
+        r, sgp = pics_rig(work, spec, transport, kind, sg, kind != "off")
+        print("pics: %s on %s" % (kind, r.m.describe()))
+        try:
+            if kind == "off":
+                sign_in_quick(r)
+                time.sleep(3)
+                n0 = len(r.lines())
+                r.cmd("hatari-event keydown 29")
+                r.key(SCAN[","])
+                r.cmd("hatari-event keyup 29")
+                l = r.find(lambda l: l.startswith("ECHAT settings gateway signal "), 40, n0)
+                b = r.find(lambda l: l.startswith("ECHAT settings secret signal button "), 40, n0)
+                r.expect(l and b, "Settings has Signal's page (Signal off) with its pairing secret button")
+                if l and b:
+                    time.sleep(1)
+                    png = os.path.join(r.shots, "x.png")
+                    r.shot("x")
+                    f = l.split()
+                    r.click(int(f[5]), int(f[6]), png)
+                    time.sleep(1)
+                    r.shot("pic5-settings-signal-off")
+                    bx, by = (int(v) for v in b.split()[-2:])
+                    r.click(bx, by, png)
+                    time.sleep(2)
+                    r.shot("pic5-switched-off")
+                    alert_button(r, None, None, False)
+                    time.sleep(1)
+                    r.shot("pic5-after")
+            else:
+                sg_secret(r)
+                if kind == "signout":
+                    sg_rows(r, 120)
+                    time.sleep(3)
+                    r.shot("pre")
+                    am = [l for l in r.lines() if l.startswith("ECHAT menu account title ")]
+                    r.expect(am, "the Account item's place")
+                    if am:
+                        v = [int(x) for x in am[-1].split()[4:] if x.isdigit()]
+                        png = os.path.join(r.shots, "pre.png")
+                        got = None
+                        for _ in range(2):
+                            r.click(v[0], v[1], png)
+                            time.sleep(1)
+                            r.click(v[2], v[3], png)
+                            got = r.wait(lambda l: l == "ECHAT ask sign out signal", 15)
+                            if got:
+                                break
+                        r.expect(got, "Sign out asked")
+                        time.sleep(1.5)
+                        r.shot("pic4-sign-out")
+                        r.key(RETURN)
+                else:
+                    num = {"unlinked": "1", "phone25": "9", "expired": "2"}[kind]
+                    l = r.wait(lambda l: l.startswith("ECHAT link alert "), 200)
+                    r.expect(l == "ECHAT link alert " + num, "alert %s (%s)" % (num, l))
+                    time.sleep(1.5)
+                    r.shot({"unlinked": "pic1-unlinked", "phone25": "pic2-phone-25-days", "expired": "pic3-phone-30-days"}[kind])
+                    alert_button(r, None, None, False)         # (the default: Link / OK)
+                    time.sleep(2)
+            r.expect(r.p.poll() is None, "EChat still running")
+        finally:
+            r.stop()
+            sgp.terminate()
+            sgp.wait()
+        for f in os.listdir(r.shots):
+            if f.startswith("pic"):
+                shutil.copy(os.path.join(r.shots, f), os.path.join(out, f))
+        for n in r.notes:
+            print("  " + n)
+    return True
+
+
+def run_signal_picspens(work, spec, transport):
+    """on an ST (pens): the viewer's Save photo as (^S) refused; then a Gateway with no pens: the chat's words"""
+    out = os.path.join(work, "pics-out")
+    os.makedirs(out, exist_ok=True)
+    dbl = 2 if spec.split(":")[0].startswith("ST") and spec.endswith("med") else 1
+    for kind in os.environ.get("PICS_KINDS", "save,nopens").split(","):
+        r, sgp = pics_rig(work, spec, transport, kind, ["--no-aerapens"] if kind == "nopens" else [])
+        print("pics: %s on %s" % (kind, r.m.describe()))
+        try:
+            sg_secret(r)
+            rows = sg_rows(r, 120)
+            time.sleep(3)
+            r.shot("pre")
+            png = os.path.join(r.shots, "pre.png")
+            at_chat = len(r.lines())
+            at = [l for l in r.lines() if l.startswith("ECHAT list at ")][-1].split()
+            lx, ly, lw, lh = (int(x) for x in at[3:7])
+            r.click(lx + lw // 2, (ly + lh + lh // 2) * dbl, png)
+            r.expect(r.wait(lambda l: l.startswith("ECHAT open signal c1"), 30), "Ann's chat opened")
+            ph = r.find(lambda l: l.startswith("ECHAT photo c1 "), 120, at_chat)
+            print("  photo line: %s" % ph)
+            time.sleep(3)
+            r.shot("pic6b-chat" if kind == "nopens" else "chat")
+            if kind == "save" and ph and " at " in ph:
+                vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
+                r.click(vx, vy * dbl, os.path.join(r.shots, "chat.png"))
+                r.expect(r.wait(lambda l: l.startswith("ECHAT viewer open "), 20), "the viewer opened")
+                vs = r.wait(lambda l: l.startswith("ECHAT viewer shown ") or l.startswith("ECHAT viewer failed"), 120)
+                r.expect(vs and "shown" in vs, "the big photo shown: %s" % vs)
+                time.sleep(1)
+                r.shot("pic6a-viewer")
+                # ^S: File > Save photo as...: the refusal, "Can't save: made for this screen" (32 letters), in the chat's
+                # header with the list shown (it is a notice, drawn into the title's free part or over the name)
+                r.cmd("hatari-event keydown 29")
+                r.key(0x1f)
+                r.cmd("hatari-event keyup 29")
+                time.sleep(0.5)
+                r.shot("pic6a-save-refused")
+                r.key(ESC)
+            elif kind == "nopens" and ph and " at " in ph:
+                vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
+                r.click(vx, vy * dbl, os.path.join(r.shots, "pic6b-chat.png"))
+                time.sleep(4)
+                r.shot("pic6b-viewer")
+            r.expect(r.p.poll() is None, "EChat still running")
+        finally:
+            r.stop()
+            sgp.terminate()
+            sgp.wait()
+        for f in os.listdir(r.shots):
+            if f.startswith("pic"):
+                shutil.copy(os.path.join(r.shots, f), os.path.join(out, f))
+        for n in r.notes:
+            print("  " + n)
+    return True
+
+
 def acc_wait(r, text, secs=20):
     """a line the helper accessory (PALCHG.ACC) wrote to the emulator's console, from where the log is now"""
     end = time.time() + secs
@@ -2117,7 +2272,7 @@ def main():
     if "--signal" in specs:         # DESIGN 16's scenarios (Telegram, Discord and Signal, the stand-ins): --signal MACHINE...
         specs = [s for s in specs if s != "--signal"] or ["Falcon-4"]
         runs = {"link": run_signal_link, "chats": run_signal_chats, "fail": run_signal_fail, "alerts": run_signal_alerts,
-                "gateway": run_signal_gateway, "pens": run_signal_pens,
+                "gateway": run_signal_gateway, "pens": run_signal_pens, "pics": run_signal_pics, "picspens": run_signal_picspens,
                 "palette": lambda w, s, t: run_signal_palette(w, s, t, 0),
                 "palette-lost": run_signal_palette}
         bad = [s for s in specs if not all([runs[k](sys.argv[1], s, transport) for k in only])]
