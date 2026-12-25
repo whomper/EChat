@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
-/* sg_wire.c - the lines of docs/GATEWAY-SIGNAL.md: fields, escapes, small conversions. See sg.h. */
+/* gw_wire.c - the lines of docs/GATEWAY-PROTOCOL.md: fields, escapes, small conversions. See gw.h. */
 #include <string.h>
-#include "sg.h"
+#include "gw.h"
 
-int sg_split(char *line, char **f, int max)
+int gw_split(char *line, char **f, int max)
 {
 	int n = 0;
 	char *p = line;
@@ -18,7 +18,7 @@ int sg_split(char *line, char **f, int max)
 	return n;
 }
 
-void sg_unesc(char *s)
+void gw_unesc(char *s)
 {
 	char *d = s;
 	while (*s) {
@@ -32,7 +32,7 @@ void sg_unesc(char *s)
 	*d = 0;
 }
 
-int sg_esc(char *d, int cap, const char *s)
+int gw_esc(char *d, int cap, const char *s)
 {
 	int k = 0;
 	for (; *s; s++) {
@@ -57,12 +57,12 @@ int sg_esc(char *d, int cap, const char *s)
 	return k;
 }
 
-int sg_none(const char *s)
+int gw_none(const char *s)
 {
 	return !s[0] || (s[0] == '-' && !s[1]);
 }
 
-void sg_copy(char *d, int n, const char *s)
+void gw_copy(char *d, int n, const char *s)
 {
 	int k = (int)strlen(s);
 	if (n <= 0)
@@ -76,7 +76,7 @@ void sg_copy(char *d, int n, const char *s)
 	d[k] = 0;
 }
 
-long sg_num(const char *s)
+long gw_num(const char *s)
 {
 	long v = 0;
 	while (*s >= '0' && *s <= '9') {
@@ -87,17 +87,17 @@ long sg_num(const char *s)
 	return v;
 }
 
-int sg_wxh(const char *s, int *w, int *h)
+int gw_wxh(const char *s, int *w, int *h)
 {
 	const char *x = strchr(s, 'x');
 	if (!x || x == s || x[1] < '0' || x[1] > '9' || *s < '0' || *s > '9')
 		return 0;
-	*w = (int)sg_num(s);
-	*h = (int)sg_num(x + 1);
+	*w = (int)gw_num(s);
+	*h = (int)gw_num(x + 1);
 	return 1;
 }
 
-void sg_hex(const unsigned char *b, int n, char *out)
+void gw_hex(const unsigned char *b, int n, char *out)
 {
 	static const char x[] = "0123456789abcdef";
 	int i;
@@ -108,7 +108,7 @@ void sg_hex(const unsigned char *b, int n, char *out)
 	out[2 * n] = 0;
 }
 
-int sg_secret(const char *typed, char out[17])
+int gw_secret(const char *typed, char out[17])
 {
 	static const char alpha[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 	int k = 0;
@@ -137,11 +137,11 @@ int sg_secret(const char *typed, char out[17])
 	return 1;
 }
 
-void sg_addr(const char *s, char *host, int hn, int *port, int dflt)
+void gw_addr(const char *s, char *host, int hn, int *port, int dflt)
 {
 	const char *c = strchr(s, ':');
 	int k = c ? (int)(c - s) : (int)strlen(s);
-	long p = c ? sg_num(c + 1) : 0;
+	long p = c ? gw_num(c + 1) : 0;
 	if (k >= hn)
 		k = hn - 1;
 	memcpy(host, s, (size_t)k);

@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * sg_net.c - Signal as one of EChat's networks (src/net/net.h), through the Gateway (docs/GATEWAY-SIGNAL.md, decided
- * 24 Dec 2026): the chat list, history, new messages, replies, sending text and photos, photos shown, read marks, and
- * the link flow (the Gateway gives the sgnl://linkdevice text, the core draws it as a QR code: ECN_ASK_QR).
+ * gw_net.c - a network of EChat's (src/net/net.h) through the Gateway's chat service (docs/GATEWAY-PROTOCOL.md,
+ * protocol 1; Signal's side docs/GATEWAY-SIGNAL.md): the chat list, history, new messages, replies, sending text and
+ * photos, photos shown, read marks, and the link flow (the Gateway gives the QR's text, the core draws it as a QR code:
+ * ECN_ASK_QR). The engine is one for every network: what is a network's own (its name in HELLO and in the proofs, the
+ * files its keys are kept in, its QR scheme, its words) is a GW_PROFILE (gw_net.h); gw_signal.c is Signal's, with the
+ * ECN_NET table (ecn_signal).
  *
  * One plain TCP connection to the Gateway's chat service, lent by the host (ECN_HOST: open, read and write never
  * block, so neither does anything here but the host's own connect). In slices from step(): the handshake (HELLO,
@@ -14,15 +17,15 @@
  *
  * Nothing is logged but counts, codes and states: never a message, a name, a number, a secret, a proof or an id
  * (the Gateway's address is not logged either). The pairing secret is asked for as ECN_ASK_TOKEN and kept by the
- * host (encrypted) as SGSECRET; the Gateway's address is the setting "server", or asked as ECN_ASK_SERVER and kept
- * as SGSERVER.
+ * host (encrypted) under the profile's secret file (Signal: SGSECRET); the Gateway's address is the setting "server", or
+ * asked as ECN_ASK_SERVER and kept under its server file (SGSERVER).
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include "sg.h"
-#include "../net.h"
+#include "gw.h"
+#include "gw_net.h"
 
 #define RXN 5120		/* the input: a full line (4096) and what follows it */
 #define TXN 6144		/* the output: a SEND of 2000 bytes escaped, or a picture's header and a chunk */
@@ -35,8 +38,6 @@
 #define SMALL_MAX 32768L
 #define PUT_MAX 1048576L	/* the most of a photo sent */
 #define TAGN 9
-#define FILE_SECRET "SGSECRET"
-#define FILE_SERVER "SGSERVER"
 
 enum { S_IDLE, S_NEEDADDR, S_NEEDSECRET, S_WAIT, S_HELLO, S_AUTH, S_LIVE, S_FATAL };
 enum { L_UNKNOWN, L_READY, L_UNLINKED, L_QR };
@@ -57,6 +58,7 @@ typedef struct {
 
 struct ECN {
 	const ECN_HOST *h;
+	const GW_PROFILE *pf;
 	int state, link, said;
 	int fd;
 	char addr[64];
@@ -106,8 +108,9 @@ static void dlog(ECN *n, const char *fmt, ...)
 {
 	char b[100];
 	va_list ap;
+	int k = snprintf(b, sizeof b, "%s: ", n->pf->name);
 	va_start(ap, fmt);
-	vsnprintf(b, sizeof b, fmt, ap);
+	vsnprintf(b + k, sizeof b - (size_t)k, fmt, ap);
 	va_end(ap);
 	if (n->h->log)
 		n->h->log(b);
@@ -138,7 +141,15 @@ static void say(ECN *n, int type, const char *text, int code)
 		return;
 	e->ev.type = type;
 	e->ev.code = code;
-	sg_copy(e->ev.text, (int)sizeof e->ev.text, text);
+	gw_copy(e->ev.text, (int)sizeof e->ev.text, text);
+}
+
+/* an event with the network's title in its words (the Gateway's networks differ only by this) */
+static void sayf(ECN *n, int type, int code, const char *fmt, const char *title)
+{
+	char b[160];
+	snprintf(b, sizeof b, fmt, title, title);	/* (one or two %s) */
+	say(n, type, b, code);
 }
 
 static void status(ECN *n, int which, const char *text)
@@ -156,7 +167,7 @@ static void ask(ECN *n, int what, const char *hint)
 		return;
 	e->ev.type = ECN_EV_SIGNIN;
 	e->ev.ask = what;
-	sg_copy(e->ev.hint, (int)sizeof e->ev.hint, hint);
+	gw_copy(e->ev.hint, (int)sizeof e->ev.hint, hint);
 }
 
 /* ---- the output ---- */
@@ -178,7 +189,7 @@ static int tx_line(ECN *n, const char *verb, ...)
 		}
 		if (TXN - n->txn < 4)
 			goto fail;
-		k = sg_esc(n->tx + n->txn, TXN - n->txn - 2, f);
+		k = gw_esc(n->tx + n->txn, TXN - n->txn - 2, f);
 		if (k < 0)
 			goto fail;
 		n->txn += k;
@@ -186,7 +197,7 @@ static int tx_line(ECN *n, const char *verb, ...)
 		f = va_arg(ap, const char *);
 	}
 	va_end(ap);
-	if (n->txn - start + 1 > SG_LINE)
+	if (n->txn - start + 1 > GW_LINE)
 		goto fail2;
 	n->tx[n->txn++] = '\n';
 	n->last_tx = n->h->ms();
@@ -247,7 +258,7 @@ static void drop(ECN *n, const char *why, int hold)
 	for (i = 0; i < PW_N; i++)
 		if (n->w[i].st == W_SENT || n->w[i].st == W_WANT) {
 			n->w[i].st = W_FAIL;
-			sg_copy(n->w[i].why, (int)sizeof n->w[i].why, "The link to the Gateway was lost");
+			gw_copy(n->w[i].why, (int)sizeof n->w[i].why, "The link to the Gateway was lost");
 		}
 	if (n->state == S_LIVE) {
 		n->want_list = n->listed_once;
@@ -257,7 +268,7 @@ static void drop(ECN *n, const char *why, int hold)
 	n->link = L_UNKNOWN;
 	if (hold) {
 		unsigned long d = hold > 1 ? (unsigned long)hold : n->backoff ? n->backoff : n->backoff0;
-		dlog(n, "signal: link lost (%s), again in %lu ms", why, d);
+		dlog(n, "link lost (%s), again in %lu ms", why, d);
 		n->state = S_WAIT;
 		n->retry_at = now + d;
 		n->backoff = d * 2 > 30000UL ? 30000UL : d * 2;
@@ -268,18 +279,18 @@ static void drop(ECN *n, const char *why, int hold)
 static void rand_hex(ECN *n, char *out)
 {
 	/* not a secret of any strength: the Gateway's own nonce is what a replay would need */
-	SG_SHA s;
+	GW_SHA s;
 	unsigned char d[32];
 	unsigned long v[4];
 	v[0] = n->h->ms();
 	v[1] = (unsigned long)n->h->now();
 	v[2] = ++n->rnd;
 	v[3] = (unsigned long)(size_t)n;
-	sg_sha_begin(&s);
-	sg_sha_update(&s, v, sizeof v);
-	sg_sha_update(&s, n->secret, 16);
-	sg_sha_end(&s, d);
-	sg_hex(d, 16, out);
+	gw_sha_begin(&s);
+	gw_sha_update(&s, v, sizeof v);
+	gw_sha_update(&s, n->secret, 16);
+	gw_sha_end(&s, d);
+	gw_hex(d, 16, out);
 }
 
 static void connect_now(ECN *n)
@@ -299,7 +310,7 @@ static void connect_now(ECN *n)
 	rand_hex(n, n->cnonce);
 	{
 		const char *v = n->h->setting ? n->h->setting("version") : 0;
-		if (tx_line(n, "HELLO", "1", "signal", v && v[0] ? v : "0", n->cnonce, (const char *)0)) {
+		if (tx_line(n, "HELLO", "1", n->pf->name, v && v[0] ? v : "0", n->cnonce, (const char *)0)) {
 			drop(n, "hello", 1);
 			return;
 		}
@@ -339,9 +350,9 @@ static void photo_failed(ECN *n, const char *chat, const char *msg, int big, con
 		return;
 	e->ev.type = ECN_EV_PHOTO;
 	e->ev.code = big;
-	sg_copy(e->ev.msg.chat, ECN_ID, chat);
-	sg_copy(e->ev.msg.id, ECN_ID, msg);
-	sg_copy(e->ev.text, (int)sizeof e->ev.text, why[0] ? why : "The picture is not available");
+	gw_copy(e->ev.msg.chat, ECN_ID, chat);
+	gw_copy(e->ev.msg.id, ECN_ID, msg);
+	gw_copy(e->ev.text, (int)sizeof e->ev.text, why[0] ? why : "The picture is not available");
 }
 
 static void on_message(ECN *n, char **f, int nf)
@@ -356,26 +367,26 @@ static void on_message(ECN *n, char **f, int nf)
 		return;
 	m = &e->ev.msg;
 	e->ev.type = ECN_EV_MESSAGE;
-	sg_copy(m->chat, ECN_ID, f[1]);
-	sg_copy(m->id, ECN_ID, f[2]);
-	m->time = (int64_t)sg_num(f[3]);
+	gw_copy(m->chat, ECN_ID, f[1]);
+	gw_copy(m->id, ECN_ID, f[2]);
+	m->time = (int64_t)gw_num(f[3]);
 	for (fl = f[4]; *fl; fl++)
 		m->flags |= *fl == 'o' ? ECN_MSG_OUT : *fl == 'r' ? ECN_MSG_READ : *fl == 'e' ? ECN_MSG_EDITED :
 			    *fl == 's' ? ECN_MSG_SERVICE : 0;
-	if (!sg_none(f[5]))
-		sg_copy(m->sender, ECN_NAME, f[5]);
-	if (!sg_none(f[6]))
-		sg_copy(m->reply_to, ECN_ID, f[6]);
+	if (!gw_none(f[5]))
+		gw_copy(m->sender, ECN_NAME, f[5]);
+	if (!gw_none(f[6]))
+		gw_copy(m->reply_to, ECN_ID, f[6]);
 	kind = f[7];
 	m->kind = *kind == 'P' ? ECN_KIND_PHOTO : *kind == 'X' ? ECN_KIND_OTHER : ECN_KIND_TEXT;
 	if (m->kind == ECN_KIND_PHOTO)
-		sg_wxh(f[8], &m->photo_w, &m->photo_h);
+		gw_wxh(f[8], &m->photo_w, &m->photo_h);
 	else if (m->kind == ECN_KIND_OTHER)
-		sg_copy(e->what, (int)sizeof e->what, sg_none(f[8]) ? "Attachment" : f[8]);
+		gw_copy(e->what, (int)sizeof e->what, gw_none(f[8]) ? "Attachment" : f[8]);
 	if (has(nf, 11))
-		sg_copy(e->text, TEXTN, f[10]);
+		gw_copy(e->text, TEXTN, f[10]);
 	/* the answer to what this machine sent: the next one may go */
-	if (n->snd.on && !sg_none(f[9]) && !strcmp(f[9], n->snd.tag))
+	if (n->snd.on && !gw_none(f[9]) && !strcmp(f[9], n->snd.tag))
 		n->snd.on = 0;
 }
 
@@ -391,15 +402,15 @@ static void on_row(ECN *n, char **f, int nf)
 		return;
 	c = &e->ev.chat;
 	e->ev.type = ECN_EV_CHAT;
-	sg_copy(c->id, ECN_ID, f[1]);
+	gw_copy(c->id, ECN_ID, f[1]);
 	if (f[2][0] == 'G')
 		c->flags |= ECN_CHAT_GROUP;
 	for (fl = f[3]; *fl; fl++)
 		c->flags |= *fl == 'P' ? ECN_CHAT_PINNED : *fl == 'M' ? ECN_CHAT_MUTED : *fl == 'R' ? ECN_CHAT_READONLY : 0;
-	c->time = (int64_t)sg_num(f[4]);
-	c->unread = (int)sg_num(f[5]);
-	sg_copy(c->title, ECN_NAME, f[6]);
-	sg_copy(c->preview, ECN_NAME, f[7]);
+	c->time = (int64_t)gw_num(f[4]);
+	c->unread = (int)gw_num(f[5]);
+	gw_copy(c->title, ECN_NAME, f[6]);
+	gw_copy(c->preview, ECN_NAME, f[7]);
 }
 
 static void on_photo_header(ECN *n, char **f, int nf)
@@ -408,15 +419,15 @@ static void on_photo_header(ECN *n, char **f, int nf)
 	int w = 0, h = 0, k, big = 0;
 	if (!has(nf, 6))
 		return;
-	sg_wxh(f[3], &w, &h);
-	bytes = sg_num(f[5]);
+	gw_wxh(f[3], &w, &h);
+	bytes = gw_num(f[5]);
 	k = wish_find(n, f[1], f[2], W_SENT);
 	if (k >= 0) {
 		big = n->w[k].big;
 		n->w[k].st = W_FREE;
 	}
 	if (bytes <= 0) {
-		photo_failed(n, f[1], f[2], big, sg_none(f[4]) ? "" : f[4]);
+		photo_failed(n, f[1], f[2], big, gw_none(f[4]) ? "" : f[4]);
 		return;
 	}
 	n->blk.skip = 0;
@@ -436,8 +447,8 @@ static void on_photo_header(ECN *n, char **f, int nf)
 	n->blk.len = bytes;
 	n->blk.big = big;
 	n->blk.w = w, n->blk.h = h;
-	sg_copy(n->blk.chat, ECN_ID, f[1]);
-	sg_copy(n->blk.msg, ECN_ID, f[2]);
+	gw_copy(n->blk.chat, ECN_ID, f[1]);
+	gw_copy(n->blk.msg, ECN_ID, f[2]);
 }
 
 static void block_done(ECN *n)
@@ -447,8 +458,8 @@ static void block_done(ECN *n)
 		if (e) {
 			e->ev.type = ECN_EV_PHOTO;
 			e->ev.code = n->blk.big;
-			sg_copy(e->ev.msg.chat, ECN_ID, n->blk.chat);
-			sg_copy(e->ev.msg.id, ECN_ID, n->blk.msg);
+			gw_copy(e->ev.msg.chat, ECN_ID, n->blk.chat);
+			gw_copy(e->ev.msg.id, ECN_ID, n->blk.msg);
 			e->ev.msg.photo_w = n->blk.w;
 			e->ev.msg.photo_h = n->blk.h;
 			e->ev.msg.kind = ECN_KIND_PHOTO;
@@ -498,13 +509,13 @@ static void on_x(ECN *n, char **f, int nf)
 	const char *ctx, *text;
 	if (!has(nf, 3))
 		return;
-	code = sg_num(f[1]);
+	code = gw_num(f[1]);
 	ctx = f[2];
 	text = has(nf, 4) ? f[3] : "";
 	if (!strcmp(ctx, "AUTH")) {
 		on_auth_x(n, code, text);
 	} else if (!strcmp(ctx, "HELLO") && code == 426) {
-		say(n, ECN_EV_ERROR, "This Gateway speaks another version of the Signal protocol. Update it or EChat.", 426);
+		sayf(n, ECN_EV_ERROR, 426, "This Gateway speaks another version of the %s protocol. Update it or EChat.", n->pf->title);
 		drop(n, "version", 0);
 		n->state = S_FATAL;
 	} else if (!strncmp(ctx, "SEND:", 5) || !strncmp(ctx, "PUT:", 4)) {
@@ -518,7 +529,7 @@ static void on_x(ECN *n, char **f, int nf)
 		for (i = 0; i < PW_N; i++)
 			if (n->w[i].st == W_SENT) {
 				n->w[i].st = W_FAIL;
-				sg_copy(n->w[i].why, (int)sizeof n->w[i].why, text);
+				gw_copy(n->w[i].why, (int)sizeof n->w[i].why, text);
 				break;
 			}
 	} else if (code != 405 && code != 429) {
@@ -556,7 +567,7 @@ static void on_a(ECN *n, char **f, int nf)
 		}
 	} else if (!strcmp(s, "QR") && has(nf, 4)) {
 		QE *e;
-		if (strncmp(f[3], "sgnl://", 7) || strlen(f[3]) >= sizeof e->ev.text)
+		if (strncmp(f[3], n->pf->qr_prefix, strlen(n->pf->qr_prefix)) || strlen(f[3]) >= sizeof e->ev.text)
 			return;
 		e = qpush(n);
 		if (!e)
@@ -564,9 +575,9 @@ static void on_a(ECN *n, char **f, int nf)
 		n->link = L_QR;
 		e->ev.type = ECN_EV_SIGNIN;
 		e->ev.ask = ECN_ASK_QR;
-		e->ev.seconds = (int)sg_num(f[2]);
-		sg_copy(e->ev.text, (int)sizeof e->ev.text, f[3]);
-		sg_copy(e->ev.hint, (int)sizeof e->ev.hint, "Signal: Settings, Linked devices, +");
+		e->ev.seconds = (int)gw_num(f[2]);
+		gw_copy(e->ev.text, (int)sizeof e->ev.text, f[3]);
+		gw_copy(e->ev.hint, (int)sizeof e->ev.hint, n->pf->qr_hint);
 	} else if (!strcmp(s, "WAIT")) {
 		if (has(nf, 3))
 			status(n, SAY_NONE, f[2]);
@@ -578,10 +589,9 @@ static void on_a(ECN *n, char **f, int nf)
 		if (!strcmp(why, "signout"))
 			status(n, SAY_NONE, "Signed out");
 		else
-			say(n, ECN_EV_ERROR, !strcmp(why, "expired") ?
-			    "Your phone was not online for 30 days, so Signal removed this device. Link it again to use Signal here." :
-			    "This device was unlinked on your phone. Link it again to use Signal here.",
-			    !strcmp(why, "expired") ? ECN_ERR_EXPIRED : ECN_ERR_UNLINKED);
+			sayf(n, ECN_EV_ERROR, !strcmp(why, "expired") ? ECN_ERR_EXPIRED : ECN_ERR_UNLINKED, !strcmp(why, "expired") ?
+			     "Your phone was not online for 30 days, so %s removed this device. Link it again to use %s here." :
+			     "This device was unlinked on your phone. Link it again to use %s here.", n->pf->title);
 	} else if (!strcmp(s, "LINKFAIL")) {
 		const char *why = has(nf, 3) ? f[2] : "";
 		n->link = L_UNLINKED;
@@ -593,21 +603,21 @@ static void on_a(ECN *n, char **f, int nf)
 		else if (!strcmp(why, "limit"))
 			say(n, ECN_EV_ERROR, "The phone has too many linked devices.", ECN_ERR_LINK_LIMIT);
 		else
-			say(n, ECN_EV_ERROR, "Signal could not start linking.", ECN_ERR_LINK_FAILED);
+			sayf(n, ECN_EV_ERROR, ECN_ERR_LINK_FAILED, "%s could not start linking.", n->pf->title);
 	}
 }
 
 static void on_ok(ECN *n, char **f, int nf)
 {
-	n->max_text = has(nf, 4) && sg_num(f[3]) > 0 && sg_num(f[3]) < 2000 ? sg_num(f[3]) : 2000;
-	n->max_put = has(nf, 5) && sg_num(f[4]) > 0 && sg_num(f[4]) < PUT_MAX ? sg_num(f[4]) : PUT_MAX;
-	n->max_photo = has(nf, 6) && sg_num(f[5]) > 0 && sg_num(f[5]) < PHOTO_MAX ? sg_num(f[5]) : PHOTO_MAX;
+	n->max_text = has(nf, 4) && gw_num(f[3]) > 0 && gw_num(f[3]) < 2000 ? gw_num(f[3]) : 2000;
+	n->max_put = has(nf, 5) && gw_num(f[4]) > 0 && gw_num(f[4]) < PUT_MAX ? gw_num(f[4]) : PUT_MAX;
+	n->max_photo = has(nf, 6) && gw_num(f[5]) > 0 && gw_num(f[5]) < PHOTO_MAX ? gw_num(f[5]) : PHOTO_MAX;
 	n->state = S_LIVE;
 	n->backoff = 0;
 	n->first_fail_said = 0;
 	n->ever_live = 1;
 	n->last_rx = n->h->ms();
-	dlog(n, "signal: authenticated, limits %ld/%ld/%ld", n->max_text, n->max_put, n->max_photo);
+	dlog(n, "authenticated, limits %ld/%ld/%ld", n->max_text, n->max_put, n->max_photo);
 	status(n, SAY_ONLINE, "Online");
 }
 
@@ -628,16 +638,16 @@ static void on_c(ECN *n, char **f, int nf)
 		drop(n, "handshake", 1);
 		return;
 	}
-	sg_proof(n->secret, "gw1", n->cnonce, f[3], want);
+	gw_proof(n->secret, "gw1", n->cnonce, f[3], want);
 	if (!ct_equal(want, f[4])) {
 		/* not the Gateway that knows our secret: say nothing more to it */
-		dlog(n, "signal: the Gateway's proof did not match");
+		dlog(n, "the Gateway's proof did not match");
 		drop(n, "proof", 0);
 		ask_secret(n, "The Gateway does not know that secret");
 		return;
 	}
 	memcpy(n->gnonce, f[3], 33);
-	sg_proof(n->secret, "at1", n->gnonce, n->cnonce, mine);
+	gw_proof(n->secret, "at1", n->gnonce, n->cnonce, mine);
 	tx_line(n, "AUTH", mine, (const char *)0);
 	n->state = S_AUTH;
 	n->t_deadline = n->h->ms() + 10000UL;
@@ -647,13 +657,13 @@ static void on_c(ECN *n, char **f, int nf)
 
 static void on_line(ECN *n, char *line)
 {
-	char *f[SG_FIELDS];
-	int nf = sg_split(line, f, SG_FIELDS), i;
+	char *f[GW_FIELDS];
+	int nf = gw_split(line, f, GW_FIELDS), i;
 	const char *v = f[0];
 	n->nlines++;
 	n->last_rx = n->h->ms();
 	for (i = 1; i < nf; i++)
-		sg_unesc(f[i]);
+		gw_unesc(f[i]);
 	if (n->state == S_HELLO) {
 		if (!strcmp(v, "C"))
 			on_c(n, f, nf);
@@ -679,17 +689,17 @@ static void on_line(ECN *n, char *line)
 		break;
 	case 'L':
 		if (has(nf, 2))
-			n->total = sg_num(f[1]);
+			n->total = gw_num(f[1]);
 		break;
 	case 'G':
 		if (has(nf, 5)) {
 			QE *e = qpush(n);
 			if (e) {
 				e->ev.type = ECN_EV_PAGE;
-				sg_copy(e->ev.msg.chat, ECN_ID, f[1]);
+				gw_copy(e->ev.msg.chat, ECN_ID, f[1]);
 				e->ev.ask = f[2][0] == 'O' ? ECN_PAGE_OLDER : f[2][0] == 'W' ? ECN_PAGE_NEWER : ECN_PAGE_NEWEST;
-				e->ev.seconds = (int)sg_num(f[3]);
-				e->ev.code = (int)sg_num(f[4]);
+				e->ev.seconds = (int)gw_num(f[3]);
+				e->ev.code = (int)gw_num(f[4]);
 			}
 		}
 		break;
@@ -700,9 +710,9 @@ static void on_line(ECN *n, char *line)
 			QE *e = qpush(n);
 			if (e) {
 				e->ev.type = v[0] == 'D' ? ECN_EV_DELETED : v[0] == 'R' ? ECN_EV_READ : ECN_EV_GONE;
-				sg_copy(e->ev.msg.chat, ECN_ID, f[1]);
+				gw_copy(e->ev.msg.chat, ECN_ID, f[1]);
 				if (v[0] != 'Q' && has(nf, 3))
-					sg_copy(e->ev.msg.id, ECN_ID, f[2]);
+					gw_copy(e->ev.msg.id, ECN_ID, f[2]);
 			}
 		}
 		break;
@@ -718,17 +728,21 @@ static void on_line(ECN *n, char *line)
 		break;
 	case 'H':
 		if (has(nf, 4)) {
-			if (!strcmp(f[1], "offline") && sg_num(f[2]) > 0)
+			if (!strcmp(f[1], "offline") && gw_num(f[2]) > 0)
 				status(n, SAY_NONE, f[3]);
 			else if (!strcmp(f[1], "degraded"))
-				status(n, SAY_OFFLINE, "Offline: Signal is not reachable from the Gateway");
+				{
+				char b[80];
+				snprintf(b, sizeof b, "Offline: %s is not reachable from the Gateway", n->pf->title);
+				status(n, SAY_OFFLINE, b);
+			}
 			else
 				status(n, SAY_ONLINE, "Online");
 		}
 		break;
 	case 'Z':
 		if (has(nf, 2)) {
-			long s = sg_num(f[1]);
+			long s = gw_num(f[1]);
 			if (s > 3600)
 				s = 3600;
 			n->have_pause = 1;
@@ -738,7 +752,7 @@ static void on_line(ECN *n, char *line)
 				if (e) {
 					e->ev.type = ECN_EV_WAIT;
 					e->ev.seconds = (int)s;
-					sg_copy(e->ev.text, (int)sizeof e->ev.text, has(nf, 3) ? f[2] : "");
+					gw_copy(e->ev.text, (int)sizeof e->ev.text, has(nf, 3) ? f[2] : "");
 				}
 			}
 		}
@@ -789,14 +803,14 @@ static void parse(ECN *n)
 			n->skipping = 0;
 			continue;
 		}
-		nl = memchr(n->rx, '\n', (size_t)(n->rxn < SG_LINE ? n->rxn : SG_LINE));
+		nl = memchr(n->rx, '\n', (size_t)(n->rxn < GW_LINE ? n->rxn : GW_LINE));
 		if (!nl) {
-			if (n->rxn >= SG_LINE) {	/* a line too long: dropped as far as its LF */
+			if (n->rxn >= GW_LINE) {	/* a line too long: dropped as far as its LF */
 				n->nskipped++;
 				n->skipping = 1;
-				memmove(n->rx, n->rx + SG_LINE, (size_t)(n->rxn - SG_LINE));
-				n->rxn -= SG_LINE;
-				dlog(n, "signal: a line over %d bytes skipped (%lu so far)", SG_LINE, n->nskipped);
+				memmove(n->rx, n->rx + GW_LINE, (size_t)(n->rxn - GW_LINE));
+				n->rxn -= GW_LINE;
+				dlog(n, "a line over %d bytes skipped (%lu so far)", GW_LINE, n->nskipped);
 			}
 			return;
 		}
@@ -913,7 +927,7 @@ static void timers(ECN *n, unsigned long now)
 		n->have_pause = 0;
 }
 
-static void sg_step(ECN *n, unsigned ms)
+void gw_step(ECN *n, unsigned ms)
 {
 	unsigned long now = n->h->ms();
 	switch (n->state) {
@@ -937,7 +951,7 @@ static void sg_step(ECN *n, unsigned ms)
 	}
 }
 
-static int sg_poll(ECN *n, ECN_EVENT *ev)
+int gw_poll(ECN *n, ECN_EVENT *ev)
 {
 	int i;
 	if (n->pfree) {			/* the photo given last time is the core's no more */
@@ -965,9 +979,9 @@ static int sg_poll(ECN *n, ECN_EVENT *ev)
 			memset(ev, 0, sizeof *ev);
 			ev->type = ECN_EV_PHOTO;
 			ev->code = n->w[i].big;
-			sg_copy(ev->msg.chat, ECN_ID, n->w[i].chat);
-			sg_copy(ev->msg.id, ECN_ID, n->w[i].msg);
-			sg_copy(ev->text, (int)sizeof ev->text, n->w[i].why[0] ? n->w[i].why : "The picture is not available");
+			gw_copy(ev->msg.chat, ECN_ID, n->w[i].chat);
+			gw_copy(ev->msg.id, ECN_ID, n->w[i].msg);
+			gw_copy(ev->text, (int)sizeof ev->text, n->w[i].why[0] ? n->w[i].why : "The picture is not available");
 			n->w[i].st = W_FREE;
 			return 1;
 		}
@@ -976,34 +990,35 @@ static int sg_poll(ECN *n, ECN_EVENT *ev)
 
 /* ---- the calls ---- */
 
-static ECN *sg_create(const ECN_HOST *host)
+ECN *gw_create(const ECN_HOST *host, const GW_PROFILE *pf)
 {
 	ECN *n = calloc(1, sizeof *n);
 	const char *s;
 	if (!n)
 		return 0;
 	n->h = host;
+	n->pf = pf;
 	n->fd = -1;
 	n->rnd = host->ms();
 	n->max_text = 2000, n->max_put = PUT_MAX, n->max_photo = PHOTO_MAX;
 	n->ping_ms = 20000UL, n->dead_ms = 45000UL, n->backoff0 = 1000UL, n->send_ms = 30000UL;
 	/* the rigs' (and nobody else's) shorter times */
 	s = host->setting ? host->setting("ping_ms") : 0;
-	if (s && sg_num(s) > 0)
-		n->ping_ms = (unsigned long)sg_num(s);
+	if (s && gw_num(s) > 0)
+		n->ping_ms = (unsigned long)gw_num(s);
 	s = host->setting ? host->setting("dead_ms") : 0;
-	if (s && sg_num(s) > 0)
-		n->dead_ms = (unsigned long)sg_num(s);
+	if (s && gw_num(s) > 0)
+		n->dead_ms = (unsigned long)gw_num(s);
 	s = host->setting ? host->setting("backoff_ms") : 0;
-	if (s && sg_num(s) > 0)
-		n->backoff0 = (unsigned long)sg_num(s);
+	if (s && gw_num(s) > 0)
+		n->backoff0 = (unsigned long)gw_num(s);
 	s = host->setting ? host->setting("send_ms") : 0;
-	if (s && sg_num(s) > 0)
-		n->send_ms = (unsigned long)sg_num(s);
+	if (s && gw_num(s) > 0)
+		n->send_ms = (unsigned long)gw_num(s);
 	return n;
 }
 
-static void sg_destroy(ECN *n)
+void gw_destroy(ECN *n)
 {
 	int i;
 	if (!n)
@@ -1042,7 +1057,7 @@ static int load_kept(ECN *n, const char *name, char *dst, int cap)
 	return ok;
 }
 
-static int sg_start(ECN *n)
+int gw_start(ECN *n)
 {
 	const char *srv = n->h->setting ? n->h->setting("server") : 0;
 	char kept[64];
@@ -1054,9 +1069,9 @@ static int sg_start(ECN *n)
 	}
 	kept[0] = 0;
 	if (srv && srv[0])
-		sg_addr(srv, n->addr, (int)sizeof n->addr, &n->port, 8880);
-	else if (load_kept(n, FILE_SERVER, kept, (int)sizeof kept))
-		sg_addr(kept, n->addr, (int)sizeof n->addr, &n->port, 8880);
+		gw_addr(srv, n->addr, (int)sizeof n->addr, &n->port, 8880);
+	else if (load_kept(n, n->pf->server_file, kept, (int)sizeof kept))
+		gw_addr(kept, n->addr, (int)sizeof n->addr, &n->port, 8880);
 	if (!n->addr[0]) {
 		n->state = S_NEEDADDR;
 		ask(n, ECN_ASK_SERVER, "The Gateway's address, like 192.168.1.x");
@@ -1064,7 +1079,7 @@ static int sg_start(ECN *n)
 	}
 	if (!n->secret[0]) {
 		char s[64];
-		if (!(load_kept(n, FILE_SECRET, s, (int)sizeof s) && sg_secret(s, n->secret))) {
+		if (!(load_kept(n, n->pf->secret_file, s, (int)sizeof s) && gw_secret(s, n->secret))) {
 			memset(s, 0, sizeof s);
 			ask_secret(n, "The Gateway's pairing secret");
 			return ECN_OK;
@@ -1076,7 +1091,7 @@ static int sg_start(ECN *n)
 	return ECN_OK;
 }
 
-static int sg_sign_in(ECN *n, int what, const char *text)
+int gw_sign_in(ECN *n, int what, const char *text)
 {
 	if (what == ECN_ASK_TOKEN) {
 		char s[17];
@@ -1085,7 +1100,7 @@ static int sg_sign_in(ECN *n, int what, const char *text)
 		int own = n->state == S_NEEDSECRET;
 		if (n->state == S_FATAL)
 			return ECN_E_STATE;
-		if (!sg_secret(text, s)) {
+		if (!gw_secret(text, s)) {
 			if (own)
 				ask_secret(n, "That is not a pairing secret: 16 letters and digits");
 			else
@@ -1093,7 +1108,7 @@ static int sg_sign_in(ECN *n, int what, const char *text)
 			return ECN_OK;
 		}
 		memcpy(n->secret, s, 17);
-		n->h->save(FILE_SECRET, s, 16);
+		n->h->save(n->pf->secret_file, s, 16);
 		memset(s, 0, sizeof s);
 		n->backoff = 0;
 		if (own) {
@@ -1126,11 +1141,11 @@ static int sg_sign_in(ECN *n, int what, const char *text)
 			char a[64];
 			memcpy(a, text, (size_t)k);
 			a[k] = 0;
-			sg_addr(a, n->addr, (int)sizeof n->addr, &n->port, 8880);
-			n->h->save(FILE_SERVER, a, k);
+			gw_addr(a, n->addr, (int)sizeof n->addr, &n->port, 8880);
+			n->h->save(n->pf->server_file, a, k);
 		}
 		n->state = S_IDLE;
-		return sg_start(n);
+		return gw_start(n);
 	}
 	if (what == ECN_ASK_QR) {	/* "sign in": a link to a phone */
 		if (n->state != S_LIVE || n->link == L_READY)
@@ -1144,7 +1159,7 @@ static int sg_sign_in(ECN *n, int what, const char *text)
 	return ECN_E_NOTSUP;
 }
 
-static int sg_sign_out(ECN *n)
+int gw_sign_out(ECN *n)
 {
 	if (n->state == S_LIVE)
 		tx_line(n, "SIGNOUT", (const char *)0);
@@ -1160,7 +1175,7 @@ static int ready(ECN *n)
 	return 0;
 }
 
-static int sg_list(ECN *n, int offset, int count)
+int gw_list(ECN *n, int offset, int count)
 {
 	char o[12], c[12];
 	unsigned long now = n->h->ms();
@@ -1181,7 +1196,7 @@ static int sg_list(ECN *n, int offset, int count)
 	return ECN_OK;
 }
 
-static int sg_open(ECN *n, const char *chat, const char *before, int count)
+int gw_open(ECN *n, const char *chat, const char *before, int count)
 {
 	char c[12];
 	if (!ready(n))
@@ -1193,11 +1208,11 @@ static int sg_open(ECN *n, const char *chat, const char *before, int count)
 	snprintf(c, sizeof c, "%d", count);
 	if (tx_line(n, "OPEN", chat, before && before[0] ? before : "0", c, (const char *)0))
 		return ECN_E_NOTYET;
-	sg_copy(n->open_chat, ECN_ID, chat);
+	gw_copy(n->open_chat, ECN_ID, chat);
 	return ECN_OK;
 }
 
-static int sg_open_newer(ECN *n, const char *chat, const char *after_id, int count)
+int gw_open_newer(ECN *n, const char *chat, const char *after_id, int count)
 {
 	char c[12];
 	if (!ready(n))
@@ -1210,7 +1225,7 @@ static int sg_open_newer(ECN *n, const char *chat, const char *after_id, int cou
 	return tx_line(n, "NEXT", chat, after_id, c, (const char *)0) ? ECN_E_NOTYET : ECN_OK;
 }
 
-static int sg_mark_read(ECN *n, const char *chat, const char *upto)
+int gw_mark_read(ECN *n, const char *chat, const char *upto)
 {
 	if (!ready(n))
 		return ECN_E_NOTYET;
@@ -1224,7 +1239,7 @@ static void new_tag(ECN *n)
 	snprintf(n->snd.tag, TAGN, "s%lu", ++n->seq % 10000000UL);
 }
 
-static int sg_send_text(ECN *n, const char *chat, const char *reply_to, const char *utf8)
+int gw_send_text(ECN *n, const char *chat, const char *reply_to, const char *utf8)
 {
 	size_t len = strlen(utf8);
 	char rep[24];
@@ -1245,7 +1260,7 @@ static int sg_send_text(ECN *n, const char *chat, const char *reply_to, const ch
 	return ECN_OK;
 }
 
-static int sg_get_photo(ECN *n, const char *chat, const char *msg, int big)
+int gw_get_photo(ECN *n, const char *chat, const char *msg, int big)
 {
 	int i, f = -1;
 	if (!ok_id(chat) || !digits(msg))
@@ -1259,15 +1274,15 @@ static int sg_get_photo(ECN *n, const char *chat, const char *msg, int big)
 	}
 	if (f < 0)
 		return ECN_E_NOTYET;
-	sg_copy(n->w[f].chat, ECN_ID, chat);
-	sg_copy(n->w[f].msg, ECN_ID, msg);
+	gw_copy(n->w[f].chat, ECN_ID, chat);
+	gw_copy(n->w[f].msg, ECN_ID, msg);
 	n->w[f].big = big != 0;
 	n->w[f].st = W_WANT;
 	n->w[f].why[0] = 0;
 	return ECN_OK;
 }
 
-static int sg_send_photo(ECN *n, const char *chat, const char *path, const char *caption)
+int gw_send_photo(ECN *n, const char *chat, const char *path, const char *caption)
 {
 	long size;
 	char name[41], cap[1001], bytes[24], rep[2] = "0";
@@ -1291,7 +1306,7 @@ static int sg_send_photo(ECN *n, const char *chat, const char *path, const char 
 	name[k] = 0;
 	if (!k)
 		strcpy(name, "photo.jpg");
-	sg_copy(cap, (int)sizeof cap, caption ? caption : "");
+	gw_copy(cap, (int)sizeof cap, caption ? caption : "");
 	snprintf(bytes, sizeof bytes, "%ld", size);
 	new_tag(n);
 	if (tx_line(n, "PUT", chat, rep, n->snd.tag, name, cap, bytes, (const char *)0))
@@ -1305,7 +1320,7 @@ static int sg_send_photo(ECN *n, const char *chat, const char *path, const char 
 	return ECN_OK;
 }
 
-static void sg_stop(ECN *n)
+void gw_stop(ECN *n)
 {
 	int i;
 	if (n->put.on) {		/* half a block cannot be taken back: the link goes, and comes again */
@@ -1321,7 +1336,7 @@ static void sg_stop(ECN *n)
 		tx_line(n, "STOP", (const char *)0);
 }
 
-static void *sg_take_data(ECN *n, const ECN_EVENT *ev)
+void *gw_take_data(ECN *n, const ECN_EVENT *ev)
 {
 	if (!ev || ev->type != ECN_EV_PHOTO || !ev->data || ev->data != n->pbuf)
 		return 0;
@@ -1333,20 +1348,7 @@ static void *sg_take_data(ECN *n, const ECN_EVENT *ev)
 	}
 }
 
-static void sg_free_data(void *data)
+void gw_free_data(void *data)
 {
 	free(data);
 }
-
-const ECN_NET ecn_signal = {
-	"signal", "Signal",
-	"Reaches Signal through your own Gateway.",
-	ECN_CAP_GATEWAY | ECN_CAP_GROUPS | ECN_CAP_PHOTOS | ECN_CAP_SEND_PHOTOS | ECN_CAP_REPLY | ECN_CAP_READ_RECEIPTS,
-	sg_create, sg_destroy, sg_start, sg_step, sg_poll, sg_sign_in, sg_sign_out,
-	sg_list, sg_open, sg_mark_read, sg_send_text, sg_get_photo, sg_send_photo, sg_stop,
-	0,			/* set_chat */
-	0,			/* key_file: the pairing secret is asked as ECN_ASK_TOKEN */
-	sg_take_data, sg_free_data,
-	sg_open_newer,
-	0, 0, 0, 0, 0, 0	/* ad, leave, delete_chat, resolve, join, search */
-};

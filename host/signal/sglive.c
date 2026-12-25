@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * sglive.c - the Signal adapter (src/net/signal) driven through net.h as the window drives it, against
+ * sglive.c - the Signal adapter (src/net/gateway) driven through net.h as the window drives it, against
  * tests/standin/signal_standin.py over plain TCP on 127.0.0.1 (no signal-cli, no Signal, no account: the stand-in's
  * fake secret and fake chats only). tests/signal/run.py starts the stand-in with the options a scenario needs and
  * checks its log afterwards.
@@ -175,7 +175,7 @@ static long h_fread(const char *path, long off, void *buf, long n)
 	fclose(f);
 	return got;
 }
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_fsize, h_fread };
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, h_ms, h_now, h_load, h_save, h_log, h_setting, 0, h_fsize, h_fread, 0 };
 
 /* ---- the events seen ---- */
 typedef struct {
