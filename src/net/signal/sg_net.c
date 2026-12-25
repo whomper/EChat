@@ -1080,18 +1080,31 @@ static int sg_sign_in(ECN *n, int what, const char *text)
 {
 	if (what == ECN_ASK_TOKEN) {
 		char s[17];
-		if (n->state != S_NEEDSECRET)
+		/* in any other state than the question's own, a new secret asked for by the user (Settings > Signal):
+		   kept, and the link made again with it; a bad one is asked for again, the link as it was */
+		int own = n->state == S_NEEDSECRET;
+		if (n->state == S_FATAL)
 			return ECN_E_STATE;
 		if (!sg_secret(text, s)) {
-			ask_secret(n, "That is not a pairing secret: 16 letters and digits");
+			if (own)
+				ask_secret(n, "That is not a pairing secret: 16 letters and digits");
+			else
+				ask(n, ECN_ASK_TOKEN, "That is not a pairing secret: 16 letters and digits");
 			return ECN_OK;
 		}
 		memcpy(n->secret, s, 17);
 		n->h->save(FILE_SECRET, s, 16);
 		memset(s, 0, sizeof s);
 		n->backoff = 0;
-		status(n, SAY_CONNECTING, "Connecting...");
-		go(n);
+		if (own) {
+			status(n, SAY_CONNECTING, "Connecting...");
+			go(n);
+		} else if (n->state == S_HELLO || n->state == S_AUTH || n->state == S_LIVE) {
+			drop(n, "new secret", 1);	/* the old link was made with the old one */
+			status(n, SAY_CONNECTING, "Connecting...");
+		} else if (n->state == S_WAIT) {
+			n->retry_at = n->h->ms();
+		}
 		return ECN_OK;
 	}
 	if (what == ECN_ASK_SERVER) {

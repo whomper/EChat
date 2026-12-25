@@ -6779,6 +6779,7 @@ static short settings_due;		/* Settings to open at this page + 1, after the turn
 static void settings_open(void);
 static short sd_first;
 static void secret_ready(void);
+static short secret_own;		/* the pairing secret asked for by Settings' button: Cancel leaves the link as it is */
 static void svc_keys_load(short i);
 static const char *svc_keys_file(short i);
 
@@ -7762,6 +7763,8 @@ again_phone:
 	}
 	if (r != ok || !a[0]) {
 		memset(a, 0, sizeof(a));
+		if (secret_own || (ask == ECN_ASK_TOKEN && svc[i].online))
+			return;			/* a new secret not given: the link goes on as it was */
 		strcpy(svc[i].status, "Not signed in");
 		last_svc = i;
 		status_update();
@@ -10481,7 +10484,26 @@ static short sd_keys_svc = -1, sd_id_obj, sd_hash_obj;
 /* a linked service's (Signal's) page: its Gateway's address; its pairing secret is asked when it connects
    (the sign-in dialog), never kept in the INF */
 static char sd_srv[NSVC][64];
-static short sd_srv_obj[NSVC];
+static short sd_srv_obj[NSVC], sd_sec_obj[NSVC];
+
+/* its button: the pairing secret's dialog (the one of signing in, "Sign in to Signal") at once, and the secret
+   the adapter keeps and links again with. A service that is off has no adapter to give it to */
+static void ask_sign_in(void);
+static void sd_secret(SETTINGS *s, void *user)
+{
+	short i = (short)(long)user;
+	(void)s;
+	if (i < 0 || i >= nsvc || !svc[i].acct) {
+		alert(1, "[1][%s is switched off.|Tick it under Services,|press OK, then try again.][ OK ]", svc[i < 0 || i >= nsvc ? 0 : i].net->title);
+		return;
+	}
+	ask_pending = ECN_ASK_TOKEN;
+	ask_svc = i;
+	ask_hint[0] = 0;
+	secret_own = 1;
+	ask_sign_in();
+	secret_own = 0;
+}
 
 static void sd_service(SETTINGS *s, short x, short y, void *user)
 {
@@ -10493,6 +10515,7 @@ static void sd_service(SETTINGS *s, short x, short y, void *user)
 		sd_s = s;
 		set_text(s, x, set_y(s, 0), "Gateway address");
 		sd_srv_obj[i] = set_long(s, x, set_y(s, 1), sd_srv[i], 34, 63, 0);
+		sd_sec_obj[i] = set_button(s, x, set_y(s, 3), 18, "Pairing secret...", sd_secret, (void *)(long)i);
 		return;
 	}
 	set_text(s, x, set_y(s, 0), "Connect:");
@@ -10587,6 +10610,8 @@ static void sd_drawn(OBJECT *tree, short band)
 			objc_offset(tree, set_obj_ok(sd_s), &hx, &hy);
 			NF_LINE("ECHAT settings gateway %s tab %d %d addr %d %d ok %d %d\n", svc[i].net->name, tx + 8, ty + 4,
 				ix + 8, iy + 4, hx + 8, hy + 4);
+			objc_offset(tree, sd_sec_obj[i], &ix, &iy);
+			NF_LINE("ECHAT settings secret %s button %d %d\n", svc[i].net->name, ix + 8, iy + 4);
 		}
 	if (sd_keys_svc < 0)
 		return;

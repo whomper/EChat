@@ -401,6 +401,9 @@ asked again with a hint when it is malformed or the Gateway's proof does not mat
 `sgnl://` link, hint: the steps on the phone, seconds: its life) until `ECN_ASK_NONE`. The first `A UNLINKED` of a session
 asks the Gateway for a link by itself; after an `A OUT` or `A LINKFAIL` (an `ECN_EV_ERROR` alert) the core calls
 `sign_in(ECN_ASK_QR, "")` when the user asks to link again.
+`sign_in(ECN_ASK_TOKEN, secret)` is also taken while linked (Settings > Signal's "Pairing secret..."): a good one is kept
+and the link made again with it (a Gateway that does not know it is met by the usual question again); a bad one is
+asked for again with its hint and the link left as it was.
 The failures of a link and of the connection are told apart by the `ECN_EV_ERROR` code, never by the words (`net.h`,
 `ECN_ERR_...`): 401 unlinked on the phone, 423 locked out, 901 expired (30 days), 902 the code not scanned in time,
 903 the phone refused, 904 the phone's device limit, 905 any other reason, 906 the Gateway does not answer. Rows are `ECN_CHAT` with no guild or category (a flat list),

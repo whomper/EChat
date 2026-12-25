@@ -33,6 +33,7 @@ SCENARIOS = [
     ("expire", ["--expire-after", "0.8"], [("tx A OUT expired", 1, 1)]),
     ("offline", ["--offline-after", "0.5"], [("tx H offline", 2, 2)]),
     ("secret", [], [("auth ok", 1, 1), ("rx AUTH", 1, 1)]),
+    ("newsecret", [], [("auth ok", 2, 2)]),
     ("badproof", ["--bad-proof"], [("rx AUTH", 0, 0), ("auth ok", 0, 0)]),
     ("lockout", ["--lockout"], [("conn open", 1, 2)]),
     ("askserver", [], [("auth ok", 1, 1)]),

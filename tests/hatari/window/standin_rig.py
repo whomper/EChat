@@ -1492,6 +1492,56 @@ def qr_text_read(r, png, tag):
     return zbar(png, tuple(int(v) for v in f[3:7]))
 
 
+def sg_new_secret(r):
+    """Settings > Signal's "Pairing secret..." button (the secret dialog of signing in, opened at once): a wrong secret
+    typed (the link is made again with it, which the Gateway's proof refuses: the dialog comes again, after Settings
+    is closed), then the right one: Signal linked again, its chats back"""
+    n0 = len(r.lines())
+    r.cmd("hatari-event keydown 29")
+    r.key(SCAN[","])
+    r.cmd("hatari-event keyup 29")
+    l = r.find(lambda l: l.startswith("ECHAT settings gateway signal "), 30, n0)
+    b = r.find(lambda l: l.startswith("ECHAT settings secret signal button "), 30, n0)
+    r.expect(l and b, "Settings has Signal's page with its pairing secret button")
+    if not (l and b):
+        r.key(ESC)
+        return
+    time.sleep(1)
+    f = l.split()
+    tx, ty, ox, oy = int(f[5]), int(f[6]), int(f[11]), int(f[12])
+    bx, by = (int(v) for v in b.split()[-2:])
+    png = os.path.join(r.shots, "sg-settings.png")
+    r.shot("sg-settings")
+    r.click(tx, ty, png)
+    time.sleep(1)
+    r.shot("sg-settings-page")
+    n1 = len(r.lines())
+    r.click(bx, by, png)
+    d = r.find(lambda l: l.startswith("ECHAT ask token signal"), 30, n1)
+    r.expect(d, "the button opened the secret dialog at once")
+    time.sleep(1.5)
+    r.shot("sg-secret-new")
+    r.type("AAAA-BBBB-CCCC-DDDD")
+    r.key(RETURN)
+    r.expect(r.find(lambda l: l == "ECHAT asked", 30, n1), "the dialog answered")
+    time.sleep(1)
+    r.shot("sg-secret-back-in-settings")
+    n2 = len(r.lines())
+    r.click(ox, oy, png)
+    d = r.find(lambda l: l.startswith("ECHAT ask token signal"), 60, n2)
+    r.expect(d, "the Gateway did not know the new secret: asked again")
+    if d:
+        time.sleep(1.5)
+        r.shot("sg-secret-again")
+        n3 = len(r.lines())
+        r.type(SG_SECRET)
+        r.key(RETURN)
+        r.expect(r.find(lambda l: l == "ECHAT status Signed in" or l.startswith("ECHAT row signal "), 90, n3),
+                 "the right secret: Signal linked again")
+    time.sleep(2)
+    r.shot("sg-secret-done")
+
+
 def run_signal_link(work, spec, transport):
     """Telegram and Signal (both stand-ins) in one window: Signal ticked in Settings with no address (the alert, its
     page, the address typed), the pairing secret in its dialog, the link dialog in Signal's words with the QR code
@@ -1551,6 +1601,7 @@ def run_signal_link(work, spec, transport):
             r.expect(r.wait(lambda l: l == "ECHAT service telegram", 20), "Alt+1: Telegram")
             r.alt_key(SCAN["2"])
             r.expect(r.wait(lambda l: l == "ECHAT service signal", 20), "Alt+2: Signal")
+            sg_new_secret(r)
         r.expect(r.p.poll() is None, "EChat still running")
     finally:
         r.stop()

@@ -648,8 +648,11 @@ One line: the **Gateway address**, the host name or number of the Raspberry Pi o
 Gateway, with `:port` after it if the port is not 8880 (`192.168.1.x`, or `gateway.local:9000`). No
 **Connect** (Signal comes only through the Gateway) and no DSP (nothing on the Atari needs it). A wrong
 shape gives the alert "The Gateway's address is a host name or number, with :port if it is not 8880." and
-Settings stays open. Changed, Signal connects again at the new address. The pairing secret is not in
-Settings: EChat asks for it when it connects ([Connecting EChat to the Gateway](#connecting-echat-to-the-gateway)).
+Settings stays open. Changed, Signal connects again at the new address. The pairing secret is not shown or
+kept in Settings: EChat asks for it when it connects ([Connecting EChat to the Gateway](#connecting-echat-to-the-gateway)).
+The **Pairing secret...** button opens the same "Sign in to Signal" box at once, to give EChat a new one (the
+Gateway was installed again): choose **Sign in** and Signal connects again with it; Cancel leaves everything as it
+was. Signal has to be switched on (Services) for the button to have a Gateway to give it to.
 
 ### Notices
 

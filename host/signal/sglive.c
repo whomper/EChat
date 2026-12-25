@@ -726,6 +726,29 @@ static void sc_secret(void)
 	check_log();
 }
 
+/* a new secret entered by the user while the link is up (Settings > Signal) */
+static void sc_newsecret(void)
+{
+	int mark;
+	up();
+	mark = nrec;
+	check(net->sign_in(ac, ECN_ASK_TOKEN, "abcd-efgh") == ECN_OK && pump(500, p_token, mark),
+	      "a bad secret while linked: asked again, with its words");
+	check(strstr(rec[nrec - 1].hint, "not a pairing secret") != 0, "the hint says why");
+	check(net->list(ac, 0, 50) == ECN_OK, "and the link was left as it was");
+	mark = nrec;
+	check(net->sign_in(ac, ECN_ASK_TOKEN, "aaaa-bbbb-cccc-dddd") == ECN_OK, "a new secret is taken while linked");
+	check(pump(3000, p_token, mark) && strstr(rec[nrec - 1].hint, "does not know") != 0,
+	      "the link is made again with it: this Gateway does not know it, so it is asked for again");
+	check(!strcmp(kept_of("SGSECRET"), "AAAABBBBCCCCDDDD"), "the new one is kept");
+	mark = nrec;
+	net->sign_in(ac, ECN_ASK_TOKEN, "abcd-efgh-jkmn-pqrs");
+	check(pump(3000, p_ready, mark), "the right one again: ready");
+	check(!strcmp(kept_of("SGSECRET"), "ABCDEFGHJKMNPQRS"), "kept");
+	finish();
+	check_log();
+}
+
 static void sc_badproof(void)
 {
 	h_save("SGSECRET", "ABCDEFGHJKMNPQRS", 16);
@@ -942,7 +965,7 @@ static const SC scenarios[] = {
 	{ "send", sc_send, "" }, { "sendphoto", sc_sendphoto, "" }, { "link", sc_link, "" }, { "linkfail", sc_linkfail, "" },
 	{ "linkfail_timeout", sc_linkfail_timeout, "" }, { "linkfail_limit", sc_linkfail_limit, "" }, { "linkfail_other", sc_linkfail_other, "" },
 	{ "push", sc_push, "" }, { "unlink", sc_unlink, "" }, { "expire", sc_expire, "" }, { "offline", sc_offline, "" },
-	{ "secret", sc_secret, "" }, { "badproof", sc_badproof, "" }, { "lockout", sc_lockout2, "" },
+	{ "secret", sc_secret, "" }, { "newsecret", sc_newsecret, "" }, { "badproof", sc_badproof, "" }, { "lockout", sc_lockout2, "" },
 	{ "askserver", sc_askserver, "" }, { "reconnect", sc_reconnect, "" }, { "dropfirst", sc_dropfirst2, "" },
 	{ "down", sc_down, "" }, { "slow", sc_slow, "" }, { "oversize", sc_oversize, "" }, { "oversizephoto", sc_oversizephoto, "" },
 	{ "ratelimit", sc_ratelimit, "" }, { "silent", sc_silent, "ping=100,dead=600" }, { "sendsilent", sc_sendsilent, "send=400" },
