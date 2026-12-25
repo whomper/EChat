@@ -3,14 +3,14 @@
 # Copyright (C) 2026 AERA | Erez Yaary
 """mkpens.py - makes tests/standin/ewpn_fixtures.py: EWeb's EWPN pens (what common/tools/pens/aerapens writes) of
 signal_standin.py's own 64x48 picture, for the stand-in's PIC with pens (docs/GATEWAY-PROTOCOL.md 8.3), one for
-each of the Gateway's pen counts (2, 4, 16, 256) with the grey ramp the tests use as the screen's palette
-(PALETTE below: pen i is grey i*255/(n-1)). The fixtures are committed; run this only to make them again:
+each of the Gateway's pen counts (2, 4, 16, 256) with the gray ramp the tests use as the screen's palette
+(PALETTE below: pen i is gray i*255/(n-1)). The fixtures are committed; run this only to make them again:
 
     make -C common/tools/pens B=/some/dir        (builds /some/dir/aerapens, the TJpgDec edition 't' is used)
     python3 tests/standin/mkpens.py /some/dir/aerapens
 
 The stand-in answers a PIC whose palette it holds with the fixture of that many pens, its CRC field (bytes 16-19)
-set to the palette's own, so the fixture is exact for the grey ramp and stands in for any other palette."""
+set to the palette's own, so the fixture is exact for the gray ramp and stands in for any other palette."""
 import importlib.util
 import os
 import struct

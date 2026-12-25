@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
-/* ECHAT's icon, 32x32 in 256 colours (VDI pens, a byte a pixel; 0 isn't
+/* ECHAT's icon, 32x32 in 256 colors (VDI pens, a byte a pixel; 0 isn't
  * drawn), from common/icons/ECHAT.txt by common/tools/appicon.py:
- * don't edit. Used with 256 colours or more (the About box) */
-#ifdef NO_ICON256	/* an ST edition: never 256 colours, 2 KB kept */
+ * don't edit. Used with 256 colors or more (the About box) */
+#ifdef NO_ICON256	/* an ST edition: never 256 colors, 2 KB kept */
 #define icon256_px ((const unsigned char *)0)
 #define icon256_rgb ((const short (*)[4])0)
 #else
@@ -41,8 +41,8 @@ static const unsigned char icon256_px[32 * 32] = {
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
-/* its pens and their colours in TOS's 256: the About box draws with
- * the pen that has the colour now (an app's theme may have taken some) */
+/* its pens and their colors in TOS's 256: the About box draws with
+ * the pen that has the color now (an app's theme may have taken some) */
 static const short icon256_rgb[27][4] = {
 	{ 16, 1000, 1000, 1000 },
 	{ 17, 933, 933, 933 },

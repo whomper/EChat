@@ -79,8 +79,8 @@ This page is where to pick the work up.
       HTTP, the long poll on a link of its own, so a call goes at once (a fresh sign-in on HTTP: 3.5 s
       to 0.45 s against the stand-in).
       The real test DCs, with the api_id (12 Dec): the key, Online, `auth.sendCode` and `auth.signIn`
-      all answer, in about 250 ms on HTTP (they took 76 s: a POST of acknowledgements alone is held by
-      Telegram as a long poll, so acknowledgements now go in a container with the next message), and
+      all answer, in about 250 ms on HTTP (they took 76 s: a POST of acknowledgments alone is held by
+      Telegram as a long poll, so acknowledgments now go in a container with the next message), and
       FLOOD_WAIT stops sign-in calls for its seconds. But a made-up test number (99966 X yyyy) is no longer
       given an account: Telegram sends an "SMS" code and refuses X five times and six times
       (PHONE_CODE_INVALID), as others have reported since 2025. Signing in for real needs an account that
@@ -115,8 +115,8 @@ Three branches from the same base, merged:
   - Chat > Find people and groups... (Shift+^F): own chats at once, the service after a pause;
   - Join a public channel or group found by a link or a search, or just look.
   The stand-in takes joining and leaving; a real account never does (checked by `make itest` and the window rig).
-- **Colour (`colour`, DESIGN decision 14):** the family's blue headings, unread counts on blue badges, round
-  avatars, green read ticks, and with 256 colours a tinted chat. Mono is unchanged and 16 colours keep 0.6's greys.
+- **Color (branch `colour`, DESIGN decision 14):** the family's blue headings, unread counts on blue badges, round
+  avatars, green read ticks, and with 256 colors a tinted chat. Mono is unchanged and 16 colors keep 0.6's grays.
 - **Other machines (`mach`, DESIGN decision 12):** ECHAT.PRG without the 68030's 64-bit instructions (a 68060 runs
   it, with `tls060.ovl` beside `tls.ovl`), `make check060`, the FireBee package (`make firebee`, ColdFire code, tested
   under QEMU with `make test-cf`), `make dist` making two zips (the standard one last), TLSBENCH under ARAnyM's 68040.
@@ -126,12 +126,12 @@ Three branches from the same base, merged:
 
 Speed (`tests/hatari/speed.py`, interleaved pairs, two of each, AESGAP longest stretch in ms; the commits that
 carry the figures say the rest):
-- the f07 features over their base (no colour): every old row within a tick, except the chat with a photo's turns
+- the f07 features over their base (no color): every old row within a tick, except the chat with a photo's turns
   55 -> 60 (the loading label) and a context menu 40-45 -> 50-55 under NVDI (the new items);
-- the merged result over 0.6: the colour work's rows (Backlog, "Faster bubbles") and, new, the context menu
+- the merged result over 0.6: the color work's rows (Backlog, "Faster bubbles") and, new, the context menu
   45 -> 50 and About box closed 140 -> 160 under NVDI;
 - the new rows are over their limits: **the find dialog opened** 260-265 on Falcon-4:16 and 170 under NVDI (limit
-  150; TT mono 110), the same without the colour work. Not yet profiled; a lever is drawing the list's rows
+  150; TT mono 110), the same without the color work. Not yet profiled; a lever is drawing the list's rows
   only when the first search answer comes.
 
 ## Planned: other machines (decided 16 Dec 2026, built only on the owner's order)
@@ -162,7 +162,7 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
      stops at the key exchange in tls.ovl (`NO_TLS060=1`). Common's `xaaes --machine ct60` (a 68040 saying
      `_CPU` 60, MiNT 1.17.0 with XaAES, no network stack there): ECHAT.PRG starts, draws and quits cleanly
      ("Offline: no TCP/IP stack", `QUITSTEP out of the AES`); the Direct connection under MiNT has no rig yet
-     (EChat's needs STinG or MiNTnet and FAKESTNG-like plumbing: a task of its own). True-colour cards (Radeon,
+     (EChat's needs STinG or MiNTnet and FAKESTNG-like plumbing: a task of its own). True-color cards (Radeon,
      SuperVidel) are the gate's row 5 (ARAnyM, fVDI at 32, 24 and 16 bits): not tried.
    - Open for the hub (common): `tls_ovl.c` picks `tls060.ovl` only on `_CPU` >= 60; a 68040 (Milan040, an
      Afterburner040) traps the same 64-bit forms, so `>= 40` would suit it (EChat's pq choice already uses 40).
@@ -177,13 +177,13 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
    - NatFeats are probed only where the INF says `NATFEATS=1` (`nf_on`, 0 in the shipping image: `make check060`
      checks it; `nf.S` gates `nf_probe` and `nf_find` on it and takes the vector from VBR). A first start with no INF
      probes nothing. Nothing to fix.
-   - SAGA screens: chunky 8-bit modes are an ordinary 256-colour screen through the VDI; 16 and 32 bits are the
-     true-colour path EChat already has (photos through `scrfmt`/`tcpix`, `planes > 8` in `ui/echat.c`; the
+   - SAGA screens: chunky 8-bit modes are an ordinary 256-color screen through the VDI; 16 and 32 bits are the
+     true-color path EChat already has (photos through `scrfmt`/`tcpix`, `planes > 8` in `ui/echat.c`; the
      theme's pens 16-31 aren't set past 8 planes). Run in Hatari's Falcon at 16 bits (`standin_rig.py WORK
-     Falcon-4:65536`): no crash, the whole sign-in, lists, chats, photos in colour, settings and the password work;
-     two differences from 256 colours: the viewer opened a photo at 429x321 where 256 colours gave 572x429 (3/4: the decode's memory on a 4 MB Falcon at 16 bits, `ph_viewer_decode`'s retry: designed), and the
+     Falcon-4:65536`): no crash, the whole sign-in, lists, chats, photos in color, settings and the password work;
+     two differences from 256 colors: the viewer opened a photo at 429x321 where 256 colors gave 572x429 (3/4: the decode's memory on a 4 MB Falcon at 16 bits, `ph_viewer_decode`'s retry: designed), and the
      QR sign-in's dialog was half drawn at the rig's screenshot (one second after its line; its code wasn't read
-     back; the sign-in completed). Not looked into: for a hub or tester's SAGA log, and not true-colour support to
+     back; the sign-in completed). Not looked into: for a hub or tester's SAGA log, and not true-color support to
      build now.
    - No rig: real hardware and a tester's log (the log names the TLS file: "loaded from tls.ovl").
 
@@ -201,9 +201,9 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
    - TLS: `tlsfb.ovl` as `tls.ovl` (C for GCM and IGE); no `tls060.ovl` in that zip.
    - PIC.OVL: none. `pic_ovl.c` never loads it where `_CF_` is set, and the program links `pic.c` with the DSP
      part guarded at run time (no DSP on a FireBee), so photos use the CPU's own path. Nothing to ask the hub.
-   - Screen: 16/32-bit through `tcpix`; past 8 planes theme.c's pens 16-31 aren't set, colours come from the
+   - Screen: 16/32-bit through `tcpix`; past 8 planes theme.c's pens 16-31 aren't set, colors come from the
      pen-nearest of 0-15 and the RGB roles; some FireBees run 8-bit. In Hatari's 16-bit Falcon: no crash and
-     the whole sign-in and the chats work; two differences from 256 colours. (1) The viewer opens a photo at
+     the whole sign-in and the chats work; two differences from 256 colors. (1) The viewer opens a photo at
      429x321, not 572x429: `ph_viewer_decode` retries at 3/4 size when the decode's memory isn't there ("ECHAT photo
      ... at 429x321: memory" in the log), on a 4 MB Falcon at 16 bits: designed, not a fault; a FireBee has
      64 MB or more. (2) The QR sign-in dialog was half drawn at the rig's screenshot: its frame and first lines
@@ -211,7 +211,7 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
      is printed after `qr_paint`; the sign-in then completed. Looked for by reading `qr_dialog`, `qr_paint`
      and `qr_draw` (the dialog is common's, the box and the code drawn by `fill` at pens 0 and 1): no cause found,
      it needs a Hatari run with shots at 0.2, 1 and 3 s (Hatari was not free); other dialogs (country, settings,
-     password) draw whole at 16 bits. Not true-colour support; the owner decides whether it matters.
+     password) draw whole at 16 bits. Not true-color support; the owner decides whether it matters.
    - Alerts: each build names the other package on the wrong machine (`cpu_alert` / `cpu_cf_alert`, in
      `ui/echat.c` already). Run only through common's `test_cpucheck`; EChat's own on the FireBee stand-in
      (`FireBee:16`), a Falcon and an ST wait for Hatari.
@@ -234,7 +234,7 @@ No speed pairs on these machines: the stock ones (Falcon-4:16, the reference con
 
 EChat becomes a multi-service client: Telegram and Discord connected at the same time (DESIGN decision 15).
 
-- The look: **layout A, the owner's choice** (a service rail on colour screens, a Service menu with Alt+1, Alt+2, Alt+Tab everywhere and as
+- The look: **layout A, the owner's choice** (a service rail on color screens, a Service menu with Alt+1, Alt+2, Alt+Tab everywhere and as
   the only way on mono and small screens). Option B (View, All services: one list, newest first, TG/DC tags) is not planned.
 - Order of work (bot account): 1. a service interface in EChat (chats, history, send, events); 2. Telegram moved behind it with no
   visible change (the window rig and the speed rows must not move); 3. Discord read-only; 4. sending; 5. photos and
@@ -249,7 +249,7 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   over common's `ws.c` (HELLO, heartbeat with jitter and an ACK check, IDENTIFY with GUILDS, GUILD_MESSAGES, DIRECT_MESSAGES and
   MESSAGE_CONTENT, READY, GUILD_CREATE read into one fixed 128 KB buffer with bigger events skipped and counted, MESSAGE_CREATE
   into the open chat or an unread count, RESUME with a back-off and the 5 s IDENTIFY spacing), REST over `http.c` (Bot
-  authorisation, the User-Agent, 429 `retry_after`, an empty bucket waits a second), chat rows (guild and category in `ECN_CHAT`,
+  authorization, the User-Agent, 429 `retry_after`, an empty bucket waits a second), chat rows (guild and category in `ECN_CHAT`,
   DMs from their first message), history by `before=` oldest first, text only (reply quote, `[file]`, `[embed: title]`,
   `[sticker]` and reaction chips as lines). The token is `ECN_ASK_TOKEN` (a masked dialog in the window, kept encrypted by the
   host as DCTOKEN), the service is in Settings and off by default, and `SERVER=host:port` in `[DISCORD]` points it at a plain
@@ -287,7 +287,7 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   heading; the heading of the list opens the server picker (the latest used first), and a service without servers opens the
   service choice there. **The rail and the Service menu exist only while two or more services are on** (so Telegram alone is
   0.7's window, pixel for pixel: checked on Falcon-4, TT mono and the speed rows); the rail (46 pixels, a square for each
-  service, its letter, the active one framed heavily, the unread count on a red box) only on a colour screen of 640 pixels or
+  service, its letter, the active one framed heavily, the unread count on a red box) only on a color screen of 640 pixels or
   more; Alt+1, Alt+2 and Alt+Tab wherever two are on; on mono and small screens the Service menu (between Chat and Options)
   is the way and the list's heading shows "D 5" (letter and unread count). Each service keeps its list position and the chat it
   had open; the status bar gives every link's words ("Telegram: Signed in  Discord: Online"; a job's fraction alone while one
@@ -372,7 +372,7 @@ history, send, reply, read marks, photos, errors, limits for a 4 MB machine, and
 (`make test-sg`; 25 scenarios in `make itest`). **Decided 25 Dec 2026:** port 8880; Signal runs on the Pi; a spare Signal account first, the main account only after it
 has been seen to work; a plain store of the last 10,000 messages; the exception to guideline 7.3 approved; the packages approved (JRE 25,
 signal-cli 0.14.11, an own libsignal arm64 build). **Still open:** Signal's Terms line. **The window's part is built (24 Dec 2026, branch `signal-gw`, `ui/echat.c`, against the stand-in only):** the rail's letter
-S and the Service menu with Telegram + Signal and with all three (generic: a service's first letter, its colour from its
+S and the Service menu with Telegram + Signal and with all three (generic: a service's first letter, its color from its
 place); a Settings > Signal page (the Gateway's address, `host` or `host:port`, 8880 by default, kept as `SERVER=` in
 `[SIGNAL]`; no Connect and no DSP, as Signal has no Direct; a service switched on with no address gets the alert that opens
 the page); the pairing secret in the Discord token dialog ("Sign in to Signal", "The Gateway's pairing secret (shown once
@@ -413,15 +413,15 @@ branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), a
 `docs/GATEWAY-PROTOCOL.md` (on branch `gateway-protocol`), in these steps:
 - **Shared code first:** `docs/DESIGN-NOTE-GATEWAY-PALETTE.md` (what, why, signature, callers, memory, back-compat) and then `net.h` in a commit
   of its own: `ECN_HOST.palette` (the screen's pens by register; last member, 0 in every host that has none) and `ECN_PHOTO_PENS` (bit 1 of
-  `ECN_EV_PHOTO`'s code; bit 0 is `ECN_PHOTO_BIG`). Telegram's and Discord's adapters did not change; the six positional host initialisers got a
+  `ECN_EV_PHOTO`'s code; bit 0 is `ECN_PHOTO_BIG`). Telegram's and Discord's adapters did not change; the six positional host initializers got a
   trailing `0` (`-Wextra`).
 - **The wire code moved to `src/net/gateway/`** (`gw_net.c` the engine, `gw_signal.c` Signal's `GW_PROFILE` and `ecn_signal`, `gw_wire.c`,
   `gw_sha.c`, `gw.h`, `gw_net.h`); `sg_` is `gw_`. What a network owns (its name in `HELLO` and the proofs, `SGSECRET`/`SGSERVER`, `sgnl://`, the
-  title in the words) is the profile; a second table (`ecn_telegram_gw`, with the TLS version) is one more file. Signal's behaviour is the same:
+  title in the words) is the profile; a second table (`ecn_telegram_gw`, with the TLS version) is one more file. Signal's behavior is the same:
   the 30 scenarios that were there pass unchanged.
 - **The network's name is in both proofs** (`gw1:signal:...`, `at1:signal:...`): `gw_proof(secret, kind, net, a, b)`; the document's four fixed
   vectors are in `tests/signal/test_sg.c` (C) and `tests/standin/test_signal_standin.py` (Python), and `vec.py` checks both networks against Python.
-- **`HELLO`'s caps** (`machine`, `picture`, `colours`, `maxpic`, `lang`, `charset=utf8`, `asks=qr`) from host settings the program sets in
+- **`HELLO`'s caps** (`machine`, `picture`, `colors`, `maxpic`, `lang`, `charset=utf8`, `asks=qr`) from host settings the program sets in
   `svc_pictures_set` (`_MCH`, `_CPU`: pens on a 68000, jpeg from a 68020; `maxpic` the screen; the INF's `[SIGNAL] PICTURE=` wins).
 - **Pens (ST, STE):** `PAL` once a connection, `K <crc>` kept and named in each `PIC` (`pens=N;pal=CRC`), `K need` answered by `PAL` and the
   asking again (twice at most), the `EWPN` block marked `ECN_PHOTO_PENS`; the core unpacks it (`ph_ewpn`: no decode, no dither) and gives it
@@ -435,7 +435,7 @@ branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), a
   asking again), **gateway** (X 423's lock-out alert; no Gateway at the address) and **pens** (an ST or STE: Ann's photo as pens, in the chat
   and the viewer; ST medium's tall pixels allowed for). `RIG_TIMES=1` stamps its lines with seconds.
 - **Results (25 Dec 2026; stand-ins only; one rig at a time).** `make test`, `make itest` (Signal: 43 scenarios now, 13 new: pens at 2, 4, 16 and
-  256 pens, K need, giving up, no aerapens, no palette call, a disagreeing colours setting, X 421, X 426, an upload of 5 MB under an 8 MB cap and
+  256 pens, K need, giving up, no aerapens, no palette call, a disagreeing colors setting, X 421, X 426, an upload of 5 MB under an 8 MB cap and
   refused under 1 MB), `make -C atari`, `make check060`, `make firebee` pass. The window rig `standin_rig.py --signal`, all five scenarios (88 checks) passes on
   **Falcon-4, Falcon-4:256, TT:mono and TT:ttmed**; the new `pens` scenario (8 checks) passes on **ST:med, ST:mono and STE:med** (ST medium and
   mono, EmuTOS and TOS 1.04 and 1.62): the photo comes as the stand-in's real `aerapens` pens (404 bytes with 2 pens, 788 with 4; a JPEG there is
@@ -450,7 +450,7 @@ branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), a
   here), so it came with the Signal branch before this work, not with it. Other rows within 10 ms of 0.8's but "a chat with a photo opened"
   (Falcon-4:256: 225, 225 against 245, 245; Falcon-4:16: 165 to 195 on both sides, the spread of the row) and "a channel opened" (Falcon-4:16: 195 to 205
   against 210 to 220; limit 300). **Not proven:** a real Gateway (the stand-in's `aerapens` pens are real, its answers are not a Gateway's);
-  pens on a real ST or STE, a real TOS 1.x and a real STinG (Hatari's only); `_MCH` and `_CPU` on a CT60, a Hades or a Milan; pens at 16 colours on screen
+  pens on a real ST or STE, a real TOS 1.x and a real STinG (Hatari's only); `_MCH` and `_CPU` on a CT60, a Hades or a Milan; pens at 16 colors on screen
   (EChat does not run in ST low) and at 256 (the stand-in has them, no screen of that depth runs on a 68000 here); a palette that changes while
   connected (`K need` covers a Gateway that lost it; a resolution switch connects again); the owner's words ("Pictures for this screen are not
   available", the Save refusal) are proposals like the others.
@@ -471,7 +471,7 @@ branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), a
   143.0, 142.8 and 175.4, 173.5, 175.2 ms. What differed (10.1, 11.9, 9.9 and 18.2, 37.6, 20.0 ms) is the profile's last bucket, code above the
   program's symbols (an overlay's, the network driver's: it depends on how much of the stand-in's traffic falls in the stretch), not EChat's.
 - **A palette changed while linked was not seen** (found in the rig). `PAL` went once a connection and every `PIC` named that CRC, so with the same
-  number of pens the Gateway went on making pictures for the old colours (protocol 8.3 says `PAL` goes again when the screen's pens change). The
+  number of pens the Gateway went on making pictures for the old colors (protocol 8.3 says `PAL` goes again when the screen's pens change). The
   adapter now reads the host's pens when a picture is asked for and sends `PAL` first if their sum is not the one last sent; another number of pens is a
   new connection (the asked picture is not loaded, as on any lost link). `make itest`: `pensrepal`, `pensresize`. Window rig on ST:med (TOS 1.04 is the
   rig's ST): `PALCHG.ACC` (`make -C atari palchg`, `tests/hatari/window/palchg.c`) sets pens 1 to 3 through the VDI; `standin_rig.py WORK --signal ST:med --only
@@ -505,7 +505,7 @@ the FireBee and V4SA, as the family's tests say):
 
 **What to settle first (hub and owner)**
 1. Signal's Terms on unofficial clients: none found in a first search, forum views differ; read the Terms.
-2. The licences: libsignal is AGPLv3 and signal-cli GPLv3 (both seen in a first search; check the current ones). A
+2. The licenses: libsignal is AGPLv3 and signal-cli GPLv3 (both seen in a first search; check the current ones). A
    separate service on the Pi is one thing, code shipped in the zip another.
 3. Signing in: link as a secondary device by QR code (EChat already draws QR codes for Telegram), not registering
    the number (a captcha in a browser; may log the phone's app out). Five linked devices at most; a linked device is
@@ -525,9 +525,9 @@ the FireBee and V4SA, as the family's tests say):
   - the window drawn on Falcon-4:16: 145 and 205-215 ms with the list hidden and shown (0.5: 125-130 and 190);
   - a sent photo's redraw: 80 ms on Falcon-4:16 (0.5: 65-70), 90 on NVDI (70-75).
 
-  The cost is each bubble's grey fill by TOS (the blitter, one pass per plane) plus one OR blit per run of
+  The cost is each bubble's gray fill by TOS (the blitter, one pass per plane) plus one OR blit per run of
   words. Levers, in order:
-  1. OR each whole bubble's grey once after its text, then draw the ↳, the quote bar and the names over it.
+  1. OR each whole bubble's gray once after its text, then draw the ↳, the quote bar and the names over it.
   2. A cheaper CPU span fill: common's `scr_spans_pen` patch (kept in the scratchpad, dropped by the hub)
      cost about 350 µs a call in C and lost to the VDI. It needs to be 3-5 times cheaper (assembly, or one
      call per bubble) to win.

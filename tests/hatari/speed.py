@@ -5,7 +5,7 @@
 common/tests/speed/speed.py:
 
     speed.py WORK [MACHINE...]     (default: Falcon-4:16 Falcon-4:256 TT:mono)
-    AERA_WITH_NVDI=1 speed.py WORK Falcon-4:256   (the gate's reference 256-colour row, with NVDI)
+    AERA_WITH_NVDI=1 speed.py WORK Falcon-4:256   (the gate's reference 256-color row, with NVDI)
 
 EChat runs only on the TT and the Falcon (a 68030: TLS.OVL), so there is no
 ST here. XDISPLAY (the environment) names the display, else :93.

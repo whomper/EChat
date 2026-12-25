@@ -3,7 +3,7 @@
 # Copyright (C) 2026 AERA | Erez Yaary
 """ECHAT.PRG in Hatari: the window opens and draws, and reaches Telegram
 through FAKESTNG (common's tools/machines.py network()) over HTTP to the
-test data centre (or a server given), TLS.OVL beside it. Passes when the
+test data center (or a server given), TLS.OVL beside it. Passes when the
 status goes from "Connecting to Telegram..." to "Online" and, with no
 api_id in this build, the alert that says so comes; a screenshot of each
 step is left in WORK.

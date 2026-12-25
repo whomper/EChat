@@ -1,5 +1,5 @@
 12:51:58.00 start -- EChat 0.2, 2026-12-14 12:51:58
-12:51:58.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+12:51:58.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colors, NVDI no
 12:51:58.29 TLS -- TLS.OVL 1.32 loaded from tls.ovl, 185 KB, 55 ms
 12:51:58.88 net -- the connection to DC 2 (Telegram's own) over TCP, a new key to make
 12:51:58.89 net -- key exchange 1/4: req_pq_multi sent
@@ -36,7 +36,7 @@
 12:55:28.25 net -- TCP 127.0.0.1:46405: the first answer, 35 ms after the line opened
 12:55:28.32 net -- online: salts and pong came, 150 ms after the try began
 12:56:04.00 start -- EChat 0.2, 2026-12-14 12:56:04
-12:56:04.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+12:56:04.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colors, NVDI no
 12:56:04.31 TLS -- TLS.OVL 1.32 loaded from tls.ovl, 185 KB, 55 ms
 12:56:04.94 net -- the connection to DC 2 (Telegram's own) over TCP, with the kept key
 12:56:05.00 net -- 127.0.0.1:46405 open through STinG in 15 ms
@@ -44,7 +44,7 @@
 12:56:05.11 net -- online: salts and pong came, 170 ms after the try began
 12:56:05.12 net -- sign-in: signed in
 12:56:34.00 start -- EChat 0.2, 2026-12-14 12:56:34
-12:56:34.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+12:56:34.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colors, NVDI no
 12:56:34.29 TLS -- TLS.OVL 1.32 loaded from tls.ovl, 185 KB, 55 ms
 12:56:34.88 net -- the connection to DC 2 (Telegram's own) over TCP, a new key to make
 12:56:34.89 net -- key exchange 1/4: req_pq_multi sent
@@ -64,7 +64,7 @@
 12:56:49.24 net -- sign-in: asking for the phone number
 12:56:54.79 net -- sign-in: signed in
 12:57:24.00 start -- EChat 0.2, 2026-12-14 12:57:24
-12:57:24.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colours, NVDI no
+12:57:24.00 EChat -- AES 0340, appl_getinfo(13) -1 -1 -1 -1, 4 planes, 16 colors, NVDI no
 12:57:24.29 TLS -- TLS.OVL 1.32 loaded from tls.ovl, 185 KB, 55 ms
 12:57:24.88 net -- the connection to DC 2 (Telegram's own) over TCP, a new key to make
 12:57:24.89 net -- key exchange 1/4: req_pq_multi sent

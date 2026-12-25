@@ -305,12 +305,12 @@ def main():
         s = Standin()
         try:
             c = Client(s.port)
-            check(c.open(caps="machine=st;picture=pens;colours=%d;maxpic=640x400;lang=en;charset=utf8" % n)[0] == "OK", "pens, %d: opened" % n)
+            check(c.open(caps="machine=st;picture=pens;colors=%d;maxpic=640x400;lang=en;charset=utf8" % n)[0] == "OK", "pens, %d: opened" % n)
             c.until("S")
             rgb = pal(n)
             crc = "%08x" % (zlib.crc32(rgb) & 0xffffffff)
             c.tx("PAL", n, rgb.hex())
-            check(c.line() == ["K", crc], "PAL %d: K with the CRC-32 of the colours" % n)
+            check(c.line() == ["K", crc], "PAL %d: K with the CRC-32 of the colors" % n)
             c.tx("PIC", "c1", "x", 0, "240x180", 32768, "pens=%d;pal=%s" % (n, crc))
             p = c.line()
             check(p[0] == "P" and p[3] == "64x48" and int(p[5]) > 20, "PIC pens=%d: P" % n)
@@ -322,11 +322,11 @@ def main():
             check(c.line() == ["K", "need", "c1", "x"], "another palette's CRC: K need chat id")
         finally:
             text = s.stop()
-        check("hello picture=pens colours=%d" % n in text, "the log says the picture class and the colours, no more")
+        check("hello picture=pens colors=%d" % n in text, "the log says the picture class and the colors, no more")
     s = Standin("--no-aerapens")
     try:
         c = Client(s.port)
-        c.open(caps="picture=pens;colours=16")
+        c.open(caps="picture=pens;colors=16")
         c.until("S")
         c.tx("PAL", 16, pal(16).hex())
         crc = c.line()[1]
@@ -338,7 +338,7 @@ def main():
     s = Standin("--forget-pal", "1")
     try:
         c = Client(s.port)
-        c.open(caps="picture=pens;colours=4")
+        c.open(caps="picture=pens;colors=4")
         c.until("S")
         c.tx("PAL", 4, pal(4).hex())
         crc = c.line()[1]

@@ -14,7 +14,7 @@ keyboard as a user would:
     between them, a reply typed and sent, confirmed, and her answer pushed;
   - Dana's chat opened, her photo asked for as its box is drawn and shown;
   - Falcon News, a channel the account only reads: "channel" in its header,
-    the reply line greyed and nothing typed into it, a post pushed live;
+    the reply line grayed and nothing typed into it, a post pushed live;
     its sponsored message in a box, its view told once drawn, a click on
     it told and its link shown in an alert;
     the pen pal's long chat scrolled up page by page to its first letter,
@@ -328,7 +328,7 @@ def run(work, spec, transport):
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
         time.sleep(2)
-        r.shot("1d-code-countdown")                 # "Send again in 0:5x", greyed
+        r.shot("1d-code-countdown")                 # "Send again in 0:5x", grayed
         r.type("11111")
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT alert") and "code" in l, 60), "a wrong code refused")
@@ -391,7 +391,7 @@ def run(work, spec, transport):
         r.expect(any(l.startswith("ECHAT msg 10 out 9 ") for l in msgs), "ours, a reply to her 9")
         r.expect(any(l.startswith("ECHAT msg 11 in ") for l in msgs), "her last")
         r.shot("4-chat")
-        # the Atari Club's file and voice message (opened on the way to Ann's), named in grey (DESIGN 3.3)
+        # the Atari Club's file and voice message (opened on the way to Ann's), named in gray (DESIGN 3.3)
         seen = r.lines()
         r.expect(any(l.startswith("ECHAT msg 4 in - [File]") for l in seen), "the club's file named: [File]")
         r.expect(any(l.startswith("ECHAT msg 7 in - [Voice message]") for l in seen),
@@ -434,7 +434,7 @@ def run(work, spec, transport):
             r.expect(r.wait(lambda l: l == "ECHAT set u2001 mute on", 20), "Mute asked of the service")
             r.expect(r.wait(lambda l: l.startswith("ECHAT chat u2001") and "muted" in l, 30), "Ann's chat muted")
         else:
-            r.expect(cm, "the chat's menu, Mute greyed: %s" % cm)
+            r.expect(cm, "the chat's menu, Mute grayed: %s" % cm)
             r.notes.append("SKIP: Mute (the service has no set_chat yet)")
             r.key(ESC)
         r.key(ESC)                          # the keys back to the reply line
@@ -677,7 +677,7 @@ def run(work, spec, transport):
             r.expect(got, "Account...: Sign out asked first")
             r.shot("8-sign-out")
             r.key(RETURN)
-            r.expect(r.wait(lambda l: l == "ECHAT sign out cancelled", 20), "Return: Cancel, still signed in")
+            r.expect(r.wait(lambda l: l == "ECHAT sign out canceled", 20), "Return: Cancel, still signed in")
         r.expect(am, "the Account item's place")
     finally:
         r.stop()
@@ -794,7 +794,7 @@ def list_menu(r, want, downs):
 
 def alert_button(r, text, labels, first, which=0):
     """an alert's first button, clicked where alert.c puts it (its lines as they are, an icon, the buttons
-    centred in the box, the widest label and one cell wide, two cells apart, the box centred in the
+    centered in the box, the widest label and one cell wide, two cells apart, the box centered in the
     desktop below the 20-pixel menu bar, 8 x 16 cells), or its default (Return) when first is false"""
     if not first:
         r.key(RETURN)
@@ -844,7 +844,7 @@ def run_chats(work, spec, transport):
         time.sleep(1)
         r.shot("c1-delete-group")
         alert_button(r, None, None, False)
-        r.expect(r.wait(lambda l: l == "ECHAT delete cancelled", 20), "Return: Cancel, the chat stays")
+        r.expect(r.wait(lambda l: l == "ECHAT delete canceled", 20), "Return: Cancel, the chat stays")
         r.key(ESC)
         list_menu(r, "g3001", 0)
         for _ in range(5):
@@ -873,7 +873,7 @@ def run_chats(work, spec, transport):
             r.shot("c4-delete-box-ticked")
         if okb:                                     # Delete (Cancel is the default)
             r.click(int(okb.split()[4]), int(okb.split()[5]), os.path.join(r.shots, "c3-delete-box.png"))
-        r.expect(r.wait(lambda l: l in ("ECHAT delete u2001 both", "ECHAT delete cancelled"), 20) ==
+        r.expect(r.wait(lambda l: l in ("ECHAT delete u2001 both", "ECHAT delete canceled"), 20) ==
                  "ECHAT delete u2001 both", "the tick ticked: deleted for both")
         r.expect(r.wait(lambda l: l == "ECHAT gone u2001", 30), "Ann's row went from the list")
         # Falcon News (a channel): Leave channel...
@@ -1089,7 +1089,7 @@ def run_find(work, spec, transport):
         find_keys(r)
         r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the dialog a fourth time")
         r.key(ESC)
-        r.expect(r.wait(lambda l: l == "ECHAT find cancelled", 20), "Esc cancels")
+        r.expect(r.wait(lambda l: l == "ECHAT find canceled", 20), "Esc cancels")
         calls = [c[1] for c in standin.DCS.calls[before:] if c[0] == "search"]
         r.expect(calls[:2] == ["atari", "stev"] and "at" not in calls and "da" not in calls,
                  "the stand-in's searches (none for two letters, one after each typing): %s" % calls)
@@ -1191,7 +1191,7 @@ def last_view(r, service):
 
 
 def run_discord(work, spec, transport):
-    """Telegram and Discord (both stand-ins) in one window: the rail on a colour screen (a Service menu on a mono
+    """Telegram and Discord (both stand-ins) in one window: the rail on a color screen (a Service menu on a mono
     one: no rail), Alt+1, Alt+2 and Alt+Tab, Discord's tree (direct messages first, then the categories, one folded
     and opened by a click on its heading), the server picker, a chat of Discord's opened and a message sent, and
     back to Telegram's flat list"""
@@ -1739,7 +1739,7 @@ def run_signal_chats(work, spec, transport):
                     r.click(int(f[-2]), int(f[-1]), os.path.join(r.shots, "sc9-link-again.png"))     # Cancel
                     r.expect(r.wait(lambda l: l == "ECHAT asked", 20), "Cancel closed it")
                     time.sleep(2)
-                    r.shot("sc10-cancelled")
+                    r.shot("sc10-canceled")
         r.expect(r.p.poll() is None, "EChat still running")
     finally:
         r.stop()
@@ -1754,7 +1754,7 @@ def run_signal_chats(work, spec, transport):
 
 def run_signal_fail(work, spec, transport):
     """Signal alone (Telegram off): no rail and no Service menu; its link fails (the code not scanned in time):
-    the alert offers a new code; a new code asked and cancelled; Options > Account... asks for one again"""
+    the alert offers a new code; a new code asked and canceled; Options > Account... asks for one again"""
     w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-fail")
     shutil.rmtree(w, ignore_errors=True)
     os.makedirs(w, exist_ok=True)
@@ -1784,9 +1784,9 @@ def run_signal_fail(work, spec, transport):
             r.click(int(f[-2]), int(f[-1]), os.path.join(r.shots, "sf1-link.png"))       # Cancel
             r.expect(r.wait(lambda l: l == "ECHAT asked", 20), "Cancel closed it")
         time.sleep(2)
-        r.shot("sf3-cancelled")
+        r.shot("sf3-canceled")
         # (the second attempt fails too, after its 8 s: its alert, Cancel: not signed in)
-        time.sleep(14)         # the second attempt runs out too: nothing said, the user had cancelled
+        time.sleep(14)         # the second attempt runs out too: nothing said, the user had canceled
         r.expect(not any(x.startswith("ECHAT link alert") for x in r.lines()[at_fail:]), "no alert for a code the user let go")
         r.shot("sf4-not-signed-in")
         st = [x for x in r.lines() if x.startswith("ECHAT status ")]
@@ -1824,7 +1824,7 @@ def run_signal_fail(work, spec, transport):
 def run_signal_alerts(work, spec, transport):
     """Signal alone: the link fails three ways in a row (the stand-in's --link-fail-seq: the phone refused, its device
     limit, any other reason), each with its own alert in the family's words and "New code" asking again; the last is
-    cancelled: Not signed in. (The code that ran out is run_signal_fail's.)"""
+    canceled: Not signed in. (The code that ran out is run_signal_fail's.)"""
     w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-alerts")
     shutil.rmtree(w, ignore_errors=True)
     os.makedirs(w, exist_ok=True)
@@ -1852,7 +1852,7 @@ def run_signal_alerts(work, spec, transport):
                 r.expect(r.find(lambda x: x.startswith("ECHAT ask qr signal "), 60, since), "New code: a new one asked for")
                 since = len(r.lines())
         time.sleep(2)
-        r.shot("sa4-cancelled")
+        r.shot("sa4-canceled")
         st = [x for x in r.lines() if x.startswith("ECHAT status ")]
         r.expect(st and st[-1].endswith("Not signed in"), "Signal says Not signed in (%s)" % (st[-1] if st else None))
         r.expect(r.p.poll() is None, "EChat still running")
@@ -2023,14 +2023,14 @@ def run_signal_palette(work, spec, transport, forget=1):
         # the pens change under it
         with open(os.path.join(r.hd, "PALCHG.TRG"), "w") as f:
             f.write("1")
-        r.expect(acc_wait(r, "PALCHG done"), "the accessory changed pens 1 to 3 (the screen's colours moved)")
+        r.expect(acc_wait(r, "PALCHG done"), "the accessory changed pens 1 to 3 (the screen's colors moved)")
         time.sleep(2)
         r.shot("sq3-changed")
         try:
             from PIL import Image, ImageChops
             a, b = (Image.open(os.path.join(r.shots, n + ".png")).convert("RGB") for n in ("sq2-chat", "sq3-changed"))
             h = ImageChops.difference(a, b).convert("L").histogram()
-            r.expect(sum(h) - h[0] > 2000, "the screen's colours changed: %d pixels differ" % (sum(h) - h[0]))
+            r.expect(sum(h) - h[0] > 2000, "the screen's colors changed: %d pixels differ" % (sum(h) - h[0]))
         except ImportError:
             pass
         if ph and " at " in ph:

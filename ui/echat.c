@@ -177,7 +177,7 @@ static short sb_user;			/* width set by dragging the divider, 0 = auto */
 static short over_divider;		/* mouse is over the divider (MU_M1) */
 static short px, pw;			/* chat pane x / width */
 /* the service rail (DESIGN 15, layout A): a column of the services' squares at the window's left,
-   on colour screens wide enough, while two or more services are on; the list starts at lstx */
+   on color screens wide enough, while two or more services are on; the list starts at lstx */
 #define RAIL_W 46
 static short rail_w, lstx;
 #define rail_y(k) ((short)(wy + 8 + (k) * 42))
@@ -210,10 +210,10 @@ static STATBAR sbar;
 #define MK_HEADER 0x10
 #define MK_BOLD   0x11
 #define MK_GREY   0x12		/* a service line ("Avi joined"), a photo's place */
-#define HEAD_FX   8		/* a date heading with too few colours for grey: underlined */
+#define HEAD_FX   8		/* a date heading with too few colors for gray: underlined */
 #define MK_CODE   0x13		/* a line of a code block, in blue */
 #define MK_INL    0x14		/* starts or ends inline code, in red */
-#define MK_CENTRE 0x15		/* a centred paragraph: a day's heading, a service line */
+#define MK_CENTRE 0x15		/* a centered paragraph: a day's heading, a service line */
 #define MK_ROLE   0x16		/* a message's paragraph: its role ('A' theirs, 'U' yours) follows */
 #define MK_PHOTO  0x17		/* a row of a photo's box: the row's number + 0x20 follows */
 #define MK_GAP    0x18		/* a gap between bubbles: its height in pixels follows (L_GAP) */
@@ -239,7 +239,7 @@ typedef struct {
 #define L_TYPE   0x0f
 #define L_INL    0x20		/* the line starts inside inline code */
 #define L_RTL    0x40		/* line of a right-to-left (Hebrew) paragraph */
-#define L_CENTRE 0x80		/* centred (MK_CENTRE) */
+#define L_CENTRE 0x80		/* centered (MK_CENTRE) */
 
 static LINE *lines;
 static short nlines, maxlines;
@@ -317,7 +317,7 @@ static short lcur = -1;			/* keyboard cursor in the list */
 static short menu_target = -1;		/* item the open popup menu acts on */
 static short list_hold;			/* a press or a menu on the list: its rows don't move */
 static short resort_due;		/* a row changed: the list put in order when nothing holds it */
-static char notice[64];			/* a passing message (in grey, the header's right) */
+static char notice[64];			/* a passing message (in gray, the header's right) */
 static long notice_until;
 static short title_cut;			/* the chat title didn't fit */
 static short title_xr;			/* where the title area ends */
@@ -325,7 +325,7 @@ static char list_title[48] = "Chats";
 static char cur_id[ECN_ID];		/* the open chat: its id */
 static short cur_svc = -1;		/* and its service */
 static short cur_group;			/* a group: senders' names over their runs */
-static short cur_channel, cur_readonly;	/* a channel; one the account can't write in (its reply line greyed) */
+static short cur_channel, cur_readonly;	/* a channel; one the account can't write in (its reply line grayed) */
 static char chat_title[ECN_NAME];
 static char status[96] = "Starting...";
 static short online;
@@ -539,7 +539,7 @@ static void set_logging(void)
 		conn_log_start(t);
 		if ((v >= 0x0400 || get_cookie(0x3F414749L)) && !appl_getinfo(13, &a, &b, &c, &d))
 			a = b = c = d = -1;	/* (asked only where it exists: ?AGI or AES 4) */
-		snprintf(t, sizeof(t), "AES %04x, appl_getinfo(13) %d %d %d %d, %d planes, %d colours, NVDI %s",
+		snprintf(t, sizeof(t), "AES %04x, appl_getinfo(13) %d %d %d %d, %d planes, %d colors, NVDI %s",
 			 (unsigned)v, a, b, c, d, planes, ncolors, get_cookie(0x4E564449L) ? "yes" : "no");
 		elog(t);
 	} else
@@ -592,10 +592,10 @@ static const MBAR_ITEM m_desk[] = {
 	{ "About EChat...", 0, C_ABOUT },
 	{ 0, 0, 0 }
 };
-/* File (DESIGN 5.2): Send photo... greyed while the open chat's service
+/* File (DESIGN 5.2): Send photo... grayed while the open chat's service
    can't send photos, Save photo as... while no photo is in the viewer;
    Close window and Next window, as EMail's, since the viewer is a second
-   window (MENUS 1.5), Next window greyed while it isn't open
+   window (MENUS 1.5), Next window grayed while it isn't open
    (file_menu_update). Close window on the chat's window quits */
 static const MBAR_ITEM m_file[] = {
 	{ "Send photo...", "^T", C_SENDPH },
@@ -620,7 +620,7 @@ static const MBAR_ITEM m_view[] = {
 	{ 0, 0, 0 }
 };
 /* the Chat menu (DESIGN 5.2) as far as the services do it: Mute and Pin
-   to top ticked as the open chat is, greyed while its service has no
+   to top ticked as the open chat is, grayed while its service has no
    set_chat (chat_menu_update) */
 static const MBAR_ITEM m_chat[] = {
 	{ "Reply", "^R", C_REPLY },
@@ -1160,7 +1160,7 @@ static short has_heb(const char *s, short n)
 }
 
 /* Hebrew in a vector font: its own letters by index (NVDI's map mode 0),
- * or the system font's, one centred in each cell; the rest as usual */
+ * or the system font's, one centered in each cell; the rest as usual */
 static void heb_runs(short x, short y, const char *s, short n)
 {
 	short i = 0;
@@ -1200,9 +1200,9 @@ static void heb_runs(short x, short y, const char *s, short n)
    bold the fast way, the plain text ORed a pixel to the right (text_fx);
    other bold the plain text struck again a pixel to the right
    (text_bold_strike); the guidelines' Speed, text */
-/* what was the VDI's light effect (fx 2: greyed, dim, muted) is the
-   family's grey: theme.c's P_DIM where the screen has 16 colours or
-   more; with fewer, the text thinned to a dark grey as ClaudeST's
+/* what was the VDI's light effect (fx 2: grayed, dim, muted) is the
+   family's gray: theme.c's P_DIM where the screen has 16 colors or
+   more; with fewer, the text thinned to a dark gray as ClaudeST's
    (d4edac0d9): drawn, then the VDI's fill pattern 2 over its cells in
    white, transparent. Never the VDI's dotted light text, which is hard
    to read (decided 14 Dec 2026) */
@@ -1245,7 +1245,7 @@ static void text(short x, short y, const char *s, short n, short fx, short color
 	text_n(vh, x, y, s, n);
 	if (fast) {
 		text_fx(vh, x, y, s, n, fx, color);
-		vc_lcol = -1;	/* its underline sets the line's colour */
+		vc_lcol = -1;	/* its underline sets the line's color */
 	} else if (bold)
 		text_bold_strike(vh, x, y, s, n);
 	if (fast || bold)
@@ -1259,14 +1259,14 @@ static void text(short x, short y, const char *s, short n, short fx, short color
    leaves on white. Bold on it as text() puts it (text_fx, where it can:
    the list's names, the chat's title, a bold line). Everywhere else, and
    for any other text, it is text() */
-static short row_grey;			/* draw_row: the row's ground is a bubble's grey, not white */
+static short row_grey;			/* draw_row: the row's ground is a bubble's gray, not white */
 
 /* the cells x..x + w - 1 of row y (ch high) ORed with a bubble's ground
    pen g's planes (vro_cpyfm S_OR_D from a form of them, made once a pen:
    vr_trnfm): black text just written whole by text_plain, its cells'
-   ground white, is then black on the bubble's grey, the same pixels as
-   the grey filled and the text drawn on it transparent, which TOS's VDI
-   draws the slow way (5.1, decided 16 Dec 2026: theirs grey too). Only
+   ground white, is then black on the bubble's gray, the same pixels as
+   the gray filled and the text drawn on it transparent, which TOS's VDI
+   draws the slow way (5.1, decided 16 Dec 2026: theirs gray too). Only
    where pen 1 is every plane set and pen 0 none (the VDI's own order);
    0 where it can't */
 static MFDB gor[2];			/* the forms, for two pens (theirs and yours) */
@@ -1334,10 +1334,10 @@ static short ground_or(short x, short y, short w, short g)
 }
 
 static short row_ground;		/* draw_row: the bubble's ground pen, with row_grey */
-static short bub_pen[2] = { 8, 8 }, bub_ink = 1;	/* the bubbles' grounds and grey (bubble_pens) */
+static short bub_pen[2] = { 8, 8 }, bub_ink = 1;	/* the bubbles' grounds and gray (bubble_pens) */
 static void text_white(short x, short y, const char *s, short n, short fx, short color);
 
-/* a bubble's time, ticks or quoted words in its grey (bub_ink): black ones
+/* a bubble's time, ticks or quoted words in its gray (bub_ink): black ones
    as its words (text_white) */
 static void ink_text(short x, short y, const char *s, short n)
 {
@@ -1409,7 +1409,7 @@ static short text_bidi(short x, short y, const char *s, short n, short fx, short
 	return text_bidi_on(x, y, s, n, fx, color, right, 0);
 }
 
-/* the pens of TOS's standard colours (red 2 to dark grey 9), as the
+/* the pens of TOS's standard colors (red 2 to dark gray 9), as the
  * sixteen system pens hold them now (guideline 5.2): another palette,
  * NVDI's say, can have them elsewhere. Pens above 15 are never read:
  * others' pictures set them, whatever the VDI's table says */
@@ -1440,13 +1440,13 @@ static void pens_init(void)
 	}
 }
 
-/* EChat's own colours (5.1, decided 16 Dec 2026), after the family's six
+/* EChat's own colors (5.1, decided 16 Dec 2026), after the family's six
    (theme.h; the guidelines 5.2): theme_init gives each a pen, with 256
-   colours pens 16 up set to the RGB here (put back at exit and in
+   colors pens 16 up set to the RGB here (put back at exit and in
    crash_quit), with 16 the screen's own pen nearest want16 (a TT's 9 to 14
    are light where a Falcon's are dark). The family's blue (P_SEL) is also
    the unread badge, Send, a reply's quote bar and an avatar; the read
-   ticks' green an avatar too. Pane to ink are for 256 colours only */
+   ticks' green an avatar too. Pane to ink are for 256 colors only */
 enum {
 	P_TICK = P_BASE,	/* the read ticks; an avatar */
 	P_AV_RED, P_AV_MAG, P_AV_CYAN, P_AV_OLIVE,	/* the avatars' other four */
@@ -1470,17 +1470,17 @@ static const THEME_ROLE echat_roles[P_END - P_BASE] = {
 	{ { 333, 333, 333 }, {   0,   0,   0 }, 1, 0 },	/* P_INK: #555555, 5.3:1 on yours */
 };
 
-/* the chat pane's ground: P_PANE with 256 colours, else white (pane_tint) */
+/* the chat pane's ground: P_PANE with 256 colors, else white (pane_tint) */
 static short pane_pen;
 
-/* the bubbles' grounds (5.1): theirs [0] and yours [1], and the grey of
-   their times, ticks and quoted lines. With 16 colours both VDI 8, the
+/* the bubbles' grounds (5.1): theirs [0] and yours [1], and the gray of
+   their times, ticks and quoted lines. With 16 colors both VDI 8, the
    palest there is, and the times black (VDI 9 on it can't be read). With
    256 (decided 16 Dec 2026) theirs white and yours pale green on the pane's
-   pale blue-grey, the times #555555: the theme's pens (above) */
+   pale blue-gray, the times #555555: the theme's pens (above) */
 /* (bub_pen, bub_ink: above, with text_white) */
 
-/* a colour's relative luminance (WCAG's), x 10000, from the VDI's 0..1000:
+/* a color's relative luminance (WCAG's), x 10000, from the VDI's 0..1000:
    a channel's curve at every 100, straight between */
 static long grey_lum(short v)
 {
@@ -1506,13 +1506,13 @@ static short reads_on_white(short p)
 	return (10000L + 500) * 10 >= (pen_lum(p) + 500) * 30;
 }
 
-/* the theme's roles for EChat (after planes): with 16 colours a role that
+/* the theme's roles for EChat (after planes): with 16 colors a role that
    must be read on white (the ticks) or carry white letters (the avatars)
    but whose pen is too light for it (3:1: a Falcon's dark cyan and dark
    yellow are 2.8 and 2.5, a TT's green 1.4) takes black, P_TEXT (the dark
-   grey reads under white letters, but a sender's name in it not on a
-   bubble's grey); the ticks keep their two marks, an avatar its letter
-   (5.2: never colour alone) */
+   gray reads under white letters, but a sender's name in it not on a
+   bubble's gray); the ticks keep their two marks, an avatar its letter
+   (5.2: never color alone) */
 void statbar_colours(short ground, short ink_pen) __attribute__((weak));
 
 static void echat_theme(void)
@@ -1520,7 +1520,7 @@ static void echat_theme(void)
 	short i;
 	theme_init(ncolors >= 16, echat_roles, P_END - P_BASE);
 	/* the status bar blue with white words (decided 16 Dec 2026), where common has statbar_colours
-	   (the patch in the notes; weak, so until then the bar keeps the family's grey) */
+	   (the patch in the notes; weak, so until then the bar keeps the family's gray) */
 	if (statbar_colours)
 		statbar_colours(colour ? pen[P_SEL] : -1, 0);
 	pane_pen = 0;
@@ -1528,7 +1528,7 @@ static void echat_theme(void)
 	bub_ink = 1;
 	if (!colour)
 		return;
-	if (ncolors >= 256 && planes == 8) {	/* (past 8 planes the pens are not set: the 16 colours' look) */
+	if (ncolors >= 256 && planes == 8) {	/* (past 8 planes the pens are not set: the 16 colors' look) */
 		pane_pen = pen[P_PANE];
 		bub_pen[0] = pen[P_THEIRS];
 		bub_pen[1] = pen[P_YOURS];
@@ -1542,7 +1542,7 @@ static void echat_theme(void)
 		pen[P_DAY]);
 }
 
-/* the six colours of the avatars and of a group's senders (5.1): the
+/* the six colors of the avatars and of a group's senders (5.1): the
    family's blue and the ticks' green among them */
 static short av_pen(unsigned short k)
 {
@@ -1550,8 +1550,8 @@ static short av_pen(unsigned short k)
 	return pen[r[k % 6]];
 }
 
-/* the selection bar: the family's one selection colour (theme.c, D42),
-   black in monochrome and four colours (theme's colour is 0 there) */
+/* the selection bar: the family's one selection color (theme.c, D42),
+   black in monochrome and four colors (theme's color is 0 there) */
 static short sel_pen(void)
 {
 	return colour ? pen[P_SEL] : 1;
@@ -1559,16 +1559,16 @@ static short sel_pen(void)
 
 static short accent(void)
 {
-	return ncolors >= 4 ? tos_pen[2] : 1;	/* red where we have colour, else black */
+	return ncolors >= 4 ? tos_pen[2] : 1;	/* red where we have color, else black */
 }
 
-/* code blocks in blue, as on claude.ai; four colours have no blue */
+/* code blocks in blue, as on claude.ai; four colors have no blue */
 static short code_colour(void)
 {
 	return ncolors >= 16 ? tos_pen[4] : ncolors >= 4 ? tos_pen[3] : 1;
 }
 
-/* inline code: red, the standard colours' nearest to claude.ai's
+/* inline code: red, the standard colors' nearest to claude.ai's
    burgundy, or underlined in black and white */
 static short inl_colour(void)
 {
@@ -1616,7 +1616,7 @@ static void blit_mask(unsigned short *m, short w, short h, short x, short y,
    transparent, from a one-bit mask made by the CPU and kept for the next
    of the same size: a VDI call each, as a box is, where the VDI's rounded
    box is a polygon of many. With s (n letters) and on TOS's own screen
-   (text_sys_form), the letters cut out of it, centred: the ground under
+   (text_sys_form), the letters cut out of it, centered: the ground under
    it shows through them (white letters on a white row, the blue's on the
    chosen row), the shape and its words one call; 1 then, else 0 (the
    caller draws the words) */
@@ -1771,13 +1771,13 @@ static void layout(void)
 
 	for (r = 0; r < SHOWN_MAX; r++)		/* the pane moves: all of it drawn */
 		shown[r].off = -1;
-	/* the rail: colour screens of 640 pixels or more, with two services on; none on monochrome and
+	/* the rail: color screens of 640 pixels or more, with two services on; none on monochrome and
 	   small screens, where the Service menu does its work */
 	rail_w = colour && ncolors >= 16 && ww >= 60 * cw && n_on() >= 2 ? RAIL_W : 0;
 	lstx = wx + rail_w;
 	wl = ww - rail_w;		/* the width the list and the chat share */
 
-	/* the list's rows two lines each (DESIGN 5.1); in colour an avatar
+	/* the list's rows two lines each (DESIGN 5.1); in color an avatar
 	   before them (draw_sidebar), the list that much wider */
 	lrow_h = 2 * ch + (ch >= 16 ? 6 : 3);
 	av = colour ? on_byte(lstx + lrow_h, lstx + cw) - on_byte(lstx + cw, lstx) : 0;
@@ -1868,9 +1868,9 @@ static PANEBAR *list_bar(void)
 	return &lbar;
 }
 
-/* grey words (DESIGN 5.1: times, service lines, the muted mark): the
-   family's P_DIM where the screen has 16 colours or more, else thinned
-   to a dark grey (text()'s fx 2) */
+/* gray words (DESIGN 5.1: times, service lines, the muted mark): the
+   family's P_DIM where the screen has 16 colors or more, else thinned
+   to a dark gray (text()'s fx 2) */
 static void grey_text(short x, short y, const char *s, short n)
 {
 	text(x, y, s, n, 2, 1);
@@ -1906,7 +1906,7 @@ static void tri(short x, short y, short down, short pen_)
 	}
 }
 
-/* the list's heading's words: white on the blue in colour, black on white in monochrome */
+/* the list's heading's words: white on the blue in color, black on white in monochrome */
 static void head_text(short x, short y, const char *s_, short n)
 {
 	if (colour)
@@ -1929,7 +1929,7 @@ static const char *list_head(void)
 }
 
 /* a tree's heading row (a category's or "direct messages"): a triangle, its name in bold, its
-   unread count on a badge while it is folded, on a grey band; y as an item's */
+   unread count on a badge while it is folded, on a gray band; y as an item's */
 static void draw_head_row(const ITEM *it, short x, short y, short lr)
 {
 	short y0 = y - 1, y1 = y + lrow_h - 3, ty = y0 + (y1 - y0 + 1 - ch) / 2, n = (short)strlen(it->label), k;
@@ -1949,7 +1949,7 @@ static void draw_head_row(const ITEM *it, short x, short y, short lr)
    bold and the time at the right, ClaudeST's diamond for a pinned chat
    before it; then the last message, the muted mark (the Atari's bell,
    0x0A) and the unread count. fg 0: the row is chosen, white on the
-   selection's colour; fast, on TOS's own screen in monochrome, black and
+   selection's color; fast, on TOS's own screen in monochrome, black and
    the row turned over after (ClaudeST's way, scr_xor) */
 static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 {
@@ -2011,7 +2011,7 @@ second:
 	if (!row_visible(y2, y2 + ch - 1))
 		return;
 	if (it->unread > 0) {
-		/* "(3)", bold; in colour the count alone on a badge (below) */
+		/* "(3)", bold; in color the count alone on a badge (below) */
 		u[0] = '(';
 		strcpy(put_num(u + 1, (u16)(it->unread > 9999 ? 9999 : it->unread)), ")");
 		un = strlen(u);
@@ -2040,7 +2040,7 @@ second:
 	}
 	if (un && colour) {
 		/* the unread count on a round badge (5.1, decided 16 Dec 2026):
-		   white on the family's blue (grey while muted); on the chosen
+		   white on the family's blue (gray while muted); on the chosen
 		   row, the blue's on white */
 		short bx = lr + 1 - bw, ground = !fg ? 0 : it->muted ? pen[P_DIM] : pen[P_SEL];
 		if (!blit_shape(bx, y2, bw, ch, ground, u, un))
@@ -2060,7 +2060,7 @@ static void draw_sidebar(void)
 
 	short i, y;
 	short x = sx, lr = lbar.r.x - 3, lmaxc = (lr + 1 - x) / cw;	/* the rows' right */
-	/* in colour a round avatar before each row (5.1, decided 16 Dec
+	/* in color a round avatar before each row (5.1, decided 16 Dec
 	   2026), its words after it */
 	short ad = lrow_h - 12, ax = lstx + 6, wx0 = colour ? on_byte(lstx + lrow_h, sx) : sx;
 
@@ -2068,7 +2068,7 @@ static void draw_sidebar(void)
 	   blanked first, the bar flashed as it scrolled. What the clip
 	   doesn't touch isn't given to the VDI (a row's redraw: the boxes
 	   beside the bar and the edge's line, each a call of TOS's for
-	   nothing). In colour the heading's row the family's blue (5.1,
+	   nothing). In color the heading's row the family's blue (5.1,
 	   decided 16 Dec 2026), across the bar's column: the same fills */
 	if (colour) {
 		fill_in(lstx, wy, lstx + sb_w - 1, wy + title_h - 1, pen[P_SEL]);
@@ -2082,7 +2082,7 @@ static void draw_sidebar(void)
 		line(lstx + sb_w, wy, lstx + sb_w, status_y - 1, 1);
 
 	/* the list's heading, on the title's row, where ClaudeST has its
-	   brand: white on the blue in colour */
+	   brand: white on the blue in color */
 	if (row_visible(wy, wy + title_h)) {
 		const char *hd = list_head();
 		short n = strlen(hd), right = 0, tw_ = 0;
@@ -2156,8 +2156,8 @@ static void draw_sidebar(void)
 					fill(box[0], box[1], box[2], box[3], sel_pen());
 				if (colour && row_visible(y + (lrow_h - ad) / 2 - 2, y + (lrow_h + ad) / 2 - 2)) {
 					/* the avatar: the chat's first letter, white on one
-					   of six colours by its id (the chosen row's white
-					   with a blue letter); never the colour alone, its
+					   of six colors by its id (the chosen row's white
+					   with a blue letter); never the color alone, its
 					   letter tells it (5.2) */
 					const char *c = it->id;
 					unsigned short hsh = 0;
@@ -2181,7 +2181,7 @@ static void draw_sidebar(void)
 				frame(box[0], box[1], box[2], box[3], 1);
 			}
 			/* an unread chat: a bar at its left edge (5.1), the
-			   family's blue (theme's selection colour), black in
+			   family's blue (theme's selection color), black in
 			   monochrome; white over a chosen row */
 			if (it->unread > 0)
 				fill(lstx + 1, y - 1, lstx + 3, y + lrow_h - 3, sel ? 0 : colour ? pen[P_SEL] : 1);
@@ -2213,7 +2213,7 @@ static void draw_sidebar(void)
 }
 
 /* the service rail (DESIGN 15, layout A): a square for each service that is on, its first letter in
-   white on the service's colour (never the colour alone), the active one in a heavy frame, its
+   white on the service's color (never the color alone), the active one in a heavy frame, its
    unread count on a red badge at the square's corner. Drawn under redraw's clip */
 static short sq_pen(short i)
 {
@@ -2221,7 +2221,7 @@ static short sq_pen(short i)
 }
 
 /* the rail's unread count: white on a red box with a black edge, at a square's corner (a round
-   badge's letters are cut out of it, so they'd be the square's colour) */
+   badge's letters are cut out of it, so they'd be the square's color) */
 static void rail_badge(short xr, short y, long n)
 {
 	char u[8];
@@ -2279,7 +2279,7 @@ static void draw_title(void)
 	const char *t = notice[0] ? notice : !cur_id[0] ? 0 : cur_group ? "group" : cur_channel ? "channel" : 0;
 	short tl = t ? strlen(t) : 0;
 
-	/* in colour the family's blue, the words white (5.1, decided 16 Dec
+	/* in color the family's blue, the words white (5.1, decided 16 Dec
 	   2026): as the list's heading */
 	fill(px, wy, px + pw - 1, wy + title_h, colour ? pen[P_SEL] : 0);
 	maxc -= badge;
@@ -2288,8 +2288,8 @@ static void draw_title(void)
 	if (n > maxc)
 		n = maxc;
 	text_bidi_on(tx, ty0, chat_title, n, 1, colour ? 0 : 1, 0, !colour);
-	/* a passing notice, else "group" or "channel", right-aligned in grey
-	   (in colour white, not bold): whole, or not at all */
+	/* a passing notice, else "group" or "channel", right-aligned in gray
+	   (in color white, not bold): whole, or not at all */
 	if (t && tl <= maxc - n - 1) {
 		if (colour)
 			text(title_xr - (tl + 1) * cw, ty0, t, tl, 0, 0);
@@ -2333,7 +2333,7 @@ static short msg_at(long off)
 
 static int id_cmp(const char *a, const char *b);
 
-/* a message's last line: its time at the right in grey (5.1), and yours
+/* a message's last line: its time at the right in gray (5.1), and yours
    ticked: \x08 (the Atari's check mark) sent, two read */
 static void draw_photo_row(short li, short y);
 static void ph_flush(void);
@@ -2356,10 +2356,10 @@ static void draw_time(short li, short y)
 	n = strlen(t);
 	if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16 && read && colour) {
 		/* read: the two ticks green (5.1, decided 16 Dec 2026), the
-		   time in the bubble's grey; sent's one tick as the time */
+		   time in the bubble's gray; sent's one tick as the time */
 		ink_text(msgs[m].bx2 - 7 - n * cw, y, t, n - 2);
 		text(msgs[m].bx2 - 7 - 2 * cw, y, t + n - 2, 2, 0, pen[P_TICK]);
-	} else if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16)	/* in its bubble, at the bottom right, its grey (bub_ink) */
+	} else if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16)	/* in its bubble, at the bottom right, its gray (bub_ink) */
 		ink_text(msgs[m].bx2 - 7 - n * cw, y, t, n);
 	else if (msgs[m].bx2 > msgs[m].bx1)
 		grey_text(msgs[m].bx2 - 7 - n * cw, y, t, n);
@@ -2399,7 +2399,7 @@ static u16 row_meta(short li)
 	return h ? h : 1;
 }
 
-/* a group's sender's colour (5.1): one of six by the name, the same name
+/* a group's sender's color (5.1): one of six by the name, the same name
    always the same; black where there are too few (and underlined) */
 static short sender_pen(const char *name, short n)
 {
@@ -2413,18 +2413,18 @@ static short sender_pen(const char *name, short n)
 
 /* a message's bubble (5.1, decided 15 and 16 Dec 2026), the part of it
    between the screen's lines ya and yb, from top to bot (the gaps' lines
-   hold its ends; a text row's are past them). In colour both sides'
-   filled grey with no edge (bub_pen: bubble_ground); with fewer colours
+   hold its ends; a text row's are past them). In color both sides'
+   filled gray with no edge (bub_pen: bubble_ground); with fewer colors
    white with a black edge rounded at its corners, and yours a 2-pixel
    shadow at the right and the bottom. No text is ever drawn over a
    pattern */
 /* a box of a bubble's: black and white as fill() does them (the CPU's
-   on TOS's own screen), a colour by the VDI with its attributes set once a
+   on TOS's own screen), a color by the VDI with its attributes set once a
    band (bubble_band: each fill() set them again, two more traps a box) */
 static short bf_pen;
 static void photo_size(const MSG *m, short *w, short *h);
 /* a photo's box in the band (bubble_band): its ground not filled under the
-   picture, which covers it (yours' grey, 260 pixels a row wasted) */
+   picture, which covers it (yours' gray, 260 pixels a row wasted) */
 static short hole_x1, hole_x2, hole_y1, hole_y2 = -1;
 
 static void bf_box(short x1, short y1, short x2, short y2, short pen)
@@ -2446,7 +2446,7 @@ static void bf_box(short x1, short y1, short x2, short y2, short pen)
 	vr_recfl(vh, p);
 }
 
-/* a bubble in colour (5.1, decided 16 Dec 2026): its ground alone, no
+/* a bubble in color (5.1, decided 16 Dec 2026): its ground alone, no
    edge, from top to bot, a pixel off each end of its first and last rows
    for its corners; around its photo's box (hole_*), which the photo
    covers. The rows ya..yb of it */
@@ -2668,7 +2668,7 @@ static short line_links(short li, short *ca, short *cb, short *nth, long *a, lon
 	return 0;
 }
 
-/* a line's links drawn over its words: underlined, blue where there is colour */
+/* a line's links drawn over its words: underlined, blue where there is color */
 static void draw_links(short li, short x, short y, short fx)
 {
 	short ca, cb, nth = 0;
@@ -2715,8 +2715,8 @@ static short link_click(short mx, short my)
 	return 0;
 }
 
-/* a row of the sponsored message's box (5.1): framed, on the light grey
-   of a photo's place (white with fewer colours), its words a column in;
+/* a row of the sponsored message's box (5.1): framed, on the light gray
+   of a photo's place (white with fewer colors), its words a column in;
    the box's first and last rows hold its top and bottom edges */
 static void draw_ad_row(short li, short y)
 {
@@ -2725,7 +2725,7 @@ static void draw_ad_row(short li, short y)
 	short first = li == 0 || lines[li - 1].role != 'S', last = li + 1 >= nlines || lines[li + 1].role != 'S';
 	short y1 = first ? y + ch / 2 : y, y2 = last ? y + ch / 2 : y + ch - 1, n = l->len, type = l->kind & L_TYPE;
 	if (ncolors >= 16 && y2 - (last ? 1 : 0) >= y1 + (first ? 1 : 0))
-		fill(x1 + 1, y1 + (first ? 1 : 0), x2 - 1, y2 - (last ? 1 : 0), tos_pen[8]);	/* light grey */
+		fill(x1 + 1, y1 + (first ? 1 : 0), x2 - 1, y2 - (last ? 1 : 0), tos_pen[8]);	/* light gray */
 	line(x1, y1, x1, y2, 1);
 	line(x2, y1, x2, y2, 1);
 	if (first)
@@ -2770,14 +2770,14 @@ static void draw_ad_row(short li, short y)
 		NF_LINE("ECHAT ad at %d %d\n", (x1 + x2) / 2, y + ch / 2);	/* ("Sponsored": the rigs' click) */
 }
 
-/* the row's ground already filled white with its neighbours' (draw_text):
+/* the row's ground already filled white with its neighbors' (draw_text):
    draw_row doesn't fill it again */
 static short row_filled;
 static short row_hgt;			/* the row's height (draw_text's: a gap's is a few pixels) */
 static unsigned char band_done[SHOWN_MAX], prefill[SHOWN_MAX];
 static short row_msg[SHOWN_MAX];		/* draw_text: each row's bubble's message (bubble_of), once a draw */
 static u16 row_meta_of[SHOWN_MAX];		/* and its row_meta, where row_how worked it out */
-static unsigned char row_meta_known[SHOWN_MAX];	/* draw_text drew the row's part of its bubble with its neighbours':
+static unsigned char row_meta_known[SHOWN_MAX];	/* draw_text drew the row's part of its bubble with its neighbors':
 						   a gap's, 1 the bubble above it, 2 the one below */
 
 /* row r of the chat (line li) at y: from column col on when it only grew,
@@ -2844,7 +2844,7 @@ static void draw_row_in(short r, short li, short y, short col)
 	}
 	if ((l->kind & L_TYPE) == L_HEADER) {
 		/* a group's sender, at the top of their run's first bubble
-		   (5.1): bold, in one of six colours by the name, underlined
+		   (5.1): bold, in one of six colors by the name, underlined
 		   where there are too few */
 		const char *name = tb + l->off + 2;
 		short n = l->len - 2, maxn = m >= 0 ? bub_cols : cols;
@@ -2861,8 +2861,8 @@ static void draw_row_in(short r, short li, short y, short col)
 		return;
 	}
 	if (l->kind & L_CENTRE) {
-		/* a day's heading, a service line: centred, in grey; with 256
-		   colours a day's heading white on a pill (decided 16 Dec 2026) */
+		/* a day's heading, a service line: centered, in gray; with 256
+		   colors a day's heading white on a pill (decided 16 Dec 2026) */
 		short n = l->len > cols ? cols : l->len, x0 = tx + (cols - n) / 2 * cw;
 		if (pane_pen && n > 0 && msg_at(l->off) < 0) {
 			blit_shape(x0 - cw, y, (n + 2) * cw, ch, pen[P_DAY], 0, 0);
@@ -2886,8 +2886,8 @@ static void draw_row_in(short r, short li, short y, short col)
 	if ((l->kind & L_TYPE) == L_GREY && ncolors >= 16 && !bidi_has_rtl(tb + l->off, l->len)) {
 		if (m >= 0 && l->len && tb[l->off] == '\x03') {
 			/* a reply's quoted line in its bubble: the arrow dark
-			   grey, the words in the bubble's grey (black with 16
-			   colours: 5.1, decided 16 Dec 2026) */
+			   gray, the words in the bubble's gray (black with 16
+			   colors: 5.1, decided 16 Dec 2026) */
 			text(x, y, tb + l->off, 1, 0, tos_pen[9]);
 			ink_text(x + cw, y, tb + l->off + 1, l->len - 1);
 		} else if (m >= 0)
@@ -3023,8 +3023,8 @@ static short row_how(short r, short li, short *col, short white)
 
 /* rows a to b - 1 filled white from y1 (the first's top, or above it) to
    the last's bottom, but for each row's part skx1..skx2 (draw_text: your
-   bubble's, its edge and grey drawn over all of it) and the rows white
-   already (a chat's messages come after "Loading...": in 256 colours
+   bubble's, its edge and gray drawn over all of it) and the rows white
+   already (a chat's messages come after "Loading...": in 256 colors
    under NVDI their bubbles' rows were filled white again, 16 ms of a
    stock Falcon's for a chat with a photo); runs of rows alike one fill
    (or two, beside the bubble) */
@@ -3106,14 +3106,14 @@ static void draw_text(short from_row)
 		/* (the system font's rows don't reach into each other, under
 		   NVDI too: a row that showed nothing is white, its ground not
 		   filled again; a chat's messages come after "Loading..." were
-		   60 ms of a stock Falcon's in 256 colours under NVDI with each
+		   60 ms of a stock Falcon's in 256 colors under NVDI with each
 		   row's ground filled) */
 		if (text_diff && whole)
 			how[r] = (unsigned char)row_how(r, li, &how_col[r], plan || cur_font_id == 1);
 	}
 	/* a bubble's rows drawn whole together: its sides and ground once for
 	   them all, not a row at a time (each a few of the VDI's fills: some
-	   40 ms of a stock Falcon's in 16 colours for a chat with a photo); a
+	   40 ms of a stock Falcon's in 16 colors for a chat with a photo); a
 	   bubble drawn whole with both its gaps, at once (bubble_whole). Rows
 	   whose ground isn't filled with the others' (plan) have theirs filled
 	   first, all of them, then the bubbles drawn */
@@ -3155,13 +3155,13 @@ static void draw_text(short from_row)
 		}
 		/* the white under the rows: in plan, one fill for each run of
 		   rows drawn whole; else each bubble's rows' (and their gaps').
-		   Not under your bubble's rows in colour, whose edge and grey
-		   cover them, and its photo's box the hole in the grey (a
+		   Not under your bubble's rows in color, whose edge and gray
+		   cover them, and its photo's box the hole in the gray (a
 		   68030's fills are TOS's, each pixel the blitter's: there it
-		   was filled twice, white then grey). On TOS's own screen a tall
+		   was filled twice, white then gray). On TOS's own screen a tall
 		   one only, four rows or more: a fill more for a short one cost
 		   more than its white (a page of a pen pal's letters, 2 ms more
-		   of a stock Falcon's in 16 colours); NVDI's fills cost their
+		   of a stock Falcon's in 16 colors); NVDI's fills cost their
 		   pixels alone */
 		for (r = 0; r < SHOWN_MAX; r++) {
 			skx2[r] = -1;
@@ -3318,7 +3318,7 @@ static short blit_scroll(short n)
 		moved = orows - k;
 		/* (not the rows at the end that showed nothing, whose places are
 		   drawn anyway: a fill is half a move's time; a photo sent's rows
-		   were 70 ms of a stock Falcon's in 16 colours, its scroll 21) */
+		   were 70 ms of a stock Falcon's in 16 colors, its scroll 21) */
 		if (scroll_diff && orows <= SHOWN_MAX)
 			while (moved > 0 && shown[k + moved - 1].off == -2)
 				moved--;
@@ -3618,9 +3618,9 @@ static void draw_input(void)
 	if (send_y0 < y1)
 		send_y0 = y1;
 	{
-		/* in colour, while there is something to send, the family's
+		/* in color, while there is something to send, the family's
 		   blue with the word white (decided 16 Dec 2026): a box where
-		   the frame was; greyed as ever while there isn't */
+		   the frame was; grayed as ever while there isn't */
 		short can = inlen && cur_id[0] && !cur_readonly, blue = can && colour;
 		if (blue)
 			fill(send_x0, send_y0, send_x1, send_y1, pen[P_SEL]);
@@ -3631,7 +3631,7 @@ static void draw_input(void)
 	}
 	text(tx0, tyy, prompt, pl, cur_id[0] && cur_readonly ? 2 : 1, 1);
 	if (inlen == 0 || (cur_id[0] && cur_readonly)) {
-		/* a channel the account only reads: its words in grey, no cursor */
+		/* a channel the account only reads: its words in gray, no cursor */
 		const char *ph = !cur_id[0] ? "Pick a chat on the left" : cur_readonly ? "Only the channel's admins can post." :
 				 "Write a message...";
 		short n = strlen(ph);
@@ -3672,7 +3672,7 @@ static short rc_intersect(const short *a, short *b)
 	return x2 > x1 && y2 > y1;
 }
 
-/* redraw the parts in mask that intersect area, honouring the rect list */
+/* redraw the parts in mask that intersect area, honoring the rect list */
 static short tip_covers(short x, short y, short w, short h);
 static void hide_tip(void);
 
@@ -3987,7 +3987,7 @@ static char dm_fold[ECHAT_SLOTS];	/* a service's direct messages folded */
 static char gfold[MAXGD];		/* a guild's channels without a category folded */
 
 /* a row the list doesn't show now: another service's; in a service with servers another guild's,
-   or one of a folded group (direct messages, a category, a guild's uncategorised) */
+   or one of a folded group (direct messages, a category, a guild's uncategorized) */
 static short hidden_row(const ITEM *a)
 {
 	if (a->svc != act_svc)
@@ -4043,7 +4043,7 @@ static short items_grow(short n)
 
 /* the rows in order, the rows shown first and their headings among them (DESIGN 15): the old
    headings taken out, the rows sorted, and for the active service with servers a heading made for
-   each group of its rows (direct messages, a guild's uncategorised, each category: its name, its
+   each group of its rows (direct messages, a guild's uncategorized, each category: its name, its
    unread count) and put in its place by one pass from the end. nvis rows are the list's */
 static void order_items(void)
 {
@@ -4551,13 +4551,13 @@ static short find_msg(const char *id)
 
 /* ---- photos in the chat (DESIGN 3.5, 5.1): each in a box of its own
    rows, a one-pixel frame, at most 240 pixels wide (half as high where
-   the pixels are twice as tall: ST medium's 240 x 90); a grey ground until
+   the pixels are twice as tall: ST medium's 240 x 90); a gray ground until
    its bytes come. Asked for (get_photo, the 'm' size) when its box is
    drawn, not for every photo of the history; decoded once at the size
    shown (common's pic.c: TJpgDec at 1/2, 1/4 or 1/8 where it can) and
    made into the screen's own form as the media library's window makes its
    pictures (libgem.c's lp_make: dithered to the pens and blitted a pen at
-   a time, or the true colour screen's format); a cache of 8 (DESIGN's
+   a time, or the true color screen's format); a cache of 8 (DESIGN's
    memory table), let go when the chat is left ---- */
 
 #define PH_N 8
@@ -4705,7 +4705,7 @@ static short v_win, v_wx, v_ww;	/* (the viewer's: below) */
    its form's rows start that many pixels into their first word, so the
    VDI's copy to the screen moves whole words, no shift (NVDI's copy with
    one was some 50 ms of a stock Falcon's for the viewer's 429 x 321 in 256
-   colours). 0 where the planes aren't the screen's words (true colour);
+   colors). 0 where the planes aren't the screen's words (true color);
    a window moved after shifts again. Not the chat's photos: a word more
    a row of each (their boxes start off the group) left a 4 MB Falcon under
    NVDI too little in one piece for the viewer's 429 x 321 */
@@ -4717,7 +4717,7 @@ static short ph_sx(const char *id, short w)
 }
 
 /* the decoded picture into the photo's form, the screen's own: in true
-   colour each pixel in its format (scrfmt.c, as libgem.c's lp_make); with
+   color each pixel in its format (scrfmt.c, as libgem.c's lp_make); with
    a palette dithered to the screen's registers (scrpens.c) and written
    into the planes, 16 pixels a word, then into the screen's form by the
    VDI (vr_trnfm, once): no pass a pen */
@@ -4743,7 +4743,7 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 	e = ph_entry(id);		/* still wanted? */
 	/* with a palette every word of the form is written (vr_trnfm, a band
 	   at a time, the rows' last pixels 0): no clearing first, which was
-	   17 ms of a stock Falcon's for the viewer's 572 x 429 in 256 colours */
+	   17 ms of a stock Falcon's for the viewer's 572 x 429 in 256 colors */
 	if (!e || e->w != w || e->h != h || !(e->form = planes <= 8 ? malloc((size_t)n) : calloc(1, (size_t)n)))
 		return 0;
 	e->wpl = wpl;
@@ -4863,7 +4863,7 @@ static void ph_take(short sv, const ECN_EVENT *ev)
 	if (!ev->data || ev->len <= 0 || !(e->jpg = malloc((size_t)ev->len))) {
 		char why[sizeof(ev->text)];
 		e->st = PH_FAILED;
-		/* why, as a passing notice (DESIGN 5.1's Notices); its box grey,
+		/* why, as a passing notice (DESIGN 5.1's Notices); its box gray,
 		   crossed */
 		to_atari(ev->data ? "Not enough memory for the photo" : ev->text[0] ? ev->text : "The photo didn't come",
 			 why, sizeof(why), 0);
@@ -4993,12 +4993,12 @@ static void ph_ovl_load(void)
 		set_status(was);
 }
 
-/* the screen's colours by register (common's scrpens.c, EPDF's way): the
+/* the screen's colors by register (common's scrpens.c, EPDF's way): the
    dither's pens are then the registers, written straight into the planes.
    Made once and kept (its table of nearest pens with it: NEAR.DAT through
    PIC.OVL between starts). In turns of their own, no service stepped in
    them (ph_quiet): the registers read (scr_pens, 256 vq_color and their
-   divisions: some 45 ms of a stock Falcon's in 256 colours under NVDI),
+   divisions: some 45 ms of a stock Falcon's in 256 colors under NVDI),
    then the palette made (pic_pal_init: 20 ms); together, after a
    packet's work, they were a 95 ms turn. 1 once made */
 static unsigned long svc_ms;	/* this turn's services' step took (ui_turn) */
@@ -5012,7 +5012,7 @@ static short ph_pal_ready(void)
 		return 1;
 	/* (16 pens or fewer too: the palette's table of nearest pens cleared,
 	   32 KB, and a call sealed by the services in the same turn were
-	   55 ms of a stock Falcon's in 16 colours) */
+	   55 ms of a stock Falcon's in 16 colors) */
 	ph_quiet = 1;	/* (the next turn's step without the services' before it) */
 	if (stage == 0 || svc_ms >= 5) {
 		stage = stage ? stage : 1;	/* (this turn stepped them: nothing more in it) */
@@ -5280,7 +5280,7 @@ static void ph_job(void *arg)
 	} else if (ph_in.id[0] == 'v') {
 		p = ph_viewer_decode(&w, &h, &pens, &after, &why);
 		if (p && (w != v_ph.w || h != v_ph.h)) {
-			v_ph.w = w;	/* (ph_make's check, the viewer's centring) */
+			v_ph.w = w;	/* (ph_make's check, the viewer's centering) */
 			v_ph.h = h;
 		}
 	} else
@@ -5476,7 +5476,7 @@ static short v_draw_due;		/* its picture made: drawn in the next turn (viewer_dr
 /* the AES's first WM_REDRAW for the viewer as it opened, all of it drawn
    in the open's own turn since (viewer_open): left, as EMail's
    win_skip_open_redraw. The whole window filled white in a turn of its
-   own was 65 ms of a stock Falcon's in 16 colours with a service's step
+   own was 65 ms of a stock Falcon's in 16 colors with a service's step
    after it, 80 in 256 under NVDI. TOS's AES sends it a turn or two after
    the open: it is left until a key or a click comes (what could show
    something over the viewer) or half a second has gone (ui_turn) */
@@ -5693,7 +5693,7 @@ static void viewer_ready(short ok)
 	ph_quiet = 1;		/* (that turn without the services' step) */
 }
 
-/* the viewer's area (x, y, w, h) drawn: the picture centred on white,
+/* the viewer's area (x, y, w, h) drawn: the picture centered on white,
    until it comes the chat's size of it, or "Loading..." */
 static void viewer_redraw(short ax, short ay, short aw, short ah)
 {
@@ -5736,7 +5736,7 @@ static void viewer_redraw(short ax, short ay, short aw, short ah)
 				short cy2 = y + p->h - 1 < clip[3] ? y + p->h - 1 : clip[3];
 				/* white only around the picture, which covers the rest:
 				   the whole area filled first was 50 ms of a stock
-				   Falcon's in 256 colours under NVDI for the viewer's
+				   Falcon's in 256 colors under NVDI for the viewer's
 				   572 x 429 */
 				if (cx1 > cx2 || cy1 > cy2)
 					fill(clip[0], clip[1], clip[2], clip[3], 0);
@@ -5807,7 +5807,7 @@ static void viewer_redraw_but(const short *a, const short *b)
 /* the picture come: what changes drawn, not the whole window (the white
    round it stays): the picture's box, and where the chat's size of it and
    "Loading..." were. The window drawn whole by the AES's redraw for it
-   filled the white again, 85 ms of a stock Falcon's in 256 colours under
+   filled the white again, 85 ms of a stock Falcon's in 256 colors under
    NVDI, the picture's copy some half of it */
 static void viewer_draw_new(void)
 {
@@ -6106,7 +6106,7 @@ static void send_photo_file(void)
 	dirty |= D_INPUT;
 }
 
-/* File's items greyed as they can't be done now */
+/* File's items grayed as they can't be done now */
 static void file_menu_update(void)
 {
 	short o = mbar_object(&mb, C_SENDPH);
@@ -6123,25 +6123,25 @@ static void file_menu_update(void)
 /* a photo's box drawn in one piece rather than a row at a time (each
    row a fill or a copy of its own, each of which waits on a Falcon's
    blitter): draw_photo_row, while draw_text lets it (ph_defer), keeps its
-   sides and its picture's or grey's part pending, the next row of the
+   sides and its picture's or gray's part pending, the next row of the
    same box adds to them, and ph_flush draws them, at draw_text's end or
    before anything else needs them drawn. The same pixels either way */
 static struct {
 	short on;
 	short x, w, y1, y2;		/* the sides: x and x + w + 1, from y1 to y2 */
 	short iy1, iy2;			/* the inside's rows, -1: none yet */
-	PHOTO *p;			/* its picture (top: the picture's first row), else 0: grey */
+	PHOTO *p;			/* its picture (top: the picture's first row), else 0: gray */
 	short top, h, cx1, cx2;
-	short lab;			/* grey: its label (photo_label: 1 loading, 2 not loaded) */
+	short lab;			/* gray: its label (photo_label: 1 loading, 2 not loaded) */
 } ph_pend;
-static short ph_lab;			/* draw_photo_row: the label of the grey it adds (ph_add) */
+static short ph_lab;			/* draw_photo_row: the label of the gray it adds (ph_add) */
 
 /* the words in a photo's box with no picture in it yet (5.1, decided 16
    Dec 2026): "Loading the photo...", or "Loading..." in a narrower box,
    nothing in one narrower still; "Photo not loaded" once it failed or
-   was stopped (lab 2), else nothing. Centred, dark grey on the light
-   grey, black in mono on a white piece of the dots (no text over a
-   pattern). Drawn with the box's grey, where its rows are drawn: only
+   was stopped (lab 2), else nothing. Centered, dark gray on the light
+   gray, black in mono on a white piece of the dots (no text over a
+   pattern). Drawn with the box's gray, where its rows are drawn: only
    when the box is drawn */
 static short photo_label(short x, short w, short top, short h, short iy1, short iy2, short lab)
 {
@@ -6194,14 +6194,14 @@ static void ph_flush(void)
 		pxy[7] = ph_pend.iy2;
 		vro_cpyfm(vh, 3, pxy, &src, &dst);	/* S_ONLY */
 	} else if (ncolors >= 16)
-		fill(ph_pend.x + 1, ph_pend.iy1, ph_pend.x + ph_pend.w, ph_pend.iy2, tos_pen[8]);	/* light grey */
+		fill(ph_pend.x + 1, ph_pend.iy1, ph_pend.x + ph_pend.w, ph_pend.iy2, tos_pen[8]);	/* light gray */
 	else {
 		short pxy[4];
 		pxy[0] = ph_pend.x + 1;
 		pxy[1] = ph_pend.iy1;
 		pxy[2] = ph_pend.x + ph_pend.w;
 		pxy[3] = ph_pend.iy2;
-		vsf_interior(vh, 2);	/* a grey of dots */
+		vsf_interior(vh, 2);	/* a gray of dots */
 		vsf_style(vh, 4);
 		vsf_color(vh, 1);
 		vr_recfl(vh, pxy);
@@ -6214,7 +6214,7 @@ static void ph_flush(void)
 }
 
 /* this row's part of the box (sides y1..y2, inside iy1..iy2, -1 none;
-   picture p or grey): added to what is pending where it goes on from it,
+   picture p or gray): added to what is pending where it goes on from it,
    else what is pending drawn first */
 static void ph_add(short x, short w, short y1, short y2, short iy1, short iy2, PHOTO *p, short top, short h,
 		   short cx1, short cx2)
@@ -6247,7 +6247,7 @@ static void ph_add(short x, short w, short y1, short y2, short iy1, short iy2, P
 }
 
 /* a row of a photo's box (line li at y): its frame's part, and the
-   picture's rows there, or the grey ground until it comes. The VDI's
+   picture's rows there, or the gray ground until it comes. The VDI's
    copy isn't clipped: cut to the clip here */
 static void draw_photo_row(short li, short y)
 {
@@ -6292,7 +6292,7 @@ static void draw_photo_row(short li, short y)
 		if ((t = ph_find(tid, 0, 0, 0)) != 0 && (!ph_busy || strcmp(ph_in.id, tid)))
 			ph_drop(t);	/* the photo came: its thumbnail not needed */
 	} else if (p->st != PH_FAILED && msgs[m].thumb) {
-		/* grey until it comes: the thumbnail, enlarged and blurred (3.5) */
+		/* gray until it comes: the thumbnail, enlarged and blurred (3.5) */
 		char tid[ECN_ID + 2];
 		PHOTO *t;
 		tid[0] = 't';
@@ -6376,14 +6376,14 @@ static void draw_photo_row(short li, short y)
 				top + 1 + h / 2);
 		}
 	} else if (ncolors >= 16)
-		fill(x + 1, iy1, x + w, iy2, tos_pen[8]);	/* light grey */
+		fill(x + 1, iy1, x + w, iy2, tos_pen[8]);	/* light gray */
 	else {
 		short pxy[4];
 		pxy[0] = x + 1;
 		pxy[1] = iy1;
 		pxy[2] = x + w;
 		pxy[3] = iy2;
-		vsf_interior(vh, 2);	/* a grey of dots */
+		vsf_interior(vh, 2);	/* a gray of dots */
 		vsf_style(vh, 4);
 		vsf_color(vh, 1);
 		vr_recfl(vh, pxy);
@@ -6630,13 +6630,13 @@ static void bubbles_lay(void)
 }
 
 /* the open chat's text made again from its messages (5.1): a day's
-   heading centred where the day changes, a group's sender over their run,
+   heading centered where the day changes, a group's sender over their run,
    a reply's quoted line, a photo's place, the words; then wrapped. The
    message at the top stays at the top, or the end stays in view */
 static void render_pane(void)
 {
 	short i, k, follow = at_bottom() && !newer_wait, top_m = -1, lastrun = -1, screen_top = top_line - pending_scroll;
-	short was_loading = loading_shown, into = 0, gap = 0, l, prev = 0;	/* prev: 1 a bubble, 2 a centred line */
+	short was_loading = loading_shown, into = 0, gap = 0, l, prev = 0;	/* prev: 1 a bubble, 2 a centered line */
 	char top_id[ECN_ID], mk[3];
 	long lastday = -0x7fffffffL, d;
 
@@ -6718,7 +6718,7 @@ static void render_pane(void)
 			lastrun = -1;
 			prev = 2;
 		}
-		if (m->flags & ECN_MSG_SERVICE) {	/* "Avi joined": centred, grey */
+		if (m->flags & ECN_MSG_SERVICE) {	/* "Avi joined": centered, gray */
 			const char *t = m->text ? m->text : "";
 			gap_para(prev == 1 ? 10 : 4);
 			m->beg = tlen;
@@ -8045,7 +8045,7 @@ static void svc_keys_load(short i)
 	NF_LINE("ECHAT api %s\n", echat_api_isset(i) ? "set" : "not set");
 }
 
-/* the screen's pens for a Gateway asked for pens (net.h's palette): the registers' colours, by register (common's
+/* the screen's pens for a Gateway asked for pens (net.h's palette): the registers' colors, by register (common's
    scrpens.c, as the dither takes them), 0 past 8 planes. rgb has room for 256 */
 static int ui_palette(unsigned char *rgb, int max)
 {
@@ -8066,7 +8066,7 @@ static void svc_pictures_set(short i)
 	if (cpu < 20 && planes <= 8) {
 		echat_set(i, "picture", "pens");
 		snprintf(b, sizeof(b), "%d", 1 << planes);
-		echat_set(i, "colours", b);
+		echat_set(i, "colors", b);
 	} else
 		echat_set(i, "picture", "jpeg");
 	snprintf(b, sizeof(b), "%dx%d", scr_w, scr_h);
@@ -9604,7 +9604,7 @@ static void chat_set(short i, short what)
 
 /* the right-click menu on a chat (DESIGN 5.2): Open, the double-click's
    action, first; Mark as read; Mute (Unmute) and Pin to top (Unpin),
-   greyed while the service has no set_chat */
+   grayed while the service has no set_chat */
 static void context_menu(short i, short x, short y)
 {
 	static const char *chat_menu[6];
@@ -9624,12 +9624,12 @@ static void context_menu(short i, short x, short y)
 	chat_menu[0] = "Open";
 	chat_menu[1] = "Mark as read";
 	/* Mute and Pin to top ticked as the chat is, as the Chat menu has
-	   them (D14); greyed while its service can't, the tick kept
-	   (popup.c's "~\x08": greyed and ticked, as the menu bar shows it) */
+	   them (D14); grayed while its service can't, the tick kept
+	   (popup.c's "~\x08": grayed and ticked, as the menu bar shows it) */
 	chat_menu[2] = items[i].muted ? (can ? "\x08" "Mute" : "~\x08" "Mute") : can ? "Mute" : "~Mute";
 	chat_menu[3] = items[i].pinned ? (can ? "\x08" "Pin to top" : "~\x08" "Pin to top") :
 		       can ? "Pin to top" : "~Pin to top";
-	/* Delete chat..., and Leave... where it is a group or a channel (DESIGN 5.2): greyed while
+	/* Delete chat..., and Leave... where it is a group or a channel (DESIGN 5.2): grayed while
 	   the service can't; a supergroup or channel is left to be deleted */
 	chat_menu[4] = !can_del ? "~Delete chat..." : items[i].channel || items[i].sup ? "Leave and delete..." : "Delete chat...";
 	chat_menu[5] = !can_lv ? "~Leave..." : items[i].channel ? "Leave channel..." : "Leave group...";
@@ -9654,7 +9654,7 @@ static void context_menu(short i, short x, short y)
 }
 
 /* the Chat menu's Mute and Pin to top: ticked as the open chat is,
-   greyed without one or while its service has no set_chat */
+   grayed without one or while its service has no set_chat */
 static void chat_menu_update(void)
 {
 	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
@@ -9865,7 +9865,7 @@ static void find_dialog(void)
 	got = find_run(&hooks, &pick);
 	dirty |= D_ALL;
 	if (!got) {
-		NF_LINE("ECHAT find cancelled\n");
+		NF_LINE("ECHAT find canceled\n");
 		return;
 	}
 	NF_LINE("ECHAT find pick %s %s\n", pick.id, pick.mine ? "mine" : "found");
@@ -9962,7 +9962,7 @@ static void chat_delete(short i)
 		go = alert(2, "[2][Delete the chat %s?|You leave the group, and its|messages go from your account.][Delete|Cancel]", nm) == 1;
 	}
 	if (!go) {
-		NF_LINE("ECHAT delete cancelled\n");
+		NF_LINE("ECHAT delete canceled\n");
 		return;
 	}
 	if (net->delete_chat(svc[it->svc].acct, it->id, both) == ECN_OK) {
@@ -9988,7 +9988,7 @@ static void chat_leave(short i)
 	else
 		go = alert(2, "[2][Leave the group %s?|You stop getting its messages.|You can join it again|if it lets you.][Leave|Cancel]", nm) == 1;
 	if (!go) {
-		NF_LINE("ECHAT leave cancelled\n");
+		NF_LINE("ECHAT leave canceled\n");
 		return;
 	}
 	if (net->leave(svc[it->svc].acct, it->id) == ECN_OK) {
@@ -10576,7 +10576,7 @@ static void move_cursor(short d)
  * the guidelines, 6.1; ClaudeST's use of it): the list of pages at the
  * left, Cancel and OK at the bottom right. Services first: a tick for each
  * service this build has, its own line under it; then a page for each,
- * with its connection: Direct, or through the Gateway (greyed until phase
+ * with its connection: Direct, or through the Gateway (grayed until phase
  * 1b), and the DSP for the key exchange. OK starts or stops what changed */
 static short sd_on[NSVC], sd_dsp[NSVC], sd_way[NSVC], sd_page;
 /* the page Settings opens at (Account..., the pair's alert: the service's), then 0 */
@@ -10913,7 +10913,7 @@ static void svc_sign_out(short i)
 				  net->title) != 1 :
 	    alert(2, "[2][Sign out of %s?|This Atari's keys and cache|for it are wiped: signing in|again needs a new code.][Sign out|Cancel]",
 		  net->title) != 1) {
-		NF_LINE("ECHAT sign out cancelled\n");
+		NF_LINE("ECHAT sign out canceled\n");
 		return;
 	}
 	if (net->sign_out(svc[i].acct) != ECN_OK) {
@@ -10967,7 +10967,7 @@ static void account_open(void)
 
 /* what the services are doing stopped (DESIGN 5.2: Esc and Undo): each
    one's stop() (its photos' downloads dropped), the photo being decoded
-   stopped; the photos asked for stay grey until the chat is opened again */
+   stopped; the photos asked for stay gray until the chat is opened again */
 static void stop_work(void)
 {
 	short i;
@@ -11621,7 +11621,7 @@ static void ui_turn(unsigned long timer)
 	if (v_skip_redraw && ((ev.which & (MU_KEYBD | MU_BUTTON)) || pf_ms() - v_skip_at > 500))
 		v_skip_redraw = 0;	/* (the viewer's open's redraw drawn after all) */
 	if ((ev.which & MU_TIMER) && !about_ready && net_started && !dirty && ticks - last_user > 75) {
-		/* the About box's 256-colour icon map, made while idle
+		/* the About box's 256-color icon map, made while idle
 		   (common a769b86): its first opening finds it made. Not
 		   on the first timer event, which is still the start's (20
 		   ms slower on Falcon-4:256 with NVDI), nor soon after a key
@@ -11638,7 +11638,7 @@ static void ui_turn(unsigned long timer)
 		config_due = 0;	/* the send folder kept (send_photo) */
 		save_config();
 	} else if ((ev.which & MU_TIMER) && about_ready && !pens_found && !dirty && ticks - last_user > 75) {
-		/* the ribbon's pens (common's progbar_pens_step): on 256 colours
+		/* the ribbon's pens (common's progbar_pens_step): on 256 colors
 		   every pen asked of the VDI, 30 ms of a stock Falcon's under
 		   NVDI and 256 vq_color calls. 16 pens an idle turn (some 2 ms),
 		   after the About box's map, so that neither the start nor the
@@ -11750,7 +11750,7 @@ static void ui_turn(unsigned long timer)
 				update_slider();
 				/* (never with a photo's slice, held the last turn
 				   or not: the two were 65 ms of a stock Falcon's in
-				   256 colours under NVDI as a sent photo's came) */
+				   256 colors under NVDI as a sent photo's came) */
 				ph_hold = 2;
 			}
 		}
@@ -11835,7 +11835,7 @@ int app_main(void)
 	svc_menu_tick();
 	nf_menu_at(C_ACCOUNT, "account");
 	{
-		chat_menu_update();	/* no chat open: Mute and Pin to top greyed */
+		chat_menu_update();	/* no chat open: Mute and Pin to top grayed */
 		file_menu_update();
 	}
 	menu_bar(mb.tree, 1);
@@ -11976,11 +11976,11 @@ int app_main(void)
 	theme_exit();
 	if (ph_pal_made) {
 		if (ph_ovl >= 0)
-			pic_ovl_near_save(&ph_pal, ph_near, ph_key);	/* its table, if it learnt more */
+			pic_ovl_near_save(&ph_pal, ph_near, ph_key);	/* its table, if it learned more */
 		pic_ovl_unload();
 		pic_pal_free(&ph_pal);
 	}
-	quit_step("colours, menu bar and AV given back");
+	quit_step("colors, menu bar and AV given back");
 	v_clsvwk(vh);
 	quit_step("VDI given back");
 	Mfree(tb);

@@ -323,12 +323,12 @@ static int in_list(const char *v, const char *list)	/* v is one of the words of 
 }
 
 /* HELLO's caps (GATEWAY-PROTOCOL 3.3) from the program's settings for this network: machine (st ste tt falcon ct60 other),
-   picture (pens or jpeg), colours (the pens' count), maxpic (WxH), lang. Pictures as pens only when the host can give
-   the screen's pens (net.h's palette) and they are 2, 4, 16 or 256, and the colours setting, where there is one, says
+   picture (pens or jpeg), colors (the pens' count), maxpic (WxH), lang. Pictures as pens only when the host can give
+   the screen's pens (net.h's palette) and they are 2, 4, 16 or 256, and the colors setting, where there is one, says
    so too; else jpeg, and the log says why */
 static void make_caps(ECN *n, char *out, int cap)
 {
-	const char *m = setting(n, "machine"), *pic = setting(n, "picture"), *col = setting(n, "colours"), *lang = setting(n, "lang");
+	const char *m = setting(n, "machine"), *pic = setting(n, "picture"), *col = setting(n, "colors"), *lang = setting(n, "lang");
 	char c[16], l[12];
 	n->pens = 0;
 	n->nopens = 0;
@@ -337,14 +337,14 @@ static void make_caps(ECN *n, char *out, int cap)
 		if (k != 2 && k != 4 && k != 16 && k != 256)
 			dlog(n, "pictures: no palette from the host, asking for jpeg");
 		else if (col[0] && gw_num(col) != k)
-			dlog(n, "pictures: the colours setting is not the screen's, asking for jpeg");
+			dlog(n, "pictures: the colors setting is not the screen's, asking for jpeg");
 		else
 			n->pens = 1, n->pens_n = k;
 	}
 	n->pal_state = PAL_NONE;
 	c[0] = 0;
 	if (n->pens)
-		snprintf(c, sizeof c, "colours=%d;", n->pens_n);
+		snprintf(c, sizeof c, "colors=%d;", n->pens_n);
 	l[0] = 0;
 	if (lang[0] >= 'a' && lang[0] <= 'z' && lang[1] >= 'a' && lang[1] <= 'z' && !lang[2])
 		snprintf(l, sizeof l, "lang=%s;", lang);
@@ -989,7 +989,7 @@ static void pump_out(ECN *n)
 	}
 }
 
-/* a sum of the colours (rotate and xor: no multiply on a 68000) */
+/* a sum of the colors (rotate and xor: no multiply on a 68000) */
 static unsigned long pal_sum(const unsigned char *p, int len)
 {
 	unsigned long s = 0x811c9dc5UL;
@@ -1010,7 +1010,7 @@ static int pic_wanted(const ECN *n)
 
 /* picture=pens: the screen's pens to the Gateway (PAL <n> <hex>): after OK, after K need, and when a picture is asked for
    and the host's pens are not the ones last sent (a palette the user set; protocol 8.3). The host gives them, the line is
-   written straight into the output (the colours are read into its far end, which is free: nothing else waits there).
+   written straight into the output (the colors are read into its far end, which is free: nothing else waits there).
    A change in their number (a new resolution) is a new HELLO */
 static void pal_run(ECN *n)
 {
@@ -1033,7 +1033,7 @@ static void pal_run(ECN *n)
 	if (n->pal_state == PAL_OK) {
 		if (sum == n->palsum)
 			return;
-		dlog(n, "pictures: the screen's colours changed, sending the pens again");
+		dlog(n, "pictures: the screen's colors changed, sending the pens again");
 	}
 	n->palsum = sum;
 	o = n->tx;

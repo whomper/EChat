@@ -157,7 +157,7 @@ static int opened(TG_LINK *l)
 		return 1;
 	l->sock = l->h->open(l->host, l->port);
 	if (l->sock < 0)
-		return fail(l, "Telegram's data centre doesn't answer"), 0;
+		return fail(l, "Telegram's data center doesn't answer"), 0;
 	l->started = 0;
 	l->t_last = l->t_open = l->t_expect = l->h->ms();
 	l->probed = l->probe_due = 0;
@@ -447,7 +447,7 @@ int tg_link_step(TG_LINK *l)
 			return 0;
 		}
 		return fail(l, l->in_n || l->t_expect != l->t_open ? "Telegram doesn't answer" :
-			    "Telegram's data centre doesn't answer");
+			    "Telegram's data center doesn't answer");
 	}
 	return 0;
 }

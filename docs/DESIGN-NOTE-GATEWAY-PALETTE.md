@@ -9,7 +9,7 @@ Nothing else in `net.h` changes.
 1. **`ECN_HOST.palette`**, one new member at the end of the host table:
 
    ```c
-   /* the screen's pens, as the program shows pictures: n colours (R G B, 0-255, by hardware
+   /* the screen's pens, as the program shows pictures: n colors (R G B, 0-255, by hardware
       register: common's scrpens.c order) into rgb, at most max of them; returns n, or 0 when
       there is none. NULL: the host has none (a network that wants pens then has none to ask for) */
    int (*palette)(unsigned char *rgb, int max);
@@ -22,7 +22,7 @@ Nothing else in `net.h` changes.
 ## Why
 
 An ST or STE cannot decode a JPEG in any useful time, so the Gateway makes the picture as pens for the
-screen (protocol 8.3). The Gateway has to be told the screen's colours (`PAL`), and the program must be told
+screen (protocol 8.3). The Gateway has to be told the screen's colors (`PAL`), and the program must be told
 that what came is pens, so the core's photo path does not hand it to the JPEG decoder. `net.h` is the
 only thing the core and an adapter share, so both need a name in it. A host call (not an `ECN_NET` call) because
 the screen's pens are the program's, not the network's: the same reason `file_read` is in the host.
@@ -44,15 +44,15 @@ the screen's pens are the program's, not the network's: the same reason `file_re
 - 4 bytes a host table (4 tables: 16 bytes of data), no code in `net.h`.
 - The adapter keeps the palette's CRC (8 characters) and two flags: about 16 bytes of its account. The palette
   itself is asked of the host when it is sent and not kept (at most 768 bytes on the stack of one call, with 256
-  colours; 48 with 16).
+  colors; 48 with 16).
 - The core's pens path allocates what the JPEG path did (the pens, one byte a pixel, then the form) and skips the
   decode: less work, not more. With `picture=jpeg` (a Falcon, a TT, every machine that decodes) nothing runs.
 
 ## Back-compatibility
 
-- `ECN_HOST` is initialised positionally in the program and the hosts of the tests; a member added at the end is
-  zero in an initialiser that does not name it, so **Telegram's and Discord's adapters, and the hosts of their
-  tests, behave unchanged**. (`-Wextra` still warns about a short positional initialiser, so each of the six hosts
+- `ECN_HOST` is initialized positionally in the program and the hosts of the tests; a member added at the end is
+  zero in an initializer that does not name it, so **Telegram's and Discord's adapters, and the hosts of their
+  tests, behave unchanged**. (`-Wextra` still warns about a short positional initializer, so each of the six hosts
   in `atari/echat_host.c`, `tests/net`, `host/*/` got a trailing `0`: no other change to them.) An adapter that
   never reads `palette` never sees it.
 - A host with `palette == NULL`, or an adapter asked for `picture=pens` on such a host, asks for JPEGs: the adapter

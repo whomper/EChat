@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
-/* ECHAT's icon, 32x32 in TOS's 16 colours (VDI pens, 2 a byte; 0, white,
+/* ECHAT's icon, 32x32 in TOS's 16 colors (VDI pens, 2 a byte; 0, white,
  * isn't drawn), from common/icons/ECHAT.txt by common/tools/appicon.py:
  * don't edit */
 static const unsigned char icon16_px[32 * 16] = {
@@ -37,7 +37,7 @@ static const unsigned char icon16_px[32 * 16] = {
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
-/* pens 8-15 as TOS has them (NVDI's greys differ), lent while the
+/* pens 8-15 as TOS has them (NVDI's grays differ), lent while the
  * About box is open */
 static const short icon16_rgb[8][3] = {
 	{ 733, 733, 733 },

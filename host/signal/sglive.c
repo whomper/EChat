@@ -34,8 +34,8 @@ static char server[48];
 static char ping_ms[12] = "", dead_ms[12] = "", backoff_ms[12] = "100", send_ms[12] = "";
 static int use_server = 1;
 static char s_picture[8] = "", s_colours[8] = "", s_machine[8] = "", s_maxpic[16] = "";
-static int pal_n;		/* the screen's pens the host gives (0: none); the grey ramp tests/standin's fixtures were made for */
-static int pal_tint;		/* not 0: pen 1's grey is this instead (the screen's pens changed under the program) */
+static int pal_n;		/* the screen's pens the host gives (0: none); the gray ramp tests/standin's fixtures were made for */
+static int pal_tint;		/* not 0: pen 1's gray is this instead (the screen's pens changed under the program) */
 
 /* ---- the host's calls ---- */
 static unsigned long h_ms(void)
@@ -152,7 +152,7 @@ static const char *h_setting(const char *name)
 		return send_ms;
 	if (!strcmp(name, "picture"))
 		return s_picture;
-	if (!strcmp(name, "colours"))
+	if (!strcmp(name, "colors"))
 		return s_colours;
 	if (!strcmp(name, "machine"))
 		return s_machine;
@@ -633,7 +633,7 @@ static void sc_pensneed(void)
 	check_log();
 }
 
-/* the screen's pens changed while linked (a control panel's colours): when the next picture is asked for the adapter sends the pens as
+/* the screen's pens changed while linked (a control panel's colors): when the next picture is asked for the adapter sends the pens as
    the host has them now (another CRC, no K need), and the picture comes made for them */
 static void sc_pensrepal(void)
 {
@@ -735,7 +735,7 @@ static void sc_noaerapens(void)
 	check_log();
 }
 
-/* picture=pens asked of a host that has no palette call (or whose colours do not agree): jpeg, and the log says so */
+/* picture=pens asked of a host that has no palette call (or whose colors do not agree): jpeg, and the log says so */
 static void sc_pensnopal(void)
 {
 	int mark;
@@ -761,7 +761,7 @@ static void sc_pensmismatch(void)
 	net->get_photo(ac, "c1", m->mid, 0);
 	pump(3000, p_photo, mark);
 	p = last_photo(mark);
-	check(p && p->plen > 100 && p->pdata[0] == 0xff && p->pcode == 0, "a JPEG: the colours setting is not the screen's");
+	check(p && p->plen > 100 && p->pdata[0] == 0xff && p->pcode == 0, "a JPEG: the colors setting is not the screen's");
 	check(strstr(logbuf, "not the screen's") != 0, "the log says so");
 	finish();
 }
@@ -1264,7 +1264,7 @@ static const SC scenarios[] = {
 	{ "pens2", sc_pens2, "pens=2" }, { "pens4", sc_pens4, "pens=4" }, { "pens16", sc_pens16, "pens=16" },
 	{ "pens256", sc_pens256, "pens=256" }, { "pensneed", sc_pensneed, "pens=16" }, { "pensrepal", sc_pensrepal, "pens=4" }, { "pensresize", sc_pensresize, "pens=4" }, { "pensgiveup", sc_pensgiveup, "pens=16" },
 	{ "noaerapens", sc_noaerapens, "pens=16" }, { "pensnopal", sc_pensnopal, "pens=16 nopal" },
-	{ "pensmismatch", sc_pensmismatch, "pens=16 colours=4" }, { "hello421", sc_hello421, "" }, { "hello426", sc_hello426, "" },
+	{ "pensmismatch", sc_pensmismatch, "pens=16 colors=4" }, { "hello421", sc_hello421, "" }, { "hello426", sc_hello426, "" },
 	{ "put5", sc_put5, "" }, { "put5capped", sc_put5capped, "" },
 	{ 0, 0, 0 }
 };
@@ -1297,9 +1297,9 @@ int main(int argc, char **argv)
 					strcpy(s_maxpic, "640x400");
 					snprintf(s_colours, sizeof s_colours, "%d", pal_n);
 				}
-				q = strstr(scenarios[i].settings, "colours=");
+				q = strstr(scenarios[i].settings, "colors=");
 				if (q)
-					snprintf(s_colours, sizeof s_colours, "%d", atoi(q + 8));
+					snprintf(s_colours, sizeof s_colours, "%d", atoi(q + 7));
 			}
 			scenarios[i].fn();
 			printf("sglive %s: %d failure(s)\n", argv[2], fails);

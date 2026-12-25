@@ -43,8 +43,8 @@ usage: signal_standin.py [--port PORT] [--log FILE] [--secret S] [options]
                       cache lost it), once
   --need-always       every pens PIC is answered K need (the adapter must give up, not loop)
   --hello-reject R    HELLO is answered X R HELLO and the connection closed (421: not served, 426: another version)
-  HELLO's caps are read (machine, picture, colours, maxpic, lang, charset); the log says what it was told (picture and
-  the number of colours only). A caps charset other than utf8 is X 426 HELLO; a network other than signal X 421 HELLO signal.
+  HELLO's caps are read (machine, picture, colors, maxpic, lang, charset); the log says what it was told (picture and
+  the number of colors only). A caps charset other than utf8 is X 426 HELLO; a network other than signal X 421 HELLO signal.
   PAL n hex (picture=pens) is answered K <crc>; PIC with pens=N;pal=CRC is answered with the EWPN fixture of N pens
   (tests/standin/ewpn_fixtures.py, made by mkpens.py with aerapens), or K need chat id when the palette is not held.
   prints "signal-standin tcp PORT" when it listens (PORT 0 = any free port).
@@ -227,7 +227,7 @@ class Conn:
         self.nline = 0
         self.dead = False
         self.caps = {}
-        self.pal = None	# the connection's palette (PAL): the colours' bytes
+        self.pal = None	# the connection's palette (PAL): the colors' bytes
         self.pics = 0	# pens PICs answered
         self.forgot = False
 
@@ -447,7 +447,7 @@ def handle(conn, line):
                 conn.send(mkline("X", 400, "HELLO", "Bad nonce"))
                 conn.dead = True
                 return
-            log("hello picture=%s colours=%s machine=%s maxpic=%s" % (conn.picture[:5], conn.caps.get("colours", "-")[:3],
+            log("hello picture=%s colors=%s machine=%s maxpic=%s" % (conn.picture[:5], conn.caps.get("colors", "-")[:3],
                                                                     conn.caps.get("machine", "-")[:6], conn.caps.get("maxpic", "-")[:9]))
             conn.cnonce = f[4]
             conn.gnonce = hashlib.sha256((conn.cnonce + "gnonce").encode()).hexdigest()[:32]

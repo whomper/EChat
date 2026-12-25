@@ -78,7 +78,7 @@ Gateway S      <text>                                 optional: the connection's
   `C`, `OK`, `X` before `AUTH` has passed: no `A`, no `I`, no `M`.
 - **The network's name is in both proofs (protocol 1.0, decided 24 Dec 2026)**, as `HELLO` sent it, and the fixed test
   vectors are in `docs/GATEWAY-PROTOCOL.md` 3.2 (EChat's `tests/signal/test_sg.c` and `tests/standin/test_signal_standin.py`
-  copy them). `HELLO` also carries `caps` (machine, picture, colours, maxpic, lang, charset); a network not served is
+  copy them). `HELLO` also carries `caps` (machine, picture, colors, maxpic, lang, charset); a network not served is
   `X 421 HELLO signal`.
 - `cnonce` and `gnonce` are exactly 32 hex characters (16 random bytes); anything else ends the connection.
 - The Gateway's log names the address of a connection and counts: never the secret, a proof, a nonce, a name or a text.
@@ -393,7 +393,7 @@ against the release it ships and tells the hub what differs.
     Gateway turns it into `A OUT unlinked`.
 11. **Runtime:** signal-cli needs a Java runtime and the native libsignal for the Pi's architecture (decided 25 Dec 2026: the Pi;
     JRE 25, signal-cli 0.14.11, an own libsignal arm64 build). The Gateway session decides how signal-cli is started and supervised (its own unit).
-12. **Licences:** signal-cli is GPLv3 and libsignal AGPLv3; the Gateway runs them as separate programs, EChat's zip carries
+12. **Licenses:** signal-cli is GPLv3 and libsignal AGPLv3; the Gateway runs them as separate programs, EChat's zip carries
     no part of them (to be settled with the hub, NEXT.md "Planned: Signal").
 13. **Terms.** Signal's Terms on unofficial clients are not read (not decided). Nothing in EChat's tests touches Signal.
 
@@ -417,7 +417,7 @@ groups `ECN_CHAT_GROUP`, read-only groups `ECN_CHAT_READONLY`. Events: `A READY`
 `Z` `ECN_EV_WAIT`; `X` an `ECN_EV_ERROR` (or a photo's failure for `PIC`); `H` and `S` status lines. Settings read through
 `ECN_HOST.setting`: `server` ("host" or "host:port", port 8880 by default); the machine's own, which the program sets and
 `HELLO`'s `caps` carry (protocol 3.3, 8): `machine` (`st`, `ste`, `tt`, `falcon`, `ct60`, `other`), `picture` (`pens` on a 68000,
-else `jpeg`; an INF line `PICTURE=` in `[SIGNAL]` wins), `colours` (the pens' count), `maxpic` (`WxH`, the screen's) and `lang`;
+else `jpeg`; an INF line `PICTURE=` in `[SIGNAL]` wins), `colors` (the pens' count), `maxpic` (`WxH`, the screen's) and `lang`;
 and, for the rigs only, `ping_ms`, `dead_ms`, `backoff_ms`, `send_ms`. With `picture=pens` the adapter asks the host for the
 screen's pens (`ECN_HOST.palette`, `docs/DESIGN-NOTE-GATEWAY-PALETTE.md`), sends them once a connection (`PAL`), names their
 CRC in each `PIC` and hands the `EWPN` block on marked `ECN_PHOTO_PENS`; a Gateway that has no `aerapens` answers `P ... 0x0`

@@ -89,7 +89,7 @@ figures scale by about 0.64, and the DSP's don't change.
   - TLS.OVL 1.26 carries both (AERA-Atari 768ed567).
 - **The second patch** (on top of the first; written 10 Dec 2026 at the hub's request; landed 12 Dec 2026
   as 19334ced): `rsa.a56` takes the exponent in chunks of 23 bits.
-  - The streamed mode is signalled by bit 23 of ecnt, which no host sets today. Without it, the program runs
+  - The streamed mode is signaled by bit 23 of ecnt, which no host sets today. Without it, the program runs
     as before.
   - `src/dspmodexp.c` is portable and works through a port; `dsp_modexp()` is added at the end of
     `dsprsa.c`, and `falcon_dsp_trusted()` at the end of `ui/dsp.c`.

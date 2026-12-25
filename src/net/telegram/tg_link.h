@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * tg_link.h - MTProto's transport to one data centre, in slices: whole
+ * tg_link.h - MTProto's transport to one data center, in slices: whole
  * packets in and out over the host's non-blocking connections (net.h's
  * ECN_HOST). Two kinds:
  *   LINK_TCP   the TCP "intermediate" transport (0xeeeeeeee, then each

@@ -24,8 +24,8 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 | 11 | The api_id (decided 13 Dec 2026) | **Each user brings their own api_id and api_hash**, from my.telegram.org, typed into Settings' Telegram page and kept encrypted on the Atari with its keys. A release carries none. Section 4.6 |
 | 12 | Other machines (decided 16 Dec 2026) | **Planned, built only on the owner's order, by the family's rules (ATARI-APP-GUIDELINES 7.4, 6.5; TEST-MATRIX)**: the 68060 first (ECHAT.PRG free of 64-bit mulu.l/divu.l and MOVEP, checked by `make check060` (common's mkfirebee.py has no --68060 now); a V4SA's 68080 told by cpu_is_080() and given the 68030 files), then the FireBee as a native ColdFire package of its own (echat-x.y-firebee.zip: mkfirebee.py's rules, tlsfb.ovl, no PIC.OVL: it is never loaded where `_CF_` is set). **The 68040** (Milan040, Afterburner040) is unverified and not a supported row: it runs the 68030 build (`tls_ovl.c` picks `tls060.ovl` only on `_CPU` 60 or more, kept so by the hub), and a tester with a real 040 decides. ARAnyM's 68040 gave this much, and no more: both TLS files load and compute the right answers, `tls060.ovl` is about 4 times slower there (six 2048-bit exponentiations in 1.5 to 1.9 s against 0.39 to 0.46 s), and ARAnyM's 040 executes the 64-bit `mulu.l` natively without a trap, so it can't show a real 040's support package. No speed pairs on these machines: they are only faster than the stock ones. NEXT.md, "Planned: other machines" |
 | 13 | Signal as the next service (decided 18 Dec 2026) | **Planned; evaluate before deciding the path.** First measure whether EChat can speak Signal itself on the Atari: on a Falcon with its DSP and on the accelerated machines (68060, FireBee, V4SA). Only then decide: Direct, Gateway only (signal-cli on the Pi), or both. Linked as a device by QR code, not registered as a number. Reviewed when work starts again; nothing is built. NEXT.md, "Planned: Signal" **Superseded on the path by decision 16 (decided 24 Dec 2026): the Gateway first.** |
-| 14 | More colour (decided 16 Dec 2026) | **The family's blue and a few colours of EChat's own, from the theme's roles**: blue pane headings, unread counts on blue badges, green read ticks, a blue Send button and quote bar, a round letter avatar before each chat; with 256 colours also a pale blue-grey chat, theirs white and yours pale green, and day headings on pills. Mono unchanged. Section 5.1 |
-| 15 | Discord before Signal; several services at once (decided 19 Dec 2026) | **The window is built (20 Dec 2026, branch `discord-ui`; the adapter's steps 3 and 4 are on `discord-adapter`); real Discord and TLS to it are untried.** EChat becomes a multi-service client: Telegram and Discord connected together, one window. **Layout A**: a 46-pixel rail of service squares with unread badges (Alt+1, Alt+2), the list and chat panes belong to the active service, the status bar shows every link. Telegram's list stays flat; Discord gets a server picker and a folding tree of direct messages and channels. On mono and small screens there is no rail: a Service menu does the same. **The rail and the Service menu exist only while two or more services are on** (decided 20 Dec 2026: with one, the window is 0.7's, pixel for pixel); the rail is for colour screens of 640 pixels or more, Alt+1, Alt+2 and Alt+Tab work wherever two are on. **Layout A is the owner's choice (19 Dec 2026)**; option B (a View setting for one all-services list) is not planned, and is only kept as an idea. Discord is native on the Falcon and up (TLS), not on the ST. Order: a service interface, Telegram moved behind it with no visible change, Discord read-only, then sending. **A bot account first, the owner's own account considered later (decided 19 Dec 2026): a bot is the route Discord allows, a user login may breach its Terms; stand-in first.** Signal waits until Discord is in place (decision 13). NEXT.md, "Planned: Discord" |
+| 14 | More color (decided 16 Dec 2026) | **The family's blue and a few colors of EChat's own, from the theme's roles**: blue pane headings, unread counts on blue badges, green read ticks, a blue Send button and quote bar, a round letter avatar before each chat; with 256 colors also a pale blue-gray chat, theirs white and yours pale green, and day headings on pills. Mono unchanged. Section 5.1 |
+| 15 | Discord before Signal; several services at once (decided 19 Dec 2026) | **The window is built (20 Dec 2026, branch `discord-ui`; the adapter's steps 3 and 4 are on `discord-adapter`); real Discord and TLS to it are untried.** EChat becomes a multi-service client: Telegram and Discord connected together, one window. **Layout A**: a 46-pixel rail of service squares with unread badges (Alt+1, Alt+2), the list and chat panes belong to the active service, the status bar shows every link. Telegram's list stays flat; Discord gets a server picker and a folding tree of direct messages and channels. On mono and small screens there is no rail: a Service menu does the same. **The rail and the Service menu exist only while two or more services are on** (decided 20 Dec 2026: with one, the window is 0.7's, pixel for pixel); the rail is for color screens of 640 pixels or more, Alt+1, Alt+2 and Alt+Tab work wherever two are on. **Layout A is the owner's choice (19 Dec 2026)**; option B (a View setting for one all-services list) is not planned, and is only kept as an idea. Discord is native on the Falcon and up (TLS), not on the ST. Order: a service interface, Telegram moved behind it with no visible change, Discord read-only, then sending. **A bot account first, the owner's own account considered later (decided 19 Dec 2026): a bot is the route Discord allows, a user login may breach its Terms; stand-in first.** Signal waits until Discord is in place (decision 13). NEXT.md, "Planned: Discord" |
 | 16 | Signal via the Gateway first (decided 24 Dec 2026) | **Signal comes through the Gateway, as a linked device of the user's phone** (no number of its own); Direct is not built and there is no SIGBENCH, so decision 13's measurements are not needed. signal-cli runs behind the Gateway's `chat` service on a Pi or Linux box; EChat speaks the plain-TCP line protocol of `docs/GATEWAY-SIGNAL.md` (a pairing secret proved both ways, a QR link flow, flat chat rows, photos as baseline JPEGs). The adapter is `src/net/gateway/` (the Gateway's wire code, one engine for every network it serves; `gw_signal.c` is Signal's profile and table; third service, letter S); the window needs nothing Signal-specific beyond words: the rail and Service menu are generic (decision 15), a Settings > Signal page holds the Gateway's address (no Connect, no DSP), the pairing secret is asked in the token dialog, and the link is drawn in Telegram's QR dialog. **The words are proposed, the owner's to confirm** (NEXT.md, "Signal through the Gateway"); **Signal's Terms line is the owner's to settle** and is not in the guide yet. **Decided 25 Dec 2026:** port 8880; Signal runs on the Pi; a spare Signal account first, the main account only after it has been seen to work; a plain store of the last 10,000 messages; the exception to guideline 7.3 (plain TCP on the `chat` port) approved; the Pi's packages approved (JRE 25, signal-cli 0.14.11, an own libsignal arm64 build). Built against the stand-in only; a real Signal is untried. NEXT.md, "Signal through the Gateway" |
 
 The project's own api_id (for the rigs and the live checks only) comes from the build machine's environment and is
@@ -35,7 +35,7 @@ never written in a message, a document or git.
 | 1 | The name | **EChat** (alternatives: EGram, ETalk), section 1 |
 | 2 | The UI | The mock-ups in section 5 |
 | 3 | Two-step verification (2FA) on a Direct connection: about 7 min on an accelerated Falcon and about 23 min on a stock Falcon (estimate) | Do it in slices with a progress bar, since sign-in happens once. Where a Gateway is set, offer to have the Gateway work out the password's hash. Section 3.4 |
-| 4 | The key exchange's secret exponent: 2048 bits, as the specification says, or 320 bits | **320 bits**: 8 s instead of 52 s on the DSP for each data centre. Section 3.1 |
+| 4 | The key exchange's secret exponent: 2048 bits, as the specification says, or 320 bits | **320 bits**: 8 s instead of 52 s on the DSP for each data center. Section 3.1 |
 | 5 | Channels in phase 1 | Telegram's terms 3.3 require sponsored messages wherever channels are shown. Either show channels with sponsored messages (+3 days), or **leave channels out of phase 1 (recommended)**. Section 6 |
 | 6 | The Gateway service: a new port (**8880**, decided 25 Dec 2026), TDLib (a new binary package on the Pi), an exception to 7.3's "TLS onwards" rule (Telegram uses MTProto, not TLS), and the Pi keeping a signed-in session | Section 4 |
 | 7 | Sign-in with a QR code, scanned by the phone, as well as the code (the code stays) | Yes: no code to type. About 10 KB of QR encoder. Section 5.4 |
@@ -114,14 +114,14 @@ phase 2 proposal (section 7).
 | Name | Files | For it | Against it |
 |---|---|---|---|
 | **EChat** (recommended) | `ECHAT.PRG`, `.INF`, `.KEY`, `.HYP` | Plain words like EMail, EWeb and EPlay. It still fits if the family ever adds another network | It doesn't say Telegram. The README and the About tagline say it (terms 2.2) |
-| **EGram** | `EGRAM.PRG` ... | Telegram users recognise it at once. Third-party clients already use "-gram" names | Less plain. It borrows from a trademark's sound |
+| **EGram** | `EGRAM.PRG` ... | Telegram users recognize it at once. Third-party clients already use "-gram" names | Less plain. It borrows from a trademark's sound |
 | **ETalk** | `ETALK.PRG` ... | Friendly and plain | Sounds like voice calls, which it doesn't do |
 
 **The About tagline** (44 characters at most, G 1.3) would be "Telegram chats and photos, unofficial". The status
 lines follow G 1.3. Line 2, the app's own line, would read like "Signed in · 214 chats · 3 unread". The tagline and
 the README's first sentence say "an unofficial client using the Telegram API". The terms require this (2.2).
 
-**The icon** is our own: two speech bubbles in the family's colours. It has **no paper plane and no blue circle**,
+**The icon** is our own: two speech bubbles in the family's colors. It has **no paper plane and no blue circle**,
 since terms 2.4 forbid Telegram's logo. The icon goes to the owner with the name.
 
 ---
@@ -141,12 +141,12 @@ since terms 2.4 forbid Telegram's logo. The icon goes to the owner with the name
                │ (no TLS: MTProto's              │ Gateway: chatgate.py      │
                │  own encryption)                │  ctypes → libtdjson.so    │
                ▼                                 │  (TDLib, built on CI)     │
-        Telegram data centres ◄──────────────────┤  aerapens for photos      │
+        Telegram data centers ◄──────────────────┤  aerapens for photos      │
         DC1..DC5, CDN DCs        MTProto (TDLib) └───────────────────────────┘
 ```
 
 Settings decides the way, under the family's words: **Options > Direct connection**, and Settings' Connection page
-with the Gateway's address and port (G 7.3, 7.4). On a 68000 the Direct tick is greyed out, with the family's
+with the Gateway's address and port (G 7.3, 7.4). On a 68000 the Direct tick is grayed out, with the family's
 tls_ovl_load error.
 
 ---
@@ -154,10 +154,10 @@ tls_ovl_load error.
 ## 3. The MTProto subset for phase 1 (Direct)
 
 This is MTProto 2.0 over TCP with the **intermediate** transport (`0xeeeeeeee`, then length-prefixed packets), to a
-data centre's address on port 443. The first addresses are built in. After sign-in they come from `help.getConfig`
+data center's address on port 443. The first addresses are built in. After sign-in they come from `help.getConfig`
 and are kept in the INF.
 
-### 3.1 Creating the auth key (once per data centre, kept)
+### 3.1 Creating the auth key (once per data center, kept)
 
 1. `req_pq_multi(nonce)` is answered by `resPQ` (server_nonce, `pq`, the server's key fingerprints).
 2. **Factor `pq`**, a product of two 32-bit primes, with Brent's Pollard rho over 64-bit Montgomery arithmetic.
@@ -214,14 +214,14 @@ Falcon030", system_version "TOS 4.04", app_version "x.y", lang "en", ...))`.
 | History | `messages.getHistory(peer, offset_id, limit 40)`, older pages on scrolling up |
 | Read | `messages.readHistory` (`channels.readHistory` for supergroups) when a chat is shown with the window on top. Read receipts are honest (terms 1.4) |
 | Send | `messages.sendMessage(peer, text, random_id, reply_to)`. A reply is `inputReplyToMessage`. Text up to 4096 characters, with no entities in phase 1. Our own message shows at once as *sending*, then ✓ |
-| Groups | Basic groups and supergroups: a sender's name over each message, joins and leaves as grey service lines. Channels (decision 5): posts with no sender, "channel" in the header, the reply line greyed where the account can't post |
+| Groups | Basic groups and supergroups: a sender's name over each message, joins and leaves as gray service lines. Channels (decision 5): posts with no sender, "channel" in the header, the reply line grayed where the account can't post |
 | Online status | `account.updateStatus(offline=false)` while the window is on top, and `true` on leaving or quitting (terms 1.4) |
 | Updates | Pushed on the open connection: `updates`, `updatesCombined`, `updateShort`, `updateShortMessage`, `updateShortChatMessage`, `updateShortSentMessage`, `updatesTooLong`. Kept state: **pts, qts, date, seq** (`updates.getState` the first time), plus a **pts for each supergroup** |
 | Gaps | A pts or seq that skips, `updatesTooLong`, or a start after a pause leads to `updates.getDifference(pts, date, qts)` until `difference`/`differenceEmpty`, with `differenceSlice` in a loop. For supergroups, `updates.getChannelDifference`, for the open chat only. The rest is fetched when the list shows it |
 | Keeping alive | `ping_delay_disconnect(id, 75)` every 60 s. No answer in 20 s gives "Connection lost: reconnecting…" (ClaudeST's words) |
 | The service layer | `msgs_ack` (batched), `msg_container`, `gzip_packed` (common's `inflate.c`), `rpc_result`/`rpc_error`, `new_session_created` (getDifference), `bad_server_salt` (resend with the new salt), `bad_msg_notification` 16/17 (fix the clock offset and resend), `msgs_state_req`/`msg_resend_req` (answered minimally) |
 
-**What isn't shown yet.** Stickers, voice notes, videos, files, polls, locations and the like each get one grey line:
+**What isn't shown yet.** Stickers, voice notes, videos, files, polls, locations and the like each get one gray line:
 "[Sticker 😀]" becomes "[Sticker]", and "[Voice message 0:12]", "[File: report.pdf 340 KB]". The parser still reads
 every constructor (3.7), so nothing breaks the stream.
 
@@ -267,8 +267,8 @@ The DSP doesn't help much: 64-bit words take three of its 24-bit words, and PBKD
     (800 px, 60–120 KB). The `stripped` thumbnail inside the message (a few hundred bytes of JPEG body) shows at
     once, blurred, while the real one comes.
   - Decoding is common's `pic_decode` at the size shown (TJpgDec at 1/2, 1/4 or 1/8, a row at a time), then
-    dithered or given pens by PIC.OVL on the Falcon, with `picpens` in 256 colours (G 5.2).
-- **Other data centres.** A photo's `dc_id`, or `FILE_MIGRATE_X`, means: open a connection to that DC, create its
+    dithered or given pens by PIC.OVL on the Falcon, with `picpens` in 256 colors (G 5.2).
+- **Other data centers.** A photo's `dc_id`, or `FILE_MIGRATE_X`, means: open a connection to that DC, create its
   auth key if it has none (3.1, once and kept), then `auth.exportAuthorization(dc)` on the home DC and
   `auth.importAuthorization` there. One file connection at a time, closed after 60 s idle.
   `FILE_REFERENCE_EXPIRED` means fetch the message again (`messages.getMessages`) and retry once.
@@ -330,7 +330,7 @@ All of these exist inside TLS.OVL today, except IGE, SHA-512, PBKDF2 and the asy
 
 **Key to the figures:** M = measured by the family (source given). E = my estimate (method given).
 
-### The 2048-bit DH, once per data centre (two exponentiations: g^b and g_a^b)
+### The 2048-bit DH, once per data center (two exponentiations: g^b and g_a^b)
 
 One Montgomery multiplication, 2048 bits:
 - **DSP56001 at 32 MHz, about 8.5 ms (E).** `rsa.a56`'s `rowop` is 6 instructions a 23-bit digit and `mont` does
@@ -385,11 +385,11 @@ figures are estimates:
 | Connections: the main one and one file DC, each with a 64 KB + 1 KB receive buffer and a 32 KB send buffer, decrypted in place | ~200 |
 | Chat list 200 × ~160 B, users and chats cache 400 × ~100 B | ~75 |
 | Open chat: 120 messages × ~300 B, plus laid-out lines | ~60 |
-| Photos in view: ~8 at 240 × 180, 256 colours (43 KB each), with a cache of 8 more | ~690 |
+| Photos in view: ~8 at 240 × 180, 256 colors (43 KB each), with a cache of 8 more | ~690 |
 | The photo viewer: 640 × 420 × 1 byte, decoded a row at a time from a 100 KB JPEG | ~370 |
 | **Peak** | **~1.9 MB** |
 
-That leaves about 1 MB of a stock Falcon's free memory. In 16 colours the photo figures halve, to a peak of about
+That leaves about 1 MB of a stock Falcon's free memory. In 16 colors the photo figures halve, to a peak of about
 1.4 MB. On an accelerated Falcon all of it goes in TT RAM except the screen bitmaps (G "The machines": `st_ram()`).
 
 **A 1 MB ST, through the Gateway** (TOS 1.04 leaves about 920 KB; no accessories, G 2.1):
@@ -444,7 +444,7 @@ a time.
   `/opt/aera-gateway/chat/lib/`. An update replaces it only once the new one answers `getOption version` (G 7.3:
   "a new gateway replaces the old one only once it answers").
 - **Size (E):** about 25–40 MB stripped per architecture. Phase 0 gives the real figure.
-- **Licence:** TDLib is under the Boost Software License 1.0. It permits redistributing binaries without notice
+- **License:** TDLib is under the Boost Software License 1.0. It permits redistributing binaries without notice
   requirements, though we ship `LICENSE_1_0.txt` beside it anyway, and OpenSSL's and zlib's notices with them. The
   library is a separate file, loaded at run time by a GPL-2-or-later Python service.
 - **Keeping it current:** Telegram stops serving old TDLib versions in time. The pin moves at least every few
@@ -513,7 +513,7 @@ recorded here; the Signal adapter (`src/net/gateway/`) is built to them:
    (with the api_id and api_hash, 4.6) becomes `HELLO 1 <network> <appver> <cnonce> <caps>`: the network
    (`signal`; later `telegram`) selects the Gateway's backend; `cnonce` starts the pairing-secret exchange (`C`, `AUTH`,
    protocol 3.2: HMAC-SHA-256 proofs both ways, **with the network's name inside both**, so one network's exchange
-   cannot serve the other); `caps` says what this machine wants (`machine`, `picture=pens|jpeg`, `colours`,
+   cannot serve the other); `caps` says what this machine wants (`machine`, `picture=pens|jpeg`, `colors`,
    `maxpic`, `lang`, `charset=utf8`), replacing `<w>x<h> <pens> <lang>`. The api_id and api_hash leave `HELLO` (it comes
    before `AUTH`, so it must carry nothing secret) and travel after `AUTH` where a network needs them (Telegram, a later
    version; not Signal). The adapter's side: `gw_net.c` (`make_caps`, `gw_proof`), checked against the protocol's fixed
@@ -542,7 +542,7 @@ A Pi 3, a Pi 4 or a Zero 2 W is fine. Phase 0 measures it on the owner's kind of
   Gateway** in phase 1. Anyone the Gateway accepts sees that account, so `--allow` is strongly recommended. The
   installer prints that, and so does the guide.
 - **Onwards: the one exception to propose (decision 6).** G 7.3 says "TLS 1.2 or newer, certificate and name
-  checked". TDLib talks **MTProto** to Telegram's data centres, with Telegram's pinned RSA keys and AES-IGE, not
+  checked". TDLib talks **MTProto** to Telegram's data centers, with Telegram's pinned RSA keys and AES-IGE, not
   TLS. The same is true of the Atari's own Direct path. The rule's wording needs "or MTProto 2.0 with Telegram's
   pinned keys, for `chat`".
 - **Never back into the home network.** Python can't see TDLib's connections, so the unit enforces it: systemd's
@@ -614,48 +614,48 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 
 - **The chat list (left).** It has its own scroll bar and the divider can be dragged, as in ClaudeST. Each row is
   two lines: the bold name and the time, then the preview and the unread count in brackets. ★ marks pinned chats;
-  muted chats show the muted mark in grey. An unread chat has a bar at its left edge: the mark in the row's first
-  column, blue where there is colour, never a bold name (the guidelines' rule for a row's state). The selected row is
-  inverted on the press (G 5.8). In mono, the marks are glyphs. In colour (decision 14, decided 16 Dec 2026) the
-  unread bar is the family's blue (theme.c's P_SEL), the count white on a small blue badge with round ends (grey,
+  muted chats show the muted mark in gray. An unread chat has a bar at its left edge: the mark in the row's first
+  column, blue where there is color, never a bold name (the guidelines' rule for a row's state). The selected row is
+  inverted on the press (G 5.8). In mono, the marks are glyphs. In color (decision 14, decided 16 Dec 2026) the
+  unread bar is the family's blue (theme.c's P_SEL), the count white on a small blue badge with round ends (gray,
   P_DIM, for a muted chat), and each row has a round avatar before it: the chat's first letter in white on one of six
-  colours chosen by its id (the chosen row's white with a blue letter); the list is that much wider. The list's
+  colors chosen by its id (the chosen row's white with a blue letter); the list is that much wider. The list's
   heading "Chats" and the chat's name over the chat are white on the family's blue. The window's title bar is the
   AES's own (G 5.1: never drawn by hand) and the status bar common's statbar.c, so both stay as the family draws
-  them; it draws blue with white words in 16 and 256 colours (common's statbar_colours, accepted 20 Dec 2026) and plain on mono.
+  them; it draws blue with white words in 16 and 256 colors (common's statbar_colours, accepted 20 Dec 2026) and plain on mono.
 - **The chat (right).** Their messages are on the left and mine on the right, each in a rounded speech bubble
   (decided 15 Dec 2026), at most about 78% of the pane wide, with 4 px of padding at the top and bottom and 8 px at
-  the sides. In colour both sides are filled in a pale grey with no edge line (decided 16 Dec 2026): with 16 colours
-  both light grey (VDI 8, the palest pen there is); with 256 the two palest greys the palette holds short of white,
+  the sides. In color both sides are filled in a pale gray with no edge line (decided 16 Dec 2026): with 16 colors
+  both light gray (VDI 8, the palest pen there is); with 256 the two palest grays the palette holds short of white,
   mine the lighter (the stock palette's pens 18 and 17, #DDDDDD and #EEEEEE; under NVDI its pens 8 and 250), read
   from the palette as it is, never set. The text is black. In mono (TT high, ST high) theirs have a 1 px black edge
   on white, and mine a 1 px black edge and a 2 px black shadow at the right and the bottom; no text is ever drawn
   over a dither. A run of one sender's messages are 2 px apart; a new speaker starts 6 px lower. The time is inside
   the bubble at its bottom right, on the last line where it fits, else on a line of its own; ✓ means sent and ✓✓
-  read, after it. With 256 colours the time and ticks are in the lightest grey that has 4.5:1 contrast or more on
-  the darker bubble (the stock palette's pen 26, #555555; NVDI's 254), else black; with 16 colours they are black
-  (dark grey can't be read on light grey). In a group, the sender's name is the first line of their run's first
-  bubble, bold, in one of 6 dark colours (in mono bold and underlined, with the 1 px black edge). A reply's quoted
-  line stays in the bubble above the text after ↳, in the time's colour, with a 2 px bar at its left; the ↳ and the
-  bar are dark grey (black in mono). **In colour (decision 14, decided 16 Dec 2026):** the quote's bar is the
-  family's blue, and yours read (✓✓) have the ticks green; with 256 colours the chat's ground is a pale blue-grey
-  (#DCE6F2), theirs white and yours pale green (#C8E6C9) in place of the greys above, the time, ticks and quoted
-  words #555555, and a day's heading white on a small grey-blue pill (#66778F). 16 colours keep the pale grey
-  bubbles on white: they have no pale tints, and neither has a screen past 8 planes (true colour: the theme's pens
+  read, after it. With 256 colors the time and ticks are in the lightest gray that has 4.5:1 contrast or more on
+  the darker bubble (the stock palette's pen 26, #555555; NVDI's 254), else black; with 16 colors they are black
+  (dark gray can't be read on light gray). In a group, the sender's name is the first line of their run's first
+  bubble, bold, in one of 6 dark colors (in mono bold and underlined, with the 1 px black edge). A reply's quoted
+  line stays in the bubble above the text after ↳, in the time's color, with a 2 px bar at its left; the ↳ and the
+  bar are dark gray (black in mono). **In color (decision 14, decided 16 Dec 2026):** the quote's bar is the
+  family's blue, and yours read (✓✓) have the ticks green; with 256 colors the chat's ground is a pale blue-gray
+  (#DCE6F2), theirs white and yours pale green (#C8E6C9) in place of the grays above, the time, ticks and quoted
+  words #555555, and a day's heading white on a small gray-blue pill (#66778F). 16 colors keep the pale gray
+  bubbles on white: they have no pale tints, and neither has a screen past 8 planes (true color: the theme's pens
   are not set there). The roles are theme.c's: P_HEAD, P_SEL, P_PANEL, P_DIM, P_TEXT and P_LINE, and EChat's ten after
-  P_BASE (the read ticks, four more avatar colours, the 256-colour pane, theirs, yours, the day pill and the times'
-  ink). With 16 colours each is the screen's pen nearest its colour (a TT's 9 to 14 are light, a Falcon's dark), and a
+  P_BASE (the read ticks, four more avatar colors, the 256-color pane, theirs, yours, the day pill and the times'
+  ink). With 16 colors each is the screen's pen nearest its color (a TT's 9 to 14 are light, a Falcon's dark), and a
   role that would carry white letters or be read on white but whose pen is too light takes black; the avatar's letter
   and the ticks' two marks still tell them apart. Photos keep their one-pixel frame, at most 240 px wide (ST medium 240 × 90 cells), blurred from
   the stripped thumbnail until the real one comes, in the bubble with the same padding, the caption and time under
-  them; a click opens the viewer. Until a picture is in it the box says "Loading the photo..." centred (a narrower
-  one "Loading...", one narrower still nothing), dark grey on its light grey, black in mono on a white piece of the
-  dots; one that failed or was stopped says "Photo not loaded" (decided 16 Dec 2026). Day headings are centred, and
-  service lines ("Avi joined") grey and centred, with no bubble; a channel's sponsored message has its own framed
-  grey box, its Hebrew lines right to left as a message's (bidi), right-aligned in the box; "Sponsored" and the
+  them; a click opens the viewer. Until a picture is in it the box says "Loading the photo..." centered (a narrower
+  one "Loading...", one narrower still nothing), dark gray on its light gray, black in mono on a white piece of the
+  dots; one that failed or was stopped says "Photo not loaded" (decided 16 Dec 2026). Day headings are centered, and
+  service lines ("Avi joined") gray and centered, with no bubble; a channel's sponsored message has its own framed
+  gray box, its Hebrew lines right to left as a message's (bidi), right-aligned in the box; "Sponsored" and the
   button's brackets as the window's words go (decided 16 Dec 2026).
   A message's web addresses (http, https), t.me links and @names are links (decided 19 Dec 2026): underlined, blue where
-  there is colour, found in the text a message's paragraph holds so that one wrapped over lines is one link. A click
+  there is color, found in the text a message's paragraph holds so that one wrapped over lines is one link. A click
   follows it: the service takes a link to a chat (contacts.resolveUsername for a name, messages.checkChatInvite for an
   invite) and the chat opens; a link to a message ends the chat's first page at that message, which is put at the top
   (its newer messages asked for at once); an invite shows an alert with the group's name, members and description,
@@ -663,8 +663,8 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   (channels.joinChannel; the default) or [Look] (opened to read) before it is opened; a chat that isn't in the list is added to its end. A link the service
   doesn't take (a web address) shows where it leads, with Copy link, as the sponsored message's does.
 - **The reply line** sits at the bottom, with the family's long text field (G 5.4). It grows to 4 lines and Return
-  sends. Shift+Return makes a new line, which is a setting. In colour, Send is the family's blue with the word white
-  while there is something to send, the framed grey button while there isn't (decided 16 Dec 2026). "Reply to Dana ✕" shows over it while replying; a click
+  sends. Shift+Return makes a new line, which is a setting. In color, Send is the family's blue with the word white
+  while there is something to send, the framed gray button while there isn't (decided 16 Dec 2026). "Reply to Dana ✕" shows over it while replying; a click
   on ✕ or Esc on an empty field drops the reply.
 - **The status bar** runs across the window's foot, under both panes: the family's, common's `statbar.c` (decided
   14 Dec 2026), one line of the connection's words, cut with "…" when too long (an error's whole words go to the log),
@@ -674,7 +674,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   ClaudeST's connection dot is not in it (decided 14 Dec 2026: the family's bar, words only).
 - **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute (ticked while muted), Save photo…,
   Copy text.
-- **Notices** appear in grey at the right of the title bar for a few seconds ("Photo sent"), as in ClaudeST.
+- **Notices** appear in gray at the right of the title bar for a few seconds ("Photo sent"), as in ClaudeST.
 
 ### 5.2 Menus and keys (G 3.1, 3.2)
 
@@ -709,12 +709,12 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 - **The right-click menu on a message:** Reply, Copy text, Save photo as…, and Open photo for a photo (the
   double-click action is first, G 3.3).
 - **The right-click menu on a chat:** Open, Mark as read, Mute, Pin to top (phase 2: pinning is a write; listed but
-  greyed in phase 1), then Delete chat... (decided 19 Dec 2026). Delete chat... always asks first, Cancel the
+  grayed in phase 1), then Delete chat... (decided 19 Dec 2026). Delete chat... always asks first, Cancel the
   default: a one-to-one chat in the family's box with a tick "Also delete for <name>" (the other side's copy too:
   messages.deleteHistory with revoke); a basic group in an alert, since deleting it leaves it first
   (messages.deleteChatUser for oneself, then deleteHistory); a supergroup or channel is "Leave and delete..." in
   an alert (channels.leaveChannel). The row goes from the list and an open chat closes. The Chat menu has the same
-  item for the open chat, greyed while the service can't.
+  item for the open chat, grayed while the service can't.
 - **Find people and groups...** (Chat menu, Shift+^F; decided 19 Dec 2026) is a dialog with a field and a list, built as
   the country list is (common's dialog and pane bar). The own chats whose names hold what is typed are listed at once as
   it is typed; after about 0.5 s with no typing, and from 3 characters, the service is asked (contacts.search) and what
@@ -724,7 +724,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 - **Leave...** (right after it, in the same menus; decided 19 Dec 2026) is for a group or a channel: "Leave group..." or
   "Leave channel..." in the right-click menu, always asked first in an alert with Cancel the default (messages.deleteChatUser
   for oneself in a basic group, channels.leaveChannel in a supergroup or channel). The chat's row goes from the list
-  and an open chat closes, as for a delete. Greyed for a one-to-one chat and while the service can't.
+  and an open chat closes, as for a delete. Grayed for a one-to-one chat and while the service can't.
 
 ### 5.3 The photo viewer
 
@@ -736,7 +736,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 │          ┌────────────────────────────────────────────────┐            │
 │          │                                                │            │
 │          │                (800 × 600 shown at 560 × 420,  │            │
-│          │                 the screen's own colours)      │            │
+│          │                 the screen's own colors)      │            │
 │          │                                                │            │
 │          └────────────────────────────────────────────────┘            │
 │                 "DSP56001 User's Manual, page 1"                       │
@@ -878,17 +878,17 @@ of its own. The mockups show no Hebrew characters; the program shows Hebrew as t
 | Term | What it asks | How we meet it |
 |---|---|---|
 | 1.1 | Guard users' privacy "with utmost care". The Security Guidelines | Every check in 3.1. The auth keys encrypted (5.7). Nothing private logged. The security tests in Telegram's guidelines (msg_key checked, msg_id and seqno checked, salt and session checked) |
-| 1.3 | Basic features work for users of other clients | Unsupported content is shown as a labelled line, never dropped silently. We send only plain text and photos, which every client shows |
+| 1.3 | Basic features work for users of other clients | Unsupported content is shown as a labeled line, never dropped silently. We send only plain text and photos, which every client shows |
 | 1.4 | No acting without the user's consent, and no tampering with read receipts, online status, typing status or self-destructing media | Read receipts are sent when a chat is shown. Online and offline status is honest. Self-destructing photos aren't shown in phase 1 ("[Photo that disappears: open it on your phone]") and never kept. No automation of any kind |
 | 1.5 | No use of Telegram data to train AI models | None |
 | 2.1 | Your own api_id | 4.6 |
 | 2.2 | Say prominently that the app uses the Telegram API | The README's first lines, the About tagline, the sign-in dialog's first line (5.4) |
 | 2.3 | No "Telegram" in the app's title (unless "Unofficial" goes right before it) | EChat (section 1) |
 | 2.4 | No official Telegram logo | Our own icon (section 1) |
-| 3.1–3.2 | Any monetisation stated | None, which the README says |
+| 3.1–3.2 | Any monetization stated | None, which the README says |
 | 3.3 | An app that shows **channel** content must show the official **sponsored messages** | **Decision 5** (decided 15 Dec 2026): channels are shown with them. `messages.getSponsoredMessages` once a broadcast channel is opened; the first one in a framed box marked "Sponsored" after the newest post (its title, words, button and the sponsor's small print; its photo or media left out); `viewSponsoredMessage` once the box has been drawn on the screen; `clickSponsoredMessage` on a click, its link then shown in an alert with Copy link (no browser on the Atari). None in groups, supergroups or one-to-one chats. Open: reporting one (`reportSponsoredMessage`, `can_report`) |
 | 4.1–4.2 | Violations go to the developer's account, with 10 days to fix before access is cut | The owner's number receives notices. The hub learns of any at once |
-| The api_id page | Libraries are "strictly monitored". Flooding and spam get "banned forever". Accounts on unofficial clients are "automatically put under observation" | 3.6's discipline: no polling, one call of a kind at a time, FLOOD_WAIT honoured. Risk R1 |
+| The api_id page | Libraries are "strictly monitored". Flooding and spam get "banned forever". Accounts on unofficial clients are "automatically put under observation" | 3.6's discipline: no polling, one call of a kind at a time, FLOOD_WAIT honored. Risk R1 |
 
 The terms don't require open source (the api_id page asks GPL code to be published, which we do anyway), a beta
 label, or a minimum layer. Keeping current is our own discipline (3.7).
@@ -911,7 +911,7 @@ regression gate).
 
 | # | Risk | Weight | What we do |
 |---|---|---|---|
-| R1 ★ | **Accounts on unofficial clients are "put under observation"**. A new client's mistakes could get the owner's account limited | High impact, low likelihood | Phase 0 works on Telegram's **test DCs** with a test number first. No bulk actions. FLOOD_WAIT honoured. The first real sign-in uses a spare account if the owner has one |
+| R1 ★ | **Accounts on unofficial clients are "put under observation"**. A new client's mistakes could get the owner's account limited | High impact, low likelihood | Phase 0 works on Telegram's **test DCs** with a test number first. No bulk actions. FLOOD_WAIT honored. The first real sign-in uses a spare account if the owner has one |
 | R2 ★ | **2FA on Direct takes 7–23 minutes** (E) | Certain where 2FA is on | 3.4: slices, a progress bar, once only, the Gateway's help. Assembly halves it |
 | R3 ★ | **The Pi holds a full Telegram session**, and messages cross the LAN unencrypted | Inherent in the Gateway path | 4.5: systemd IP filtering, an encrypted database, `--allow`, plain words in the guide |
 | R4 | **TDLib's upkeep**: Telegram retires old versions. An armhf cross-build may be fiddly. A 25–40 MB binary per architecture | Medium | A pinned commit, CI builds of three architectures, the QEMU fallback, updates with the Gateway's auto-update |
@@ -919,7 +919,7 @@ regression gate).
 | R6 | **The estimates are wrong**: the DSP's 8.5 ms, SHA-256's 400 cycles a byte | Medium | Phase 0 measures before 1b starts. A 2× error leaves the DH under 20 s on the DSP |
 | R7 | **The 320-bit exponent** is a choice, not the specification's letter | Low | Decision 4. Full-length is one constant |
 | R8 | **CDN redirects** for big groups' photos: more code than the rest of the photo path | Medium | In 1b's estimate. Until it's there, a "[Photo: not available yet]" line |
-| R9 | **Memory on a 4 MB Falcon** at about 1.9 MB peak (E) | Low | 16 colours, or fewer photos kept, halve it. EContact's and EWeb's measures apply |
+| R9 | **Memory on a 4 MB Falcon** at about 1.9 MB peak (E) | Low | 16 colors, or fewer photos kept, halve it. EContact's and EWeb's measures apply |
 | R10 | **Emoji and other scripts** (Cyrillic, Arabic, CJK) have no glyphs in GEM's fonts | Certain, cosmetic | Names for emoji. Scripts outside the family's fonts become `?` with a note in the help. GDOS fonts under NVDI cover more |
 | R11 | **Ports and packages** on the Gateway are the owner's | Process | Decision 6 before 1a starts |
 | R12 | **The QR code's size**: the login token makes a version 5–6 QR (37–41 modules). On ST medium it needs 2 × 1-pixel modules | Low | Drawn at 4 px a module on the Falcon and ST high, and 4 × 2 in ST medium. Tested with a phone in phase 1a |

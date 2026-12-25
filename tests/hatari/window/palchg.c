@@ -3,7 +3,7 @@
 /*
  * PALCHG.ACC - the window rig's stand-in for whatever changes the screen's pens while EChat runs (a control
  * panel, another program's palette): a desk accessory that looks twice a second for C:\PALCHG.TRG, deletes it
- * and sets the colours of pens 1 to 3 through the VDI (vs_color), which the window's own vq_color then reads.
+ * and sets the colors of pens 1 to 3 through the VDI (vs_color), which the window's own vq_color then reads.
  * The file's first byte picks the set: '1' or '2'. Used by standin_rig.py --signal ... --only palette.
  */
 #include "tos.h"

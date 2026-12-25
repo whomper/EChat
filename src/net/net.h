@@ -87,7 +87,7 @@ typedef struct {
 	long (*file_size)(const char *path);
 	long (*file_read)(const char *path, long offset, void *buf, long n);
 	/* the screen's pens, as the program shows pictures (a Gateway asked for pens, GATEWAY-PROTOCOL 8.3): n
-	   colours (R G B, 0-255, by hardware register) into rgb, at most max of them; returns n, 0 when there are
+	   colors (R G B, 0-255, by hardware register) into rgb, at most max of them; returns n, 0 when there are
 	   none. NULL: the host has none (docs/DESIGN-NOTE-GATEWAY-PALETTE.md) */
 	int (*palette)(unsigned char *rgb, int max);
 } ECN_HOST;
