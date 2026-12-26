@@ -100,7 +100,7 @@ does. One binary serves both ways of connecting (G 7.4):
 - **Direct connection** on a 68020 or better (Falcon, TT, CT60/63). Our own MTProto 2.0 client runs on the Atari.
   It uses TLS.OVL's AES and SHA-256, the DSP for the 2048-bit key exchange, and common's pic.c, with PIC.OVL on the
   Falcon, for photos.
-- **Through the Gateway** for an ST, or for anyone who ticks it off. A new Gateway service runs TDLib on the Pi and
+- **Through the Gateway** for an ST, or for anyone who unchecks it. A new Gateway service runs TDLib on the Pi and
   talks a small, plain line protocol to the Atari. The Gateway sends photos as the screen's pens (G 7.3, webgate's
   `X-Gateway-Picture`), so an ST decodes no JPEG.
 
@@ -145,7 +145,7 @@ since terms 2.4 forbid Telegram's logo. The icon goes to the owner with the name
 ```
 
 Settings decides the way, under the family's words: **Options > Direct connection**, and Settings' Connection page
-with the Gateway's address and port (G 7.3, 7.4). On a 68000 the Direct tick is greyed out, with the family's
+with the Gateway's address and port (G 7.3, 7.4). On a 68000 the Direct check box is greyed out, with the family's
 tls_ovl_load error.
 
 ---
@@ -644,7 +644,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   "Checking your password… 40%"). While working it shows G 7.3's three phases ("Sending to the Gateway… 12 KB",
   "Receiving… 30 KB") or Direct's own ("Connecting to Telegram's DC 4…", "Checking your password… 3 min left").
   ClaudeST's connection dot is not in it (decided 14 Dec 2026: the family's bar, words only).
-- **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute (ticked while muted), Save photo…,
+- **The ⋮ button** in the chat header opens the chat's context menu: Mark as read, Mute (checked while muted), Save photo…,
   Copy text.
 - **Notices** appear in grey at the right of the title bar for a few seconds ("Photo sent"), as in ClaudeST.
 
@@ -682,7 +682,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
   double-click action is first, G 3.3).
 - **The right-click menu on a chat:** Open, Mark as read, Mute, Pin to top (phase 2: pinning is a write; listed but
   greyed in phase 1), then Delete chat... (decided 19 Dec 2026). Delete chat... always asks first, Cancel the
-  default: a one-to-one chat in the family's box with a tick "Also delete for <name>" (the other side's copy too:
+  default: a one-to-one chat in the family's box with a check box "Also delete for <name>" (the other side's copy too:
   messages.deleteHistory with revoke); a basic group in an alert, since deleting it leaves it first
   (messages.deleteChatUser for oneself, then deleteHistory); a supergroup or channel is "Leave and delete..." in
   an alert (channels.leaveChannel). The row goes from the list and an open chat closes. The Chat menu has the same
@@ -798,7 +798,7 @@ dialog (G 5.6) with the title band.
 - **Where BGEM.NG runs** (G 4.5), the sender is `EChat`, the title "New message", the text "Ann Levi: See you at 8"
   (or "3 new messages in Atari Club"), and the buttons [Open] [Later]. Open brings the window forward with that chat.
   - One notice per chat until it is read. Never for the open chat while the window is on top, nor for a muted chat
-    (unless ticked).
+    (unless checked).
 - **Elsewhere:**
   - The family's bell through `bell.c` (G 5.13: the YM chime on a Falcon, never another program's sound).
   - The window's title gets the count: "EChat (3)".
