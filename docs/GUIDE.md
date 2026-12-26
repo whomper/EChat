@@ -85,7 +85,7 @@ sign in again.
 
 EChat signs in to each service you switch on in **Options >
 Settings...** ([Settings](#settings)). Telegram is switched on unless
-you untick it. Once the connection is up (the status bar says
+you uncheck it. Once the connection is up (the status bar says
 "Online"), EChat asks for the first step in a dialog titled **Sign in to
 Telegram**. Each step answers Telegram's question; Telegram decides
 which comes next.
@@ -238,8 +238,8 @@ kept, encrypted, in EChat's folder (`TGKEY1.DAT` to `TGKEY5.DAT`, one
 for each data centre), and later starts go straight to "Online".
 
 On a Falcon the DSP does the biggest part of the sums, if **Use the DSP
-for the key exchange** is ticked (Settings, the service's page; on by
-default). Untick it only when another program holds the DSP.
+for the key exchange** is checked (Settings, the service's page; on by
+default). Uncheck it only when another program holds the DSP.
 
 Photos sometimes live at another data centre than your account. EChat
 then makes a key there as well, once, and keeps it beside the others.
@@ -336,15 +336,15 @@ frame shows on the open chat's row (else the first), **Up** and **Down**
 move it, and **Return** opens the chat it is on. Tab again, Esc, or
 typing gives the keys back to the reply line. A right-click on a chat, or
 Insert, opens its menu: **Open**, **Mark as read**, **Mute** and **Pin
-to top**, ticked while the chat is muted or pinned: choose one again to
-undo it. The same for the open chat are in the **Chat** menu, ticked the
+to top**, checked while the chat is muted or pinned: choose one again to
+undo it. The same for the open chat are in the **Chat** menu, checked the
 same way. They are greyed while the service
 can't mute or pin; when it refuses, a notice says "Not muted" or "Not
 pinned".
 
 **Delete chat...** (in the same menus) takes a chat out of your list and
 its messages out of your account, after asking: Cancel is the default.
-For a one-to-one chat the box has a tick, **Also delete for** the other
+For a one-to-one chat the box has a check box, **Also delete for** the other
 person, which takes their copy of the messages too. For a group you
 leave it first, and its messages go; for a supergroup or channel the item
 reads **Leave and delete...**. The row goes from the list, and the chat
@@ -393,7 +393,7 @@ the service's own, as it goes:
 | Offline | the connection failed or ended (an alert said why) |
 | Offline: no TCP/IP stack | no STinG or MiNTnet was found |
 | Offline: no memory | not enough memory to start the service |
-| No service switched on: Options > Settings > Services | every service is unticked |
+| No service switched on: Options > Settings > Services | every service is unchecked |
 
 With more than one service on, the bar gives each service's words in
 turn ("Telegram: Signed in  Discord: Online"), so a link that drops shows
@@ -605,13 +605,13 @@ on the left, Cancel and OK at the bottom right. Nothing changes until OK.
 
 ### Services
 
-A tick for each service:
+A check box for each service:
 
 - **Telegram**: an unofficial client that uses Telegram's API.
-  Ticked, EChat connects to Telegram and signs in; unticked (and OK),
+  Checked, EChat connects to Telegram and signs in; unchecked (and OK),
   EChat closes the connection and its chats leave the list.
 - **Discord**: an unofficial client that uses Discord's bot API. Off until
-  you tick it; EChat then asks for the bot's token ([Discord](#discord)).
+  you check it; EChat then asks for the bot's token ([Discord](#discord)).
 
 ### Telegram
 
@@ -641,7 +641,7 @@ switched on ([Connecting EChat](#connecting-echat)).
 - **Ring a bell for a new message**: the family's bell. On by default.
 - **Show a notification**: a notice through BGEM.NG, where it runs
   (without it, nothing shows). On by default.
-- **Also for muted chats**: off by default; ticked, muted chats ring,
+- **Also for muted chats**: off by default; checked, muted chats ring,
   notify and count in the window's title too.
 
 ### The other options
@@ -650,14 +650,14 @@ switched on ([Connecting EChat](#connecting-echat)).
   in, or signs out of one that is ([Signing out](#signing-out)).
 - **Options > Font...**: the font of the list, the chat and the reply
   line ([Hebrew](#hebrew)).
-- **Options > Write a log**: ticked, EChat writes `ECHAT.LOG` next to the
+- **Options > Write a log**: checked, EChat writes `ECHAT.LOG` next to the
   program as things happen, for finding faults: the machine and its
   screen, each connection opened (through which stack, how long it took),
   the key's four steps, what came back from Telegram's data centre and
   when, why a line closed and when EChat tries again, the sign-in's steps
   without what you typed, and the steps through the quit. It never holds
   a message, a name, a phone number, a code, a key or a path. Off unless
-  you tick it.
+  you check it.
 
 ### ECHAT.INF
 
@@ -720,7 +720,7 @@ TLS, which the ST can't do), and the service is off until you switch it on.
 
 ### Connecting EChat
 
-Tick **Discord** in **Options > Settings... > Services** (it is off until you do) and EChat asks for
+Check **Discord** in **Options > Settings... > Services** (it is off until you do) and EChat asks for
 **the bot's token**: a "Sign in to Discord" box with the line "The bot's token (developer portal, Bot page):"
 and a **Token** field that shows stars as you type. Enter the token and choose **Sign in** (Return). EChat keeps
 it encrypted next to the program (the same way it keeps your Telegram API ID and hash), never in
@@ -845,7 +845,7 @@ keep, next to `ECHAT.PRG`:
 | `TGSTATE.DAT` | how far EChat has read Telegram's updates, so that what came while it was away comes in at the next start |
 | `NEAR.DAT` | PIC.OVL's table of the screen's nearest colours |
 | `ECHAT.FNT` | the fonts the Font dialog found |
-| `ECHAT.LOG` | the connections and the steps through the quit, written as they happen, with Options > Write a log ticked |
+| `ECHAT.LOG` | the connections and the steps through the quit, written as they happen, with Options > Write a log checked |
 | `CRASH.LOG` | what happened, should EChat crash |
 
 EChat writes these names in lower case (`echat.inf`, `tgkey1.dat`), as
@@ -891,7 +891,7 @@ sign in again.
 ### Stuck on "Connecting to Telegram..."
 
 If the status bar stays on "Connecting to Telegram..." or says
-"Offline: trying again in ...", tick **Options > Write a log**, quit, start
+"Offline: trying again in ...", check **Options > Write a log**, quit, start
 EChat again, wait a minute and look in `ECHAT.LOG`:
 
 - "the stack couldn't open ...": STinG or MiNTnet has no route out:
@@ -918,7 +918,7 @@ what to do. When the connection is lost, the alert says why once, and
 the status bar says "Offline: trying again in 1 s", then "Connecting to
 Telegram...": EChat connects again by itself, waiting longer after each
 try (up to a minute), and goes on where it was, signed in. To try at
-once, untick Telegram in Settings > Services, press OK, then tick it
+once, uncheck Telegram in Settings > Services, press OK, then check it
 again (or start EChat again).
 
 - **"Telegram: signing in needs your own API ID and API hash: get them
