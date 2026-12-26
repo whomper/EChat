@@ -452,8 +452,8 @@ branch 7; the whole first scenario, 0.8 passed 6 of 7 and this branch 4 of 6), a
   against 210 to 220; limit 300). **Not proven:** a real Gateway (the stand-in's `aerapens` pens are real, its answers are not a Gateway's);
   pens on a real ST or STE, a real TOS 1.x and a real STinG (Hatari's only); `_MCH` and `_CPU` on a CT60, a Hades or a Milan; pens at 16 colors on screen
   (EChat does not run in ST low) and at 256 (the stand-in has them, no screen of that depth runs on a 68000 here); a palette that changes while
-  connected (`K need` covers a Gateway that lost it; a resolution switch connects again); the owner's words ("Pictures for this screen are not
-  available", the Save refusal) are proposals like the others.
+  connected (`K need` covers a Gateway that lost it; a resolution switch connects again); the Signal words, "Pictures for this screen are not
+  available" and the Save refusal included, are confirmed by the owner (26 Dec 2026).
   - *The Save refusal's words* (25 Dec): the passing notice `Can't save: made for this screen` (32 letters; it was "This picture can't be saved: it was made for this
     screen", 57, which the chat's header never had room for beside the list on an ST in medium). A notice is drawn in the header's free part, right-aligned;
     one that does not fit beside the chat's name now takes the room from the name (the name stays in the list and its tooltip), down to nothing,
