@@ -17,7 +17,8 @@
 #define ID_MAX 48		/* net.h's ECN_ID */
 #define QUIET_MS 1500		/* after a key or a press */
 #define SETTLE_MS 400		/* after the first want of a burst: the list is drawn first */
-#define STALE_MS 3000		/* a want not asked again by now is dropped (the user scrolled away) */
+#define VIEW_MS 400		/* after a view change, the wants the redraw didn't ask again are dropped (the user scrolled away) */
+#define STALE_MS 60000UL	/* and a want nobody has asked again for this long, whatever (a view change missed) */
 #define NONE_MS 600000UL	/* a picture that wasn't there is asked for again after ten minutes */
 #define FLIGHT_MS 40000UL	/* a request that never answered */
 #define PER_HOUR 60		/* requests to one service in an hour */
@@ -40,7 +41,7 @@ typedef struct {
 	long srclen;
 	short prio;
 	unsigned char svc, what, size, state;
-	unsigned char disk_tried, from_disk, from_net, working;
+	unsigned char disk_tried, from_disk, from_net, working, gen;
 	char id[ID_MAX];
 } ICON;
 
@@ -52,7 +53,8 @@ typedef struct {
 static ICON_CFG cfg;
 static ICON *tab;
 static int ntab, enabled, started;
-static unsigned long clk, last_act, first_want;
+static unsigned long clk, last_act, first_want, view_ms;
+static unsigned char view_gen;
 static unsigned long svc_until[SVCS], svc_last[SVCS], hour_start[SVCS];
 static short hour_n[SVCS];
 static long n_asked, n_disk, n_got, n_failed;
@@ -459,6 +461,7 @@ const void *icons_get(int svc, int what, const char *id, unsigned long ver, int 
 		e->have_ver = 0;
 	}
 	e->used = ++clk;
+	e->gen = view_gen;
 	e->want_ver = (uint32_t)ver;
 	e->prio = (short)prio;
 	if (e->state == S_NONE && e->have_ver == (uint32_t)ver && now < e->none_until)
@@ -475,6 +478,12 @@ const void *icons_get(int svc, int what, const char *id, unsigned long ver, int 
 			first_want = now;
 	}
 	return e->form;
+}
+
+void icons_view(void)
+{
+	view_gen++;
+	view_ms = icons_on() ? cfg.ms() : 0;
 }
 
 void icons_activity(void)
@@ -585,7 +594,7 @@ int icons_turn(void)
 	/* the wants nobody asked again lately are dropped; a request that never answered ends */
 	for (i = 0; i < ntab; i++) {
 		e = &tab[i];
-		if (e->state == S_WANT && now - e->wanted_ms > STALE_MS) {
+		if (e->state == S_WANT && ((e->gen != view_gen && now - view_ms > VIEW_MS) || now - e->wanted_ms > STALE_MS)) {
 			if (e->form)
 				e->state = S_READY;
 			else

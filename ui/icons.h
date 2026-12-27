@@ -62,6 +62,10 @@ const void *icons_get(int svc, int what, const char *id, unsigned long ver, int 
 void icons_got(int svc, int what, const char *id, const char *ver, const unsigned char *d, long n);
 /* the service asks for a pause: nothing is asked of it for this many seconds */
 void icons_wait(int svc, long seconds);
+/* the list shown changed (scrolled, put in another order, another service or server): the wants the next drawing doesn't ask
+   again within a moment are dropped, so a scrolled-past picture is never fetched; those still in view stay wanted, however
+   long their turn takes */
+void icons_view(void);
 /* a key or a mouse press: the module's work waits for a quiet spell */
 void icons_activity(void);
 /* one step of the lazy work (at most one request, one file read, or one decode), 1 when it did something.

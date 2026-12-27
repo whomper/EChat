@@ -299,6 +299,7 @@ static short nvis, nheads;
    this screen can show them (icons_gem_init) */
 static short opt_pictures = 1, pic_ok;
 #define pic_show() (pic_ok && opt_pictures && icons_on())
+static void pic_view(void);
 #define MAXGD 24
 #define MAXCAT 96
 static struct {
@@ -1909,6 +1910,25 @@ static const char *list_head(void)
 
 /* a tree's heading row (a category's or "direct messages"): a triangle, its name in bold, its
    unread count on a badge while it is folded, on a grey band; y as an item's */
+/* the list shown has changed (scrolled, put in another order, another service or server): the pictures wanted are
+   asked for again for the rows now in view and the title bar, and the wants that are not repeated are dropped
+   (icons_view), so that a scrolled-past picture is never fetched, and one in view waits its turn however long it is */
+static void pic_view(void)
+{
+	short i, gi;
+	if (!pic_show())
+		return;
+	icons_view();
+	for (i = 0; i < list_rows && list_top + i < nvis; i++) {
+		const ITEM *it = &items[list_top + i];
+		if (!it->heading && it->icon && lrow_h - 12 >= ICON_ROW)
+			icons_get(it->svc, ICON_CHAT, it->id, it->icon, ICON_ROW, i);
+	}
+	gi = act_svc >= 0 && act_svc < nsvc && svc_tree[act_svc] ? sel_gi[act_svc] : 0;
+	if (gi > 0 && gdt[gi - 1].icon && gdt[gi - 1].gid[0])
+		icons_get(act_svc, ICON_SERVER, gdt[gi - 1].gid, gdt[gi - 1].icon, ICON_HEAD, -1);
+}
+
 static void draw_head_row(const ITEM *it, short x, short y, short lr)
 {
 	short y0 = y - 1, y1 = y + lrow_h - 3, ty = y0 + (y1 - y0 + 1 - ch) / 2, n = (short)strlen(it->label), k;
@@ -4213,6 +4233,7 @@ static void resort(void)
 	if (list_top > 0 && list_top >= nvis)
 		list_top = nvis > 0 ? nvis - 1 : 0;
 	say_view();
+	pic_view();
 	resort_due = 0;
 	rs_rows = 1;
 	if (!shown || rs_count < 0 || list_due || (dirty & (D_LIST | D_SIDEBAR | D_WHOLE)) || sb_hidden) {
@@ -7874,6 +7895,7 @@ static void svc_drop_chats(short i)
 	order_items();
 	lcur = -1;
 	list_top = 0;
+	icons_view();
 	if (cur_svc == i)
 		close_chat();
 	if (ask_svc == i)
@@ -8389,6 +8411,7 @@ static void view_changed(void)
 	rs_count = -1;
 	list_due = rs_bar = 0;
 	say_view();
+	pic_view();
 	dirty |= D_SIDEBAR | D_LIST | D_RAIL | D_TITLE;
 	resort_due = 0;
 	svc_menu_tick();
@@ -9216,6 +9239,7 @@ static void list_scrolled(short old)
 	GRECT m;
 	if (n == 0)
 		return;
+	pic_view();
 	lbar.top = list_top;
 	if (rs_bar || list_due) {
 		rs_bar = list_due = 0;	/* (the slider or the rows not yet drawn as they are: the whole list) */
@@ -9747,6 +9771,7 @@ static void chat_gone(short sv, const char *id)
 	lcur = -1;
 	if (list_top >= nvis)
 		list_top = nvis > 0 ? nvis - 1 : 0;
+	pic_view();
 	if (sv == cur_svc && !strcmp(id, cur_id)) {
 		close_chat();
 		chat_menu_update();

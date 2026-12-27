@@ -279,15 +279,30 @@ int main(void)
 	CHECK(asks == 1);
 	icons_exit();
 
-	/* 4: a want nobody asks again is dropped (scrolled away): never asked */
+	/* 4: a want the view change leaves out (scrolled away) is dropped: never asked; one still in view waits as long as it
+	   must, whatever the time */
 	start(32, 1);
 	icons_get(0, ICON_CHAT, "s1", v, ICON_ROW, 0);
+	icons_get(0, ICON_CHAT, "s2", v, ICON_ROW, 1);
+	icons_view();
+	T += 600;
+	icons_get(0, ICON_CHAT, "s2", v, ICON_ROW, 0);	/* the next drawing shows s2 still */
 	T += 5000;
 	run(40);
-	CHECK(asks == 0);
-	/* the same picture wanted again later is asked */
+	CHECK(asks == 1 && !strcmp(last_ask, "s2"));		/* s1 never asked */
+	icons_get(0, ICON_CHAT, "s1", v, ICON_ROW, 0);		/* scrolled back: wanted again */
+	run(30);
+	CHECK(asks == 1);					/* (s2's request is in flight: one at a time) */
+	give("s2", "v1", "S..", 3);
+	run(30);
 	icons_get(0, ICON_CHAT, "s1", v, ICON_ROW, 0);
 	run(30);
+	CHECK(asks == 2 && !strcmp(last_ask, "s1"));
+	icons_exit();
+	start(32, 1);
+	icons_get(0, ICON_CHAT, "w1", v, ICON_ROW, 0);
+	T += 20000;					/* no view change in 20 s: still wanted (a slow job ahead of it) */
+	run(40);
 	CHECK(asks == 1);
 	icons_exit();
 
