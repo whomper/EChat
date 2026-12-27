@@ -6969,6 +6969,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 	case ECN_EV_WAIT:		/* a pause asked for: its words, for its seconds */
 		to_atari(ev->text, wait_text, sizeof(wait_text), 0);
 		wait_until = tos_ms() + (unsigned long)(ev->seconds > 0 ? ev->seconds : 1) * 1000UL;
+		icons_wait(i, ev->seconds);	/* (no picture is asked of it for that long either) */
 		status_update();
 		break;
 	}
@@ -8019,6 +8020,8 @@ static short inf_setting(const char *l)
 		opt_muted = inf_num(&v) != 0;
 	} else if (inf_key(l, "NOTIFY", &v)) {
 		opt_notify = inf_num(&v) != 0;
+	} else if (inf_key(l, "PICTURES", &v)) {
+		opt_pictures = inf_num(&v) != 0;
 	} else if (inf_key(l, "NATFEATS", &v)) {
 		/* the emulator's console, for the test rigs only (common's
 		   nf.S): written back only when read */
@@ -8076,7 +8079,7 @@ static short inf_sect_of(const char *l)
 }
 
 static const char *const inf_opts[] = {
-	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS"
+	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS", "PICTURES"
 };
 #define INF_OPTS (short)(sizeof(inf_opts) / sizeof(inf_opts[0]))
 
@@ -8140,13 +8143,14 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 		strlcpy_(v, tz_name, vn);
 		s = "the time zone, as Europe/London; empty = the system's TZ, else UTC";
 		break;
+	case 10: n = opt_pictures; s = "pictures for chats and servers (Settings > Pictures): 1 on, 0 off"; break;
 	default:
 		n = (u16)nf_on;
 		s = "the emulator's console, for the test rigs (1 on)";
 		add = nf_read;
 		break;
 	}
-	if ((k >= 1 && k <= 5) || k == 9)
+	if ((k >= 1 && k <= 5) || k == 9 || k == 10)
 		snprintf(v, vn, "%u", n);	/* a number */
 	strlcpy_(note, s, nn);
 	return add;
@@ -10498,6 +10502,28 @@ static void sd_notices(SETTINGS *s, short x, short y, void *user)
 	set_tick(s, x, set_y(s, 2), "Also for muted chats", &sd_muted);
 }
 
+/* Settings > Pictures (DESIGN-ICONS.md 6): the check box, and the cache cleared after asking */
+static short sd_pic;
+
+static void sd_pic_clear(SETTINGS *s, void *user)
+{
+	(void)s; (void)user;
+	if (alert(2, "[2][Remove the saved pictures?|They are fetched again as|chats come into view.][Remove|Cancel]") == 1) {
+		icons_clear();
+		NF_LINE("ECHAT icon cache cleared\n");
+	}
+}
+
+static void sd_pictures(SETTINGS *s, short x, short y, void *user)
+{
+	short t;
+	(void)y; (void)user;
+	t = set_tick(s, x, set_y(s, 0), "Show pictures for chats", &sd_pic);
+	if (!pic_ok)
+		set_tick_enable(s, t, 0);	/* (this screen has no room for them) */
+	set_button(s, x, set_y(s, 2), 22, "Clear icon cache...", sd_pic_clear, 0);
+}
+
 static void settings_uncovered(short x, short y, short w, short h)
 {
 	redraw(D_ALL, x, y, w, h);
@@ -10505,7 +10531,7 @@ static void settings_uncovered(short x, short y, short w, short h)
 
 static void settings_open(void)
 {
-	static SET_PAGE pages[NSVC + 2];
+	static SET_PAGE pages[NSVC + 3];
 	SET_DEF d;
 	short ok, i, w = SET_PW, set_on = 0;
 
@@ -10520,6 +10546,9 @@ static void settings_open(void)
 	}
 	pages[nsvc + 1].name = "Notices";
 	pages[nsvc + 1].build = sd_notices;
+	pages[nsvc + 2].name = "Pictures";
+	pages[nsvc + 2].build = sd_pictures;
+	sd_pic = opt_pictures;
 	sd_bell = opt_bell;
 	sd_notify = opt_notify;
 	sd_muted = opt_muted;
@@ -10536,7 +10565,7 @@ static void settings_open(void)
 	memset(&d, 0, sizeof(d));
 	d.title = "Settings";
 	d.pages = pages;
-	d.npages = nsvc + 2;
+	d.npages = nsvc + 3;
 	d.page_w = w;
 	d.height = nsvc + 7 > 11 ? nsvc + 7 : 11;
 	if (i < nsvc && d.height < 16)
@@ -10578,6 +10607,11 @@ static void settings_open(void)
 		}
 		memset(sd_id, 0, sizeof(sd_id));
 		memset(sd_hash, 0, sizeof(sd_hash));
+	}
+	if (opt_pictures != sd_pic) {
+		opt_pictures = sd_pic;
+		icons_enable(opt_pictures && pic_ok);
+		dirty |= D_LIST;
 	}
 	opt_bell = sd_bell;
 	opt_notify = sd_notify;
