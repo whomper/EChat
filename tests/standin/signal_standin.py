@@ -27,6 +27,9 @@ usage: signal_standin.py [--port PORT] [--log FILE] [--secret S] [options]
   --lockout           AUTH is answered X 423 and the connection closed
   --oversize-line     one line of 5000 bytes is sent right after OK (the adapter must skip it)
   --oversize-photo    PIC is answered by a block bigger than the limit the stand-in announced
+  --no-icons          an old Gateway: OK has no seventh field, I rows no picture version, ICON is not a verb it knows
+  --icon-change       Ann's picture changes after the first ICON for it: a new version in her row (pushed), another picture
+  --slow-icons MS     ICON is answered after MS milliseconds
   --no-photo          PIC is answered "the picture is gone" (P with 0x0 and a reason)
   --send-fail         SEND is answered X 403
   --rate-limit N      the first N SENDs are answered X 429 and Z 1
@@ -48,6 +51,7 @@ MAX_LINE = 4096
 MAX_TEXT = 2000
 MAX_PUT = 1048576
 MAX_PHOTO = 196608
+MAX_ICON = 24576
 SECRET = "ABCDEFGHJKMNPQRS"	# fake; the adapter is given "ABCD-EFGH-JKMN-PQRS"
 
 JPEG = bytes.fromhex(
@@ -110,6 +114,7 @@ def proof(secret, kind, a, b):
 class Chat:
     def __init__(self, cid, title, kind, flags=""):
         self.id, self.title, self.kind, self.flags = cid, title, kind, flags
+        self.icon = ""	# the picture's version token (docs/PROPOSAL-GATEWAY-ICONS.md), "" none
         self.msgs = []	# dicts: id, time, flags, sender, reply, kind, extra, text
         self.unread = 0
 
@@ -130,7 +135,8 @@ class World:
         fam = self.add("c3", "Family group (fake)", "G", "P")
         club = self.add("c4", "Atari club (fake)", "G", "R")
         self.add("c5", "Note to Self", "U", "N")
-        self.add("c6", "Cleo Example", "U")
+        cleo = self.add("c6", "Cleo Example", "U")
+        ann.icon, fam.icon, cleo.icon = "k3f9a1", "g7b2c9", "n0pic1"       # Ben has none; Cleo has a version but no picture
         self.put(ann, t0 - 5000, "", "", "T", "", "Hello from Ann")
         self.put(ann, t0 - 4900, "or", "", "T", "", "Hi Ann")
         self.put(ann, t0 - 4000, "", "", "T", "", "\u05e9\u05dc\u05d5\u05dd Ann")
@@ -170,7 +176,27 @@ class World:
             prev = last["text"] or last["extra"] or ""
             if c.kind == "G" and last["sender"]:
                 prev = last["sender"].split()[0] + ": " + prev
-        return mkline("I", c.id, c.kind, c.flags or "-", last["time"] if last else 0, c.unread, c.title, prev)
+        row = ["I", c.id, c.kind, c.flags or "-", last["time"] if last else 0, c.unread, c.title, prev]
+        if not OPTS.no_icons:
+            row.append(c.icon or "-")
+        return mkline(*row)
+
+
+_icons = {}
+
+
+def icon_jpeg(ver):
+    """a small fake picture for a version token: a flat colour from the token and a white disc (no real face)"""
+    if ver not in _icons:
+        import io
+        from PIL import Image, ImageDraw
+        h = sum(ord(ch) * (i + 3) for i, ch in enumerate(ver))
+        im = Image.new("RGB", (48, 48), (60 + h * 37 % 160, 60 + h * 91 % 160, 60 + h * 53 % 160))
+        ImageDraw.Draw(im).ellipse((12, 8, 36, 32), fill=(255, 255, 255))
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=85)
+        _icons[ver] = b.getvalue()
+    return _icons[ver]
 
 
 def msg_line(chat, m, tag="-"):
@@ -374,7 +400,7 @@ def handle(conn, line):
             conn.authed = True
             conn.t_auth = time.time()
             log("auth ok")
-            conn.send(mkline("OK", "1.0", MAX_LINE, MAX_TEXT, MAX_PUT, MAX_PHOTO, int(OPTS.qr_seconds)))
+            conn.send(mkline("OK", "1.0", MAX_LINE, MAX_TEXT, MAX_PUT, MAX_PHOTO, int(OPTS.qr_seconds), *([] if OPTS.no_icons else [MAX_ICON])))
             if OPTS.oversize_line:
                 conn.send(b"X\t400\t-\t" + b"y" * 5000 + b"\n")
             a_state(conn)
@@ -458,6 +484,23 @@ def handle(conn, line):
                 m = w.put(c, 1796900400 + w.sends, "o", "", "T", "", text, f[2] if f[2] != "0" else "")
                 conn.send(msg_line(c, m, tag))
                 conn.send(w.row_line(c))
+    elif verb == "ICON" and not OPTS.no_icons:
+        c = w.chat(f[1])
+        if OPTS.slow_icons:
+            time.sleep(OPTS.slow_icons / 1000.0)
+        if not c:
+            conn.send(mkline("X", 404, "ICON", "No such chat"))
+        elif not c.icon or c.icon == "n0pic1":
+            conn.send(mkline("N", f[1], "-", "0x0", "No picture", 0))
+        else:
+            data = icon_jpeg(c.icon)
+            conn.send(mkline("N", f[1], c.icon, "48x48", "-", len(data)))
+            conn.send(data + b"\n")
+            if OPTS.icon_change and c.id == "c1" and c.icon == "k3f9a1":
+                with w.lock:
+                    c.icon = "k3f9a2"      # the contact changed her picture: a new version, her row pushed
+                    conn.send(w.row_line(c))
+                log("tx I (a new picture version)")
     elif verb == "PIC":
         c = w.chat(f[1])
         if not c:
@@ -554,6 +597,9 @@ def main():
     ap.add_argument("--oversize-line", action="store_true")
     ap.add_argument("--oversize-photo", action="store_true")
     ap.add_argument("--no-photo", action="store_true")
+    ap.add_argument("--no-icons", action="store_true")
+    ap.add_argument("--icon-change", action="store_true")
+    ap.add_argument("--slow-icons", type=int, default=0)
     ap.add_argument("--send-fail", action="store_true")
     ap.add_argument("--rate-limit", type=int, default=0)
     ap.add_argument("--send-silent", action="store_true")

@@ -66,7 +66,7 @@ struct ECN {
 	unsigned long t_deadline, last_rx, last_tx, retry_at, backoff, backoff0, ping_ms, dead_ms, send_ms;
 	unsigned long pause_until, last_list, rnd;
 	int have_pause, listed_once, want_list, first_fail_said, manual_link, ever_live, refill;
-	long max_text, max_put, max_photo;
+	long max_text, max_put, max_photo, max_icon;
 	long total;
 	/* the lines in and out */
 	char rx[RXN];
@@ -76,13 +76,19 @@ struct ECN {
 	unsigned long nskipped, nlines;
 	/* a photo block coming in */
 	struct {
-		int on, skip, big, w, h;
+		int on, skip, big, w, h, icon;
+		char ver[ECN_NAME];		/* an icon block: the picture's version */
 		long need, have, len;
 		unsigned char *buf;
 		char chat[ECN_ID], msg[ECN_ID];
 	} blk;
 	unsigned char *pbuf;
 	int pfree;
+	/* a chat's small picture asked for (get_icon, docs/PROPOSAL-GATEWAY-ICONS.md): one at a time */
+	struct {
+		int st;			/* W_FREE, W_WANT (to send), W_SENT (asked), W_FAIL (to say) */
+		char chat[ECN_ID], why[64];
+	} ic;
 	/* a message or picture going out */
 	struct {
 		int on;
@@ -244,6 +250,10 @@ static void drop(ECN *n, const char *why, int hold)
 		say(n, ECN_EV_ERROR, "The link to the Gateway was lost: the last message may not have been sent.", 0);
 	}
 	n->put.on = 0;
+	if (n->ic.st == W_SENT || n->ic.st == W_WANT) {
+		n->ic.st = W_FAIL;
+		sg_copy(n->ic.why, (int)sizeof n->ic.why, "The link to the Gateway was lost");
+	}
 	for (i = 0; i < PW_N; i++)
 		if (n->w[i].st == W_SENT || n->w[i].st == W_WANT) {
 			n->w[i].st = W_FAIL;
@@ -400,6 +410,44 @@ static void on_row(ECN *n, char **f, int nf)
 	c->unread = (int)sg_num(f[5]);
 	sg_copy(c->title, ECN_NAME, f[6]);
 	sg_copy(c->preview, ECN_NAME, f[7]);
+	if (has(nf, 9) && !sg_none(f[8]) && n->max_icon > 0)
+		sg_copy(c->icon, (int)sizeof c->icon, f[8]);	/* the picture's version token (a later field: an old Gateway has none) */
+}
+
+/* N <chat> <version> <WxH> <why> <bytes>, then the bytes: the answer to ICON */
+static void on_icon_header(ECN *n, char **f, int nf)
+{
+	long bytes;
+	if (!has(nf, 6))
+		return;
+	bytes = sg_num(f[5]);
+	if (n->ic.st == W_SENT && !strcmp(n->ic.chat, f[1]))
+		n->ic.st = W_FREE;
+	if (bytes <= 0 || bytes > n->max_icon) {
+		QE *e = qpush(n);
+		if (e) {
+			e->ev.type = ECN_EV_ICON;
+			e->ev.code = ECN_ICON_CHAT;
+			sg_copy(e->ev.msg.chat, ECN_ID, f[1]);
+			sg_copy(e->ev.text, (int)sizeof e->ev.text, bytes > 0 ? "The picture is too big" : sg_none(f[4]) ? "No picture" : f[4]);
+		}
+		if (bytes <= 0)
+			return;
+	}
+	n->blk.skip = bytes > n->max_icon;
+	if (!n->blk.skip) {
+		n->blk.buf = (unsigned char *)malloc((size_t)bytes);
+		if (!n->blk.buf)
+			n->blk.skip = 1;
+	}
+	n->blk.on = 1;
+	n->blk.icon = 1;
+	n->blk.need = bytes + 1;
+	n->blk.have = 0;
+	n->blk.len = bytes;
+	n->blk.big = 0;
+	sg_copy(n->blk.chat, ECN_ID, f[1]);
+	sg_copy(n->blk.ver, (int)sizeof n->blk.ver, sg_none(f[2]) ? "" : f[2]);
 }
 
 static void on_photo_header(ECN *n, char **f, int nf)
@@ -420,6 +468,7 @@ static void on_photo_header(ECN *n, char **f, int nf)
 		return;
 	}
 	n->blk.skip = 0;
+	n->blk.icon = 0;
 	if (bytes > n->max_photo || bytes > PHOTO_MAX) {
 		n->blk.skip = 1;
 		photo_failed(n, f[1], f[2], big, "The picture is too big for this machine");
@@ -442,7 +491,18 @@ static void on_photo_header(ECN *n, char **f, int nf)
 
 static void block_done(ECN *n)
 {
-	if (n->blk.buf) {
+	if (n->blk.buf && n->blk.icon) {
+		QE *e = qpush(n);
+		if (e) {
+			e->ev.type = ECN_EV_ICON;
+			e->ev.code = ECN_ICON_CHAT;
+			sg_copy(e->ev.msg.chat, ECN_ID, n->blk.chat);
+			sg_copy(e->ev.hint, (int)sizeof e->ev.hint, n->blk.ver);
+			e->ev.data = n->blk.buf;
+			e->ev.len = n->blk.len;
+			n->blk.buf = 0;
+		}
+	} else if (n->blk.buf) {
 		QE *e = qpush(n);
 		if (e) {
 			e->ev.type = ECN_EV_PHOTO;
@@ -512,6 +572,11 @@ static void on_x(ECN *n, char **f, int nf)
 		if (n->snd.on && !strcmp(tag, n->snd.tag)) {
 			n->snd.on = 0;
 			say(n, ECN_EV_ERROR, text[0] ? text : "The message was not sent.", (int)code);
+		}
+	} else if (!strcmp(ctx, "ICON")) {
+		if (n->ic.st == W_SENT) {
+			n->ic.st = W_FAIL;
+			sg_copy(n->ic.why, (int)sizeof n->ic.why, "No picture");
 		}
 	} else if (!strcmp(ctx, "PIC")) {
 		int i;
@@ -596,6 +661,8 @@ static void on_ok(ECN *n, char **f, int nf)
 	n->max_text = has(nf, 4) && sg_num(f[3]) > 0 && sg_num(f[3]) < 2000 ? sg_num(f[3]) : 2000;
 	n->max_put = has(nf, 5) && sg_num(f[4]) > 0 && sg_num(f[4]) < PUT_MAX ? sg_num(f[4]) : PUT_MAX;
 	n->max_photo = has(nf, 6) && sg_num(f[5]) > 0 && sg_num(f[5]) < PHOTO_MAX ? sg_num(f[5]) : PHOTO_MAX;
+	/* OK 1.0 <line> <text> <put> <photo> <qr seconds> <icon>: the last is the pictures' (0 or absent: none) */
+	n->max_icon = has(nf, 8) && sg_num(f[7]) > 0 ? (sg_num(f[7]) < 24576L ? sg_num(f[7]) : 24576L) : 0;
 	n->state = S_LIVE;
 	n->backoff = 0;
 	n->first_fail_said = 0;
@@ -702,6 +769,9 @@ static void on_line(ECN *n, char *line)
 		break;
 	case 'P':
 		on_photo_header(n, f, nf);
+		break;
+	case 'N':
+		on_icon_header(n, f, nf);
 		break;
 	case 'A':
 		on_a(n, f, nf);
@@ -869,6 +939,8 @@ static void pump_out(ECN *n)
 static void pic_run(ECN *n)
 {
 	int i, out = 0;
+	if (n->ic.st == W_WANT && n->max_icon > 0 && !tx_line(n, "ICON", n->ic.chat, "64x64", "24576", (const char *)0))
+		n->ic.st = W_SENT;
 	for (i = 0; i < PW_N; i++)
 		out += n->w[i].st == W_SENT;
 	for (i = 0; i < PW_N && out < PIC_OUT; i++) {
@@ -947,11 +1019,20 @@ static int sg_poll(ECN *n, ECN_EVENT *ev)
 			n->out.ev.msg.text = n->out.text;
 			n->out.ev.msg.what = n->out.what;
 		}
-		if (n->out.ev.type == ECN_EV_PHOTO && n->out.ev.data) {
+		if ((n->out.ev.type == ECN_EV_PHOTO || n->out.ev.type == ECN_EV_ICON) && n->out.ev.data) {
 			n->pbuf = (unsigned char *)n->out.ev.data;
 			n->pfree = 1;
 		}
 		*ev = n->out.ev;
+		return 1;
+	}
+	if (n->ic.st == W_FAIL) {
+		memset(ev, 0, sizeof *ev);
+		ev->type = ECN_EV_ICON;
+		ev->code = ECN_ICON_CHAT;
+		sg_copy(ev->msg.chat, ECN_ID, n->ic.chat);
+		sg_copy(ev->text, (int)sizeof ev->text, n->ic.why[0] ? n->ic.why : "No picture");
+		n->ic.st = W_FREE;
 		return 1;
 	}
 	for (i = 0; i < PW_N; i++)
@@ -1302,6 +1383,23 @@ static void sg_stop(ECN *n)
 		tx_line(n, "STOP", (const char *)0);
 }
 
+/* a chat's small picture (ECN_ICON_CHAT): ICON to the Gateway, one at a time; ECN_EV_ICON follows */
+static int sg_get_icon(ECN *n, int what, const char *chat)
+{
+	if (what != ECN_ICON_CHAT || !ok_id(chat))
+		return ECN_E_NOTSUP;
+	if (!ready(n))
+		return ECN_E_STATE;
+	if (n->max_icon <= 0)
+		return ECN_E_NOTSUP;
+	if (n->ic.st != W_FREE)
+		return !strcmp(n->ic.chat, chat) && n->ic.st != W_FAIL ? ECN_OK : ECN_E_NOTYET;
+	sg_copy(n->ic.chat, ECN_ID, chat);
+	n->ic.why[0] = 0;
+	n->ic.st = W_WANT;
+	return ECN_OK;
+}
+
 static void *sg_take_data(ECN *n, const ECN_EVENT *ev)
 {
 	if (!ev || ev->type != ECN_EV_PHOTO || !ev->data || ev->data != n->pbuf)
@@ -1329,5 +1427,6 @@ const ECN_NET ecn_signal = {
 	0,			/* key_file: the pairing secret is asked as ECN_ASK_TOKEN */
 	sg_take_data, sg_free_data,
 	sg_open_newer,
-	0, 0, 0, 0, 0, 0	/* ad, leave, delete_chat, resolve, join, search */
+	0, 0, 0, 0, 0, 0,	/* ad, leave, delete_chat, resolve, join, search */
+	sg_get_icon
 };

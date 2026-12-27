@@ -43,6 +43,9 @@ SCENARIOS = [
     ("silent", ["--silent-after", "0.5"], [("silent now", 1, 1), ("auth ok", 2, 2)]),
     ("sendsilent", ["--send-silent"], [("rx SEND", 2, 2)]),
     ("putstop", [], [("rx PUT block", 0, 0), ("auth ok", 2, 2)]),
+    ("icons", [], [("rx ICON", 3, 3)]),
+    ("iconchange", ["--icon-change"], [("rx ICON", 2, 2), ("tx I (a new picture version)", 1, 1)]),
+    ("noicons", ["--no-icons"], [("rx ICON", 0, 0)]),
 ]
 
 

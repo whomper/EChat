@@ -223,6 +223,12 @@ static void drain(void)
 		r->mtime = ev.msg.time;
 		r->mflags = ev.msg.flags;
 		r->mkind = ev.msg.kind, r->mw = ev.msg.photo_w, r->mh = ev.msg.photo_h;
+		if (ev.type == ECN_EV_ICON) {
+			r->pcode = ev.code;
+			r->plen = ev.data ? ev.len : -1;
+			if (ev.data)
+				memcpy(r->pdata, ev.data, (size_t)(ev.len < 64 ? ev.len : 64));
+		}
 		if (ev.type == ECN_EV_PHOTO) {
 			r->pcode = ev.code;
 			r->plen = ev.data ? ev.len : -1;
@@ -507,6 +513,82 @@ static void sc_photo(void)
 	check(p && p->pcode == 1 && p->plen > 100, "the big one handed over (take_data), the same bytes");
 	finish();
 	check_log();
+}
+
+/* ---- pictures (docs/PROPOSAL-GATEWAY-ICONS.md): the rows' version tokens, ICON and its N answers ---- */
+static int p_icon(int from) { return count_type(from, ECN_EV_ICON) > 0; }
+static REC *icon_ev(int from, int nth)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_ICON && nth-- == 0)
+			return &rec[i];
+	return 0;
+}
+
+static void sc_icons(void)
+{
+	int mark;
+	REC *a, *p;
+	up();
+	net->list(ac, 0, 50);
+	check(pump(3000, p_rows6, 0), "the six rows");
+	a = chat_row(0, "Ann Test");
+	check(a && !strcmp(a->chat.icon, "k3f9a1"), "Ann's row carries her picture's version");
+	check(chat_row(0, "Family group") && !strcmp(chat_row(0, "Family group")->chat.icon, "g7b2c9"), "so does the group's");
+	check(chat_row(0, "Ben Sample") && !chat_row(0, "Ben Sample")->chat.icon[0], "Ben has none");
+	check(net->get_icon != 0 && net->get_icon(ac, ECN_ICON_SERVER, "c1") == ECN_E_NOTSUP, "a server's icon is not a Signal thing");
+	check(net->get_icon(ac, ECN_ICON_CHAT, "bad id") == ECN_E_NOTSUP, "a bad id is refused");
+	mark = nrec;
+	check(net->get_icon(ac, ECN_ICON_CHAT, "c1") == ECN_OK, "get_icon accepted");
+	check(net->get_icon(ac, ECN_ICON_CHAT, "c3") == ECN_E_NOTYET, "one at a time: the second waits");
+	check(net->get_icon(ac, ECN_ICON_CHAT, "c1") == ECN_OK, "the same again: the same wish");
+	check(pump(3000, p_icon, mark), "the picture comes (ECN_EV_ICON)");
+	p = icon_ev(mark, 0);
+	check(p && p->pcode == ECN_ICON_CHAT && !strcmp(p->mchat, "c1") && !strcmp(p->hint, "k3f9a1") && p->plen > 100 &&
+	      p->pdata[0] == 0xff && p->pdata[1] == 0xd8, "a JPEG for Ann, with its version");
+	mark = nrec;
+	check(net->get_icon(ac, ECN_ICON_CHAT, "c6") == ECN_OK && pump(3000, p_icon, mark), "Cleo: answered");
+	p = icon_ev(mark, 0);
+	check(p && p->plen == -1 && !strcmp(p->mchat, "c6") && p->text[0], "no picture, and why");
+	mark = nrec;
+	check(net->get_icon(ac, ECN_ICON_CHAT, "c3") == ECN_OK && pump(3000, p_icon, mark), "the group's picture");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	finish();
+	check_log();
+}
+
+/* the picture changes after the first one: the pushed row carries the new version, and it is fetched */
+static void sc_iconchange(void)
+{
+	int mark;
+	REC *p;
+	up();
+	net->list(ac, 0, 50);
+	check(pump(3000, p_rows6, 0), "the six rows");
+	mark = nrec;
+	net->get_icon(ac, ECN_ICON_CHAT, "c1");
+	check(pump(3000, p_icon, mark), "the first picture");
+	check(pump(2000, 0, 0) == 0 && chat_row(mark, "Ann Test") && !strcmp(chat_row(mark, "Ann Test")->chat.icon, "k3f9a2"), "her row comes again with a new version");
+	mark = nrec;
+	net->get_icon(ac, ECN_ICON_CHAT, "c1");
+	check(pump(3000, p_icon, mark), "the new picture");
+	p = icon_ev(mark, 0);
+	check(p && !strcmp(p->hint, "k3f9a2") && p->plen > 100, "its version is the new one");
+	finish();
+}
+
+/* an old Gateway: no seventh field in OK, no version in the rows; get_icon says so */
+static void sc_noicons(void)
+{
+	REC *a;
+	up();
+	net->list(ac, 0, 50);
+	check(pump(3000, p_rows6, 0), "the six rows");
+	a = chat_row(0, "Ann Test");
+	check(a && !a->chat.icon[0], "no picture version in the rows");
+	check(net->get_icon(ac, ECN_ICON_CHAT, "c1") == ECN_E_NOTSUP, "get_icon: not supported by this Gateway");
+	finish();
 }
 
 static void sc_photofail(void)
@@ -926,6 +1008,7 @@ static const SC scenarios[] = {
 	{ "down", sc_down, "" }, { "slow", sc_slow, "" }, { "oversize", sc_oversize, "" }, { "oversizephoto", sc_oversizephoto, "" },
 	{ "ratelimit", sc_ratelimit, "" }, { "silent", sc_silent, "ping=100,dead=600" }, { "sendsilent", sc_sendsilent, "send=400" },
 	{ "putstop", sc_putstop, "" },
+	{ "icons", sc_icons, "" }, { "iconchange", sc_iconchange, "" }, { "noicons", sc_noicons, "" },
 	{ 0, 0, 0 }
 };
 
