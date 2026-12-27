@@ -89,6 +89,18 @@ This page is where to pick the work up.
       Left: signing in on Telegram's DCs with a real account (above); `FILE_REFERENCE_EXPIRED`
       (the message fetched again); the CDN (`upload.fileCdnRedirect`); sending photos.
 
+## The view kept between starts (branch `keep-view`)
+
+- **Done:** the window keeps the service on show and, for a service with servers (Discord), the channel
+  open (its server is the channel's own), as `LAST_SERVICE` and `LAST_CHANNEL` in ECHAT.INF's [OPTIONS]
+  (a service's code and an id only, never a name or a message). The next start shows that service when
+  it is on and opens the channel when its row comes and is still there; else the default, silently.
+  Written in an idle turn after a switch or an opened chat, and at the quit. `ui/keepview.c` (no GEM)
+  with `make test-keep`; the rig is `standin_rig.py --discord` (`run_discord_keep`).
+- **Left:** the net layer gives a guild only by name (net.h), so the server is found through the
+  channel; a deleted channel in a server that is still there opens the default server, not that server.
+  An id for the guild in net.h would close it (a decision for the hub: net.h is shared).
+
 ## Phase 1a: what is left (13 Dec)
 
 - **Adapter, done 12-13 Dec** (all in `make itest`): retries after a lost line, FLOOD_WAIT, named media,

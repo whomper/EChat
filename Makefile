@@ -227,7 +227,14 @@ test-discord-standin:
 test-signal-standin:
 	python3 -I tests/standin/test_signal_standin.py
 
-test: test-net test-tl test-mtp test-log test-discord-standin test-signal-standin test-dc test-sg
+# the view kept between starts (ui/keepview.c): the INF lines' round trip and the fallbacks
+$(B)/test_keep: tests/keep/test_keep.c ui/keepview.c ui/keepview.h | $(B)
+	$(CC) $(SAN) -Iui -o $@ tests/keep/test_keep.c ui/keepview.c
+
+test-keep: $(B)/test_keep
+	$(B)/test_keep
+
+test: test-net test-tl test-mtp test-log test-discord-standin test-signal-standin test-dc test-sg test-keep
 
 # the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
 # (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
@@ -245,4 +252,4 @@ clean:
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari firebee itest test test-dc test-sg test-discord-standin test-signal-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari firebee itest test test-keep test-dc test-sg test-discord-standin test-signal-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
