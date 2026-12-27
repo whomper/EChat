@@ -227,7 +227,14 @@ test-discord-standin:
 test-signal-standin:
 	python3 -I tests/standin/test_signal_standin.py
 
-test: test-net test-tl test-mtp test-log test-discord-standin test-signal-standin test-dc test-sg
+# the pictures' cache and lazy queue (ui/icons.c: DESIGN-ICONS.md), against a fake clock, network and folder
+$(B)/test_icons: tests/icons/test_icons.c ui/icons.c ui/icons.h src/plat.h | $(B)
+	$(CC) $(SAN) -Isrc -Iui -o $@ tests/icons/test_icons.c ui/icons.c
+
+test-icons: $(B)/test_icons
+	$(B)/test_icons
+
+test: test-net test-tl test-mtp test-log test-discord-standin test-signal-standin test-dc test-sg test-icons
 
 # the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
 # (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
