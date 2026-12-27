@@ -95,8 +95,7 @@ int pf_save(const char *path, const void *data, long len)
 static unsigned long T = 100000;
 static int asks, disk_allowed = 1, online = 1, busy_answer, redraws, decodes, can = 1;
 static char last_ask[48], asked_ids[64][48];
-static unsigned short last_rgb[ICON_ROW * ICON_ROW];
-static int last_size;
+static unsigned short last_rgb[4];
 static unsigned long ms(void) { return T; }
 static int ask(int svc, int what, const char *id)
 {
@@ -112,24 +111,30 @@ static int ask(int svc, int what, const char *id)
 static int svc_ok(int svc) { (void)svc; return online; }
 static int disk_ok(int svc) { return svc != 2 && disk_allowed; }
 static long gap(int svc) { (void)svc; return 0; }
-static int decode(const unsigned char *d, long n, int size, unsigned short *rgb)
+static int make_steps = 1, aborts, last_round, last_size;
+static int make(const unsigned char *d, long n, int size, int round, void **form)
 {
+	static int step;
 	int i;
+	unsigned short *f;
 	decodes++;
-	if (n < 2 || d[0] == 'X')
+	if (n < 2 || d[0] == 'X') {
+		step = 0;
 		return 0;
+	}
+	if (++step < make_steps)
+		return 2;		/* a job that gives the machine back: called again */
+	step = 0;
+	f = (unsigned short *)malloc((size_t)(2 * size * size));
 	for (i = 0; i < size * size; i++)
-		rgb[i] = (unsigned short)(0x1200 + d[0]);
+		f[i] = (unsigned short)(0x1200 + d[0]);
+	last_round = round;
+	last_size = size;
+	last_rgb[0] = f[0];
+	*form = f;
 	return 1;
 }
-static void *form(const unsigned short *rgb, int size)
-{
-	void *f = malloc((size_t)(2 * size * size));
-	memcpy(last_rgb, rgb, (size_t)(2 * size * size));
-	last_size = size;
-	memcpy(f, rgb, (size_t)(2 * size * size));
-	return f;
-}
+static void abort_job(void) { aborts++; }
 static void redraw(int svc, int what, const char *id, int size) { (void)svc; (void)what; (void)id; (void)size; redraws++; }
 static int can_work(void) { return can; }
 
@@ -147,8 +152,8 @@ static void start(int ram, int on)
 	c.svc_ok = svc_ok;
 	c.disk_ok = disk_ok;
 	c.gap = gap;
-	c.decode = decode;
-	c.form = form;
+	c.make = make;
+	c.abort = abort_job;
 	c.redraw = redraw;
 	c.can_work = can_work;
 	icons_init(&c, ram, on);
@@ -208,15 +213,42 @@ int main(void)
 	run(3);
 	CHECK(redraws == 1);
 	CHECK(icons_get(0, ICON_CHAT, "u1", v, ICON_ROW, 0) != 0);
-	CHECK(last_size == ICON_ROW && last_rgb[0] == 0xFFFF && last_rgb[12 * ICON_ROW + 12] == 0x1241 &&
-	      last_rgb[(ICON_ROW - 1) * ICON_ROW + ICON_ROW - 1] == 0xFFFF);	/* the corners white, the middle the picture */
+	CHECK(last_size == ICON_ROW && last_round == 1 && last_rgb[0] == 0x1241);	/* a row's picture is made round */
 	CHECK(files() == 1);
 	/* the server icon is square */
 	icons_get(0, ICON_SERVER, "g1", v, ICON_HEAD, -1);
 	run(30);
 	icons_got(0, ICON_SERVER, "g1", "v1", (const unsigned char *)"B..", 3);
 	run(3);
-	CHECK(icons_get(0, ICON_SERVER, "g1", v, ICON_HEAD, -1) != 0 && last_size == ICON_HEAD && last_rgb[0] == 0x1242);
+	CHECK(icons_get(0, ICON_SERVER, "g1", v, ICON_HEAD, -1) != 0 && last_size == ICON_HEAD && last_round == 0 && last_rgb[0] == 0x1242);
+
+	/* 1b: a make that takes three turns (the coroutine job): not ready until it is done, the redraw once; and dropped
+	   while under way: the job is put aside first */
+	make_steps = 3;
+	icons_get(0, ICON_CHAT, "m1", v, ICON_ROW, 0);
+	run(30);
+	icons_got(0, ICON_CHAT, "m1", "v1", (const unsigned char *)"M..", 3);
+	redraws = 0;
+	T += 50;
+	icons_turn();
+	CHECK(icons_get(0, ICON_CHAT, "m1", v, ICON_ROW, 0) == 0 && redraws == 0);	/* turn 1 of 3 */
+	T += 50;
+	icons_turn();
+	CHECK(redraws == 0);
+	T += 50;
+	icons_turn();
+	CHECK(redraws == 1 && icons_get(0, ICON_CHAT, "m1", v, ICON_ROW, 0) != 0);
+	icons_get(0, ICON_CHAT, "m2", v, ICON_ROW, 0);
+	run(30);
+	icons_got(0, ICON_CHAT, "m2", "v1", (const unsigned char *)"N..", 3);
+	T += 50;
+	icons_turn();
+	aborts = 0;
+	icons_drop(0);					/* (the service signed out: the job is put aside before its bytes go) */
+	CHECK(aborts == 1);
+	make_steps = 1;
+	icons_exit();
+	start(32, 1);
 
 	/* 2: the rows in view first, one request at a time (the gap is the default 600 ms) */
 	icons_exit();
@@ -293,7 +325,7 @@ int main(void)
 		CHECK(asks == 1);
 		icons_got(0, ICON_CHAT, "d1", "v2", (const unsigned char *)"E..", 3);
 		run(3);
-		CHECK(icons_get(0, ICON_CHAT, "d1", v2, ICON_ROW, 0) != 0 && last_rgb[12 * ICON_ROW + 12] == 0x1245);
+		CHECK(icons_get(0, ICON_CHAT, "d1", v2, ICON_ROW, 0) != 0 && last_rgb[0] == 0x1245);
 		CHECK(files() == 1);
 	}
 	icons_exit();

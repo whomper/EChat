@@ -120,8 +120,13 @@ enum {
 					   seconds its members, text its description; for none text says why */
 	ECN_EV_FOUND,			/* a result of search(): chat is its row (id, title, flags; a person's flags
 					   have no GROUP or CHANNEL); code 1: one of the account's own chats */
-	ECN_EV_FOUND_END		/* the search is answered: all its results came before this */
+	ECN_EV_FOUND_END,		/* the search is answered: all its results came before this */
+	ECN_EV_ICON			/* a picture's bytes came (get_icon, docs/DESIGN-ICONS.md): code what
+					   (ECN_ICON_...), msg.chat its id, hint its version (the text the row's icon
+					   field carries), data, len (a JPEG or PNG, up to 24 KB; core copies). data 0:
+					   there is none, or it couldn't be fetched (text says why, never shown) */
 };
+enum { ECN_ICON_CHAT = 1, ECN_ICON_SERVER = 2 };
 enum { ECN_LINK_CHAT = 1, ECN_LINK_INVITE, ECN_LINK_NONE };
 enum { ECN_PAGE_NEWEST, ECN_PAGE_OLDER, ECN_PAGE_NEWER };
 
@@ -138,6 +143,11 @@ typedef struct {
 	   and category come in the order the network shows them */
 	char guild[ECN_NAME];
 	char category[ECN_NAME];
+	/* pictures (DESIGN-ICONS.md): the version of this chat's picture (a tag that changes when the picture
+	   does and never otherwise: Telegram's photo id, Discord's avatar hash), "" none; for a row with a guild
+	   the guild's id and the version of its icon. Only compared and hashed by the core */
+	char icon[40];
+	char gid[24], gicon[40];
 } ECN_CHAT;
 /* CHANNEL: a broadcast channel (its posts have no sender of their own);
    READONLY: the account can't write in it (a channel it doesn't run) */
@@ -262,6 +272,10 @@ typedef struct {
 	   for each, then ECN_EV_FOUND_END; a search asked while another is on its way takes its place (the
 	   first's answer is dropped). NULL: the network has none */
 	int (*search)(ECN *n, const char *q);
+	/* a small picture of a chat's person or group (ECN_ICON_CHAT, id its row's) or of a guild (ECN_ICON_SERVER,
+	   id the row's gid): ECN_OK and ECN_EV_ICON follows (data 0 when there is none), or ECN_E_NOTSUP/ECN_E_STATE.
+	   The core asks lazily, one at a time, never faster than the network's rules (icons.c). NULL: none */
+	int (*get_icon)(ECN *n, int what, const char *id);
 } ECN_NET;
 enum { ECN_AD_VIEW = 1, ECN_AD_CLICK = 2 };
 enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };

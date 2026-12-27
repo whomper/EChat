@@ -72,18 +72,49 @@ static void read_string(TLR *r, char *out, size_t max)
 		copy_utf8(out, max, (const char *)s, n);
 }
 
+/* a UserProfilePhoto or ChatPhoto (type) read at the object o's field k: its photo_id and data centre into p
+   (0 for an empty one); 0, or -1 when it doesn't fit */
+static int read_photo(TLOBJ *o, TLR *r, int type, TG_PEER *p)
+{
+	TLOBJ ph;
+	p->photo = 0;
+	p->pdc = 0;
+	if (tl_open(&ph, r, type))
+		return -1;
+	if (ph.ctor == (type == TLT_ChatPhoto ? TLC_chatPhoto : TLC_userProfilePhoto)) {
+		if (type == TLT_ChatPhoto) {
+			tl_field(&ph, TLF_chatPhoto_photo_id);
+			p->photo = tlr_long(r);
+			tl_took(&ph);
+			tl_field(&ph, TLF_chatPhoto_dc_id);
+		} else {
+			tl_field(&ph, TLF_userProfilePhoto_photo_id);
+			p->photo = tlr_long(r);
+			tl_took(&ph);
+			tl_field(&ph, TLF_userProfilePhoto_dc_id);
+		}
+		p->pdc = (unsigned char)tlr_int(r);
+		tl_took(&ph);
+	}
+	if (tl_close(&ph))
+		return -1;
+	tl_took(o);
+	return 0;
+}
+
 /* one User into the table: 0, or -1 when it doesn't fit */
 static int read_user(TG_PEERS *ps, TLR *r)
 {
 	TLOBJ o;
 	TG_PEER *p;
 	uint64_t id;
-	int self;
+	int self, min;
 	if (tl_open(&o, r, TLT_User))
 		return -1;
 	if (o.ctor != TLC_user)
 		return tl_close(&o);
 	self = tl_field(&o, TLF_user_self);
+	min = tl_field(&o, TLF_user_min);
 	tl_field(&o, TLF_user_id);
 	id = tlr_long(r);
 	tl_took(&o);
@@ -110,7 +141,23 @@ static int read_user(TG_PEERS *ps, TLR *r)
 	}
 	if (!p->name[0])
 		strcpy(p->name, "Deleted account");
+	if (tl_field(&o, TLF_user_photo)) {
+		if (read_photo(&o, r, TLT_UserProfilePhoto, p))
+			return -1;
+	} else if (!min)			/* (a min user's photo is only a hint: kept if it has none) */
+		p->photo = 0;
 	return tl_close(&o);
+}
+
+/* the row's picture version: the profile photo's id as text, "" none */
+static void peer_icon(const TG_PEER *p, ECN_CHAT *row)
+{
+	row->icon[0] = 0;
+	if (p && p->photo) {
+		char t[ECN_ID];
+		tg_chat_id('#', p->photo, t);
+		strcpy(row->icon, t + 1);
+	}
 }
 
 /* one Chat into the table: 0, or -1 when it doesn't fit */
@@ -127,6 +174,9 @@ static int read_chat(TG_PEERS *ps, TLR *r)
 		tl_field(&o, TLF_chat_title);
 		read_string(r, p->name, sizeof p->name);
 		tl_took(&o);
+		tl_field(&o, TLF_chat_photo);
+		if (read_photo(&o, r, TLT_ChatPhoto, p))
+			return -1;
 	} else if (o.ctor == TLC_channel) {
 		int creator = tl_field(&o, TLF_channel_creator);
 		int broadcast = tl_field(&o, TLF_channel_broadcast);
@@ -148,6 +198,11 @@ static int read_chat(TG_PEERS *ps, TLR *r)
 		tl_field(&o, TLF_channel_title);
 		read_string(r, p->name, sizeof p->name);
 		tl_took(&o);
+		if (tl_field(&o, TLF_channel_photo)) {
+			if (read_photo(&o, r, TLT_ChatPhoto, p))
+				return -1;
+		} else if (!min)
+			p->photo = 0;
 		if (tl_field(&o, TLF_channel_admin_rights)) {	/* an admin: may post, if its rights say so */
 			TLOBJ a;
 			if (tl_open(&a, r, TLT_ChatAdminRights))
@@ -418,6 +473,7 @@ static int dialog_row(TG_PEERS *ps, const TG_DLG *g, TG_LAST *last, int nlast, E
 	row->unread = g->unread;
 	tg_chat_id(g->kind, g->id, row->id);
 	strcpy(row->title, p ? p->name : "?");
+	peer_icon(p, row);
 	if (channel)			/* posts, no senders; written in only by its admins */
 		row->flags |= ECN_CHAT_CHANNEL | (p->post ? 0 : ECN_CHAT_READONLY);
 	else if (g->kind != 'u')
@@ -1037,6 +1093,7 @@ int tg_peer_row(TG_PEERS *ps, char kind, uint64_t id, ECN_CHAT *row)
 	memset(row, 0, sizeof *row);
 	tg_chat_id(kind == 'b' ? 's' : kind, id, row->id);
 	strcpy(row->title, p->name);
+	peer_icon(p, row);
 	if (p->kind == 'b')
 		row->flags = ECN_CHAT_CHANNEL | (p->post ? 0 : ECN_CHAT_READONLY);
 	else if (p->kind == 's')

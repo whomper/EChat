@@ -77,6 +77,8 @@ static char nf_buf[256];
 #include "scrfmt.h"
 #include "scrpens.h"
 #include "pic_ovl.h"
+#include "icons.h"
+#include "icons_gem.h"
 #include "dspjpeg.h"
 #include "coro.h"
 /* fontsel.h brings ui/ui.h's names for the shared blocks' drawing calls;
@@ -275,6 +277,7 @@ typedef struct {
 					   category (1 up; 0 none), indexes into gdt[] and cat[] */
 	short seq;			/* the order the service gave its rows in (a guild's channels) */
 	short agg;			/* a heading: the unread count of its rows */
+	unsigned long icon;		/* its picture's version, hashed (net.h's ECN_CHAT.icon), 0 none (docs/DESIGN-ICONS.md) */
 } ITEM;
 
 /* the rows, in a block that grows a step at a time as older chats come
@@ -292,12 +295,18 @@ static short nitems, list_top;
    them: items[0..nvis) is the list, the rest are rows not shown now (another
    service's, another guild's, a folded category's) and nitems the whole */
 static short nvis, nheads;
+/* pictures for chats and servers (docs/DESIGN-ICONS.md): the Settings check box (PICTURES= in ECHAT.INF), and whether
+   this screen can show them (icons_gem_init) */
+static short opt_pictures = 1, pic_ok;
+#define pic_show() (pic_ok && opt_pictures && icons_on())
 #define MAXGD 24
 #define MAXCAT 96
 static struct {
 	short svc;
 	char name[ECN_NAME];
 	unsigned long used;		/* gd_clock when it was last picked (the picker lists the latest first) */
+	char gid[24];			/* the guild's id and the hash of its icon's version (ECN_CHAT.gid, gicon), for its picture */
+	unsigned long icon;
 } gdt[MAXGD];
 static short ngd;			/* guilds seen: a row's gi is the index + 1 */
 static struct {
@@ -2080,7 +2089,20 @@ static void draw_sidebar(void)
 			n = lmaxc - (right ? right / cw + 1 : 0);
 		if (n < 0)
 			n = 0;
-		head_text(x, ty_, hd, n);
+		{
+			/* a server's icon before its name (a service with servers, DESIGN-ICONS.md): 16 pixels in the 3
+			   characters' place; the name is cut that much shorter when it needs the room */
+			const void *gp = 0;
+			short gi = act_svc >= 0 && act_svc < nsvc && svc_tree[act_svc] ? sel_gi[act_svc] : 0;
+			if (gi > 0 && gdt[gi - 1].icon && gdt[gi - 1].gid[0] && title_h >= ICON_HEAD + 2 && lmaxc >= 12 && pic_show())
+				gp = icons_get(act_svc, ICON_SERVER, gdt[gi - 1].gid, gdt[gi - 1].icon, ICON_HEAD, -1);
+			if (gp) {
+				short room = (short)(lmaxc - (right ? right / cw + 1 : 0) - 3);
+				icons_gem_draw(gp, ICON_HEAD, x + (3 * cw - ICON_HEAD) / 2, wy + (title_h - ICON_HEAD) / 2);
+				head_text((short)(x + 3 * cw), ty_, hd, n > room ? (room > 0 ? room : 0) : n);
+			} else
+				head_text(x, ty_, hd, n);
+		}
 		if (tw_)
 			head_text(lbar.r.x - 3 - 8 - tw_ * cw - cw / 2, ty_, rt, tw_);
 		if (right >= 8)
@@ -2141,7 +2163,15 @@ static void draw_sidebar(void)
 					l = *c ? *c : '?';
 					if (l >= 'a' && l <= 'z')
 						l = (char)(l - 'a' + 'A');
-					if (!blit_shape(ax, ay, ad, ad, sel ? 0 : av_pen(hsh), &l, 1))
+					/* the chat's own small picture, where it has one and it is in (DESIGN-ICONS.md): in place of the
+					   letter, the disc's white ring round it on a chosen row; the letter until it is */
+					const void *pic = it->icon && ad >= ICON_ROW && pic_show() ?
+							  icons_get(it->svc, ICON_CHAT, it->id, it->icon, ICON_ROW, i) : 0;
+					if (pic) {
+						if (sel)
+							blit_shape(ax, ay, ad, ad, 0, 0, 0);
+						icons_gem_draw(pic, ICON_ROW, ax + (ad - ICON_ROW) / 2, ay + (ad - ICON_ROW) / 2);
+					} else if (!blit_shape(ax, ay, ad, ad, sel ? 0 : av_pen(hsh), &l, 1))
 						text(ax + (ad - cw) / 2, ay + (ad - ch) / 2, &l, 1, 0, sel ? pen[P_SEL] : 0);
 				}
 				draw_item_words(it, wx0, y, lr, sel ? 0 : 1);
@@ -4270,6 +4300,8 @@ static short gd_find(short sv, const char *name)
 	gdt[ngd].svc = sv;
 	strlcpy_(gdt[ngd].name, name, sizeof(gdt[ngd].name));
 	gdt[ngd].used = 0;
+	gdt[ngd].gid[0] = 0;
+	gdt[ngd].icon = 0;
 	return (short)++ngd;
 }
 
@@ -4333,6 +4365,10 @@ static void take_chat(short sv, const ECN_CHAT *c)
 		short gl = (short)strlen(c->guild);
 		to_atari(c->guild, gname, sizeof(gname), 0);
 		it->gi = (u8)gd_find(sv, gname);
+		if (it->gi && c->gid[0]) {		/* (a picture of the server: its id, and its icon's version) */
+			strlcpy_(gdt[it->gi - 1].gid, c->gid, sizeof(gdt[0].gid));
+			gdt[it->gi - 1].icon = c->gicon[0] ? icons_hash(c->gicon) : 0;
+		}
 		svc_tree[sv] = 1;
 		if (!sel_gi[sv] && it->gi)
 			sel_gi[sv] = it->gi;
@@ -4354,6 +4390,7 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	it->channel = (c->flags & ECN_CHAT_CHANNEL) != 0;
 	it->readonly = (c->flags & ECN_CHAT_READONLY) != 0;
 	it->sup = (c->flags & ECN_CHAT_SUPER) != 0;
+	it->icon = c->icon[0] ? icons_hash(c->icon) : 0;
 	it->heading = 0;
 	it->changed = 1;
 	NF_LINE("ECHAT row %s %s %d %s\n", svc[sv].net->name, it->id, it->unread, it->label);
@@ -5269,6 +5306,8 @@ static void ph_work(void)
 				e = &photos[i];
 	if (!e)
 		return;
+	if (icons_gem_busy())
+		icons_gem_abort();	/* (a picture's job under way is put aside: the chat's photo comes first) */
 	if (!dsp_asked) {
 		dsp_asked = 1;
 		if (dspjpeg_present())
@@ -6845,6 +6884,9 @@ static void net_event(short i, const ECN_EVENT *ev)
 		if (i == cur_svc && !strcmp(ev->chat.id, cur_id))
 			chat_menu_update();
 		break;
+	case ECN_EV_ICON:		/* a picture's bytes (or none): the cache's (icons.c) */
+		icons_got(i, ev->code, ev->msg.chat, ev->hint, ev->data, ev->data ? ev->len : 0);
+		break;
 	case ECN_EV_MESSAGE:
 		if (open)
 			store_msg(&ev->msg);
@@ -7800,6 +7842,7 @@ static void svc_stop(short i)
 		svc[i].acct = 0;
 	}
 	svc[i].online = svc[i].signed_in = 0;
+	icons_drop(i);
 	svc_drop_chats(i);
 }
 
@@ -10248,6 +10291,83 @@ static void move_cursor(short d)
 		redraw_item_row(lcur);
 }
 
+/* ---- pictures for chats and servers (docs/DESIGN-ICONS.md): what icons.c asks of the window ---- */
+
+static int pic_ask(int sv, int what, const char *id)
+{
+	int r;
+	if (sv < 0 || sv >= nsvc || !svc[sv].acct || !svc[sv].net->get_icon)
+		return ICON_NOPE;
+	r = svc[sv].net->get_icon(svc[sv].acct, what, id);
+	return r == ECN_OK ? ICON_ASKED : r == ECN_E_NOTYET ? ICON_BUSY : ICON_NOPE;
+}
+
+static int pic_svc_ok(int sv)
+{
+	return sv >= 0 && sv < nsvc && svc[sv].acct && svc[sv].on && svc[sv].online && svc[sv].signed_in;
+}
+
+/* a service's pictures may be written to disk: Signal's not, until the hub rules on guideline 7.3 (DESIGN-ICONS.md 7) */
+static int pic_disk_ok(int sv)
+{
+	return sv >= 0 && sv < nsvc && strcmp(svc[sv].net->name, "signal") != 0;
+}
+
+/* the least time between a service's requests: Discord's CDN gets the user's bot rules (no fast requests) */
+static long pic_gap(int sv)
+{
+	return sv >= 0 && sv < nsvc && !strcmp(svc[sv].net->name, "discord") ? 1500 : 600;
+}
+
+static void pic_redraw(int sv, int what, const char *id, int size)
+{
+	static long ready;
+	(void)size;
+	if (what == ICON_SERVER)
+		redraw(D_SIDEBAR, lstx, wy, sb_w, title_h);
+	else {
+		short k = find_item(sv, id);
+		if (k >= 0)
+			redraw_item_row(k);
+	}
+	NF_LINE("ECHAT icon ready %ld\n", ++ready);
+}
+
+/* no icon work while the window isn't the one in use: not on top or iconified, a drawing due, a photo in work or the
+   viewer open */
+static int pic_can_work(void)
+{
+	short top, d;
+	if (quit || win_icon || dirty || ph_busy || v_win >= 0)
+		return 0;
+	wind_get(0, WF_TOP, &top, &d, &d, &d);
+	return top == win;
+}
+
+static void pic_start(void)
+{
+	static char dir[200];
+	ICON_CFG c;
+	/* where there is room (colour, 16 colours or more, the 8 x 16 font: the avatar's disc is 26 pixels) and a CPU for it
+	   (a 68020 or better, or a ColdFire): the ST family keeps its letters (DESIGN-ICONS.md 1) */
+	pic_ok = (short)(colour && ncolors >= 16 && sys_ch >= 16 && (get_cookie(0x5F435055L) >= 20 || get_cookie(0x5F43465FL)) &&
+			 icons_gem_init(vh, planes, ncolors));
+	memset(&c, 0, sizeof(c));
+	inf_path(dir, sizeof(dir), "ICONS");
+	c.dir = dir;
+	c.ms = pf_ms;
+	c.ask = pic_ask;
+	c.svc_ok = pic_svc_ok;
+	c.disk_ok = pic_disk_ok;
+	c.gap = pic_gap;
+	c.make = icons_gem_make;
+	c.abort = icons_gem_abort;
+	c.redraw = pic_redraw;
+	c.can_work = pic_can_work;
+	icons_init(&c, 32, opt_pictures && pic_ok);
+	NF_LINE("ECHAT pictures %s\n", pic_ok ? (opt_pictures ? "on" : "off") : "none");
+}
+
 /* Options > Settings... (^,): the family's dialog (common/ui/settings.c;
  * the guidelines, 6.1; ClaudeST's use of it): the list of pages at the
  * left, Cancel and OK at the bottom right. Services first: a tick for each
@@ -10533,6 +10653,7 @@ static void svc_sign_out(short i)
 	NF_LINE("ECHAT signed out %s\n", net->name);
 	svc[i].signed_in = 0;
 	svc_drop_chats(i);
+	icons_clear();		/* its people's pictures too: the cache is wiped with the keys (DESIGN-ICONS.md 6) */
 	title_count();
 }
 
@@ -11257,6 +11378,8 @@ static void ui_turn(unsigned long timer)
 	tip_poll(ev.which);
 	if (ev.which & MU_MESAG)
 		handle_msg(msg);
+	if (ev.which & (MU_KEYBD | MU_BUTTON))
+		icons_activity();	/* (the pictures wait for a quiet spell, DESIGN-ICONS.md 4) */
 	if (ev.which & MU_KEYBD)
 		handle_key(ev.kstate, ev.kreturn);
 	if (ev.which & MU_M1) {
@@ -11502,6 +11625,7 @@ int app_main(void)
 	}
 	layout();
 	set_divider_watch();
+	pic_start();		/* the pictures' cache and queue (DESIGN-ICONS.md): after the INF's PICTURES= is read */
 
 	begin_message('X', 0);
 	{
@@ -11525,8 +11649,20 @@ int app_main(void)
 			ph_hold = ph_held = 0;
 			ph_work();	/* a photo whose bytes came: decoded in turns */
 		}
+		if (!quit && !ph_busy)
+			icons_turn();	/* one step of the lazy pictures (its own rules say when) */
 	}
 	ph_end();		/* the photo in work, if any, ended and its stack freed */
+	{
+		/* the pictures' counts, for the log (never a name, an id or a version) */
+		long a, d, g, f, r;
+		char t[120];
+		icons_stats(&a, &d, &g, &f, &r);
+		if (a || d || f) {
+			snprintf(t, sizeof(t), "pictures: %ld asked for, %ld from disk, %ld received, %ld failed, %ld shown", a, d, g, f, r);
+			elog(t);
+		}
+	}
 
 	quit_step("EChat quits");
 	if (config_due)
@@ -11577,6 +11713,8 @@ int app_main(void)
 	menu_bar(mb.tree, 0);
 	av_exit();
 	theme_exit();
+	icons_exit();
+	icons_gem_exit();
 	if (ph_pal_made) {
 		if (ph_ovl >= 0)
 			pic_ovl_near_save(&ph_pal, ph_near, ph_key);	/* its table, if it learnt more */

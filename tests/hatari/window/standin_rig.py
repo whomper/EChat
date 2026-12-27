@@ -1400,6 +1400,81 @@ def zbar(png, box):
     return out
 
 
+def run_icons(work, spec, transport):
+    """the pictures (DESIGN-ICONS.md): the stand-in has profile photos (Ann's, the club's); signed in, the list is drawn
+    with letters first, then each picture comes lazily, one at a time, and is kept on the disk (ICONS); a second start
+    finds them there and asks the stand-in for none. On the machines with no room (ST medium) none is asked at all"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-icons")
+    shutil.rmtree(w, ignore_errors=True)
+    tcp, http = standin.serve()
+    standin.ICONS[0] = True
+    r = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    room = not spec.upper().endswith("MED") and "ST" not in spec.upper().split(":")[0]
+    print("ECHATT on %s, %s to the stand-in: pictures%s" % (r.m.describe(), transport, "" if room else " (no room: letters)"))
+    r.start()
+    before = len(standin.DCS.calls)
+    try:
+        mode = r.wait(lambda l: l.startswith("ECHAT pictures "), 120)
+        r.expect(mode, "the window says whether it can show pictures: %s" % mode)
+        rows = sign_in_quick(r)
+        r.expect(len(rows) >= 5, "the chat list: %d rows" % len(rows))
+        r.shot("i1-letters")
+        end = time.time() + (40 if room else 12)
+        while time.time() < end and len([l for l in r.lines() if l.startswith("ECHAT icon ready")]) < 2:
+            time.sleep(0.5)
+        got = [l for l in r.lines() if l.startswith("ECHAT icon ready")]
+        r.expect(len(got) == 2 if room else not got, "the pictures came, two (Ann's and the club's), one at a time" if room
+                 else "no picture on this screen: the letters stay")
+        time.sleep(2)
+        r.shot("i2-pictures")
+        calls = [c for c in standin.DCS.calls[before:] if c[0] == "icon"]
+        r.expect({c[3] for c in calls} == ({9001, 9100} if room else set()), "the stand-in served each picture once: %d calls" % len(calls))
+        r.expect(len(calls) == (2 if room else 0), "no picture asked for twice")
+    finally:
+        r.stop()
+    # a second start: the pictures from the disk, none asked for
+    r2 = Rig(w, spec, transport, tcp if transport == "tcp" else http)
+    r2.start()
+    base = r2.seen              # (the log is the first start's too)
+    mid = len(standin.DCS.calls)
+    try:
+        r2.wait(lambda l: l.startswith("ECHAT pictures "), 120)
+        r2.expect(r2.wait(lambda l: l == "ECHAT status Signed in", 120), "the second start signed in")
+        if room:
+            end = time.time() + 40
+            while time.time() < end and len([l for l in r2.lines()[base:] if l.startswith("ECHAT icon ready")]) < 2:
+                time.sleep(0.5)
+            n = len([l for l in r2.lines()[base:] if l.startswith("ECHAT icon ready")])
+            r2.expect(n == 2, "both pictures shown again: read from the disk cache")
+            time.sleep(2)
+            r2.shot("i3-from-disk")
+        r2.expect(not [c for c in standin.DCS.calls[mid:] if c[0] == "icon"], "the stand-in was asked for no picture again")
+    finally:
+        r2.stop()
+    # a third start with PICTURES=0 in the INF (Settings > Pictures unticked): the letters only, nothing asked, nothing read
+    inf = (INF % (transport, tcp if transport == "tcp" else http)).replace("NATFEATS=1\r\n", "NATFEATS=1\r\nPICTURES=0\r\n")
+    r3 = Rig(w, spec, transport, tcp if transport == "tcp" else http, inf_text=inf)
+    r3.start()
+    base3 = r3.seen
+    mid3 = len(standin.DCS.calls)
+    try:
+        mode3 = r3.wait(lambda l: l.startswith("ECHAT pictures "), 120)
+        r3.expect(mode3 in ("ECHAT pictures off", "ECHAT pictures none"), "PICTURES=0: the window says so: %s" % mode3)
+        r3.expect(r3.wait(lambda l: l == "ECHAT status Signed in", 120), "signed in")
+        time.sleep(8)
+        r3.expect(not [l for l in r3.lines()[base3:] if l.startswith("ECHAT icon ready")], "no picture shown")
+        r3.expect(not [c for c in standin.DCS.calls[mid3:] if c[0] == "icon"], "none asked of the stand-in")
+        r3.shot("i4-switched-off")
+    finally:
+        r3.stop()
+    standin.ICONS[0] = False
+    for note in r.notes + r2.notes + r3.notes:
+        print("  " + note)
+    ok = r.ok and r2.ok and r3.ok
+    print("pictures on %s: %s" % (spec, "PASS" if ok else "FAIL"))
+    return ok
+
+
 def log_ok(work, spec):
     """the three runs' ECHAT.LOG (LOG=1) together, checked for content (tests/log/check_log.py);
     --keep-log: the result kept as tests/log/ECHAT.LOG, make test's sample"""
@@ -1426,6 +1501,11 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     specs = sys.argv[2:] or ["Falcon-4"]
+    if "--icons" in specs:          # only the pictures' scenario: --icons MACHINE...
+        specs = [s for s in specs if s != "--icons"] or ["Falcon-4"]
+        bad = [s for s in specs if not run_icons(sys.argv[1], s, transport)]
+        print("window with the stand-in, pictures: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
+        sys.exit(1 if bad else 0)
     if "--discord" in specs:        # only DESIGN 15's scenario (Telegram and Discord together): --discord MACHINE...
         specs = [s for s in specs if s != "--discord"] or ["Falcon-4"]
         bad = [s for s in specs if not (run_discord(sys.argv[1], s, transport) &

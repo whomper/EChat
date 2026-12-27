@@ -29,11 +29,12 @@ typedef struct {
 	int (*svc_ok)(int svc);		/* the service is online and signed in */
 	int (*disk_ok)(int svc);	/* its pictures may be written to disk (Signal's: not unless the hub allows it) */
 	long (*gap)(int svc);		/* least milliseconds between its requests (0: 600) */
-	/* the picture (JPEG, PNG) decoded to size x size pixels RGB 5-6-5 (2 * size * size bytes, the corners of a
-	   row's picture are made round by the module); 1 done */
-	int (*decode)(const unsigned char *d, long n, int size, unsigned short *rgb);
-	/* the screen's own form of the pixels: malloc'd, freed with free(); 0 when it can't be made */
-	void *(*form)(const unsigned short *rgb, int size);
+	/* the picture (JPEG, PNG) made into the screen's own form (malloc'd, freed with free()) at size x size pixels, its
+	   corners cut round where round; 1 done (*form set), 0 failed (damaged, no memory), 2 not finished: called again
+	   at the next turn with the same arguments (a job that gives the machine back every few milliseconds) */
+	int (*make)(const unsigned char *d, long n, int size, int round, void **form);
+	/* a job under way put aside (its bytes are about to be freed); NULL: none */
+	void (*abort)(void);
 	/* a picture came: the window draws its row (or the title bar) again */
 	void (*redraw)(int svc, int what, const char *id, int size);
 	/* 1: other work allows icon work now (no dialog, no photo in work, the window on top, memory enough) */

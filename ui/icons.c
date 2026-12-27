@@ -40,7 +40,7 @@ typedef struct {
 	long srclen;
 	short prio;
 	unsigned char svc, what, size, state;
-	unsigned char disk_tried, from_disk, from_net, pad;
+	unsigned char disk_tried, from_disk, from_net, working;
 	char id[ID_MAX];
 } ICON;
 
@@ -391,6 +391,8 @@ void icons_enable(int on)
 	if (!started)
 		return;
 	if (!on && tab) {
+		if (cfg.abort)
+			cfg.abort();
 		for (i = 0; i < ntab; i++)
 			ent_free(&tab[i]);
 		free(tab);
@@ -413,6 +415,8 @@ void icons_exit(void)
 {
 	int i;
 	if (tab) {
+		if (cfg.abort)
+			cfg.abort();
 		for (i = 0; i < ntab; i++)
 			ent_free(&tab[i]);
 		free(tab);
@@ -523,21 +527,6 @@ void icons_got(int svc, int what, const char *id, const char *ver, const unsigne
 	n_got++;
 }
 
-/* the corners of a row's picture made white: a disc of the picture's size */
-static void round_corners(unsigned short *rgb, int size)
-{
-	int x, y;
-	long r2 = (long)size * size;
-	for (y = 0; y < size; y++) {
-		long dy = 2L * y + 1 - size;
-		for (x = 0; x < size; x++) {
-			long dx = 2L * x + 1 - size;
-			if (dx * dx + dy * dy > r2)
-				rgb[y * size + x] = 0xFFFF;
-		}
-	}
-}
-
 static void fail(ICON *e)
 {
 	if (e->from_disk) {
@@ -553,25 +542,18 @@ static void fail(ICON *e)
 	n_failed++;
 }
 
-/* the bytes decoded, made into the screen's form, and kept on disk when they came from the network */
+/* the bytes made into the screen's form (a job a few milliseconds a turn: make says 2 until it is done), and kept on
+   disk when they came from the network */
 static void do_decode(ICON *e)
 {
-	unsigned short *rgb = (unsigned short *)malloc((size_t)(2 * e->size * e->size));
-	void *form;
-	if (!rgb) {
-		fail(e);
+	void *form = 0;
+	int r = cfg.make(e->src, e->srclen, e->size, e->what == ICON_CHAT && e->size == ICON_ROW, &form);
+	if (r == 2) {
+		e->working = 1;
 		return;
 	}
-	if (!cfg.decode(e->src, e->srclen, e->size, rgb)) {
-		free(rgb);
-		fail(e);
-		return;
-	}
-	if (e->what == ICON_CHAT && e->size == ICON_ROW)
-		round_corners(rgb, e->size);
-	form = cfg.form(rgb, e->size);
-	free(rgb);
-	if (!form) {
+	e->working = 0;
+	if (r != 1 || !form) {
 		fail(e);
 		return;
 	}
@@ -593,7 +575,7 @@ static void do_decode(ICON *e)
 
 int icons_turn(void)
 {
-	int i, best = -1;
+	int i, best = -1, dec = -1;
 	ICON *e;
 	long gap;
 	unsigned long now;
@@ -617,20 +599,23 @@ int icons_turn(void)
 	}
 	if (last_act && now - last_act < QUIET_MS)
 		return 0;
-	if (cfg.can_work && !cfg.can_work())
-		return 0;
-	/* a picture's bytes to decode first: one a turn */
+	/* what there is to do: a picture's bytes to decode first (one a turn), else the best wanted */
 	for (i = 0; i < ntab; i++)
-		if (tab[i].state == S_DECODE && (best < 0 || tab[i].prio < tab[best].prio))
-			best = i;
-	if (best >= 0) {
-		do_decode(&tab[best]);
-		return 1;
-	}
+		if (tab[i].state == S_DECODE && (dec < 0 || tab[i].working || (!tab[dec].working && tab[i].prio < tab[dec].prio)))
+			dec = i;
 	for (i = 0; i < ntab; i++)
 		if (tab[i].state == S_WANT && (best < 0 || tab[i].prio < tab[best].prio ||
 		    (tab[i].prio == tab[best].prio && tab[i].wanted_ms < tab[best].wanted_ms)))
 			best = i;
+	/* nothing: no call into the window at all (a turn with no pictures costs a loop of the table) */
+	if (dec < 0 && best < 0 && (!disk_on() || dscan >= 2))
+		return 0;
+	if (cfg.can_work && !cfg.can_work())
+		return 0;
+	if (dec >= 0) {
+		do_decode(&tab[dec]);
+		return 1;
+	}
 	if (best < 0)
 		return disk_scan_step();	/* nothing wanted: the folder's table is built in the quiet */
 	if (first_want && now - first_want < SETTLE_MS)
@@ -683,6 +668,8 @@ int icons_turn(void)
 void icons_drop(int svc)
 {
 	int i;
+	if (cfg.abort)
+		cfg.abort();
 	for (i = 0; tab && i < ntab; i++)
 		if (tab[i].state != S_EMPTY && tab[i].svc == svc)
 			ent_free(&tab[i]);
@@ -704,6 +691,8 @@ static int clear_cb(const char *name, long size, void *ud)
 int icons_clear(void)
 {
 	int n = 0, i;
+	if (cfg.abort)
+		cfg.abort();
 	for (i = 0; tab && i < ntab; i++)
 		if (tab[i].state == S_READY || tab[i].state == S_NONE || tab[i].state == S_WANT)
 			ent_free(&tab[i]);
