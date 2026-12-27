@@ -27,7 +27,7 @@ is big enough to carry a picture:
   68000 with a graphics card in a 640x480 mode doesn't start the work: letters there too.
 - **Cheap pens for the ST** (a fixed 16-colour palette of 8 skin/hair/sky tones, drawn from a 12 x 12 version): considered
   and not done. Four colours in ST medium cannot carry it, and ST low's rows are 19 pixels high.
-- **A 4 MB Falcon, 16 colours:** pictures on, dithered to the 16 pens by common's `pic_pal_nearest` (no dither: at 24 pixels the
+- **A 4 MB Falcon, 16 colours:** pictures on, each pixel given its nearest of the 16 pens by common's `pic_pal_nearest` (no dither: at 24 pixels the
   error diffusion is noise); the memory budget below is for this machine.
 - The lazy work never runs where the picture would not be drawn (the rule above is asked before anything is requested), so an
   ST pays nothing but one test per row.
@@ -57,15 +57,24 @@ at 24 pixels is a 1/4 unpack and an average, as photos are). Never at full size.
    -> vro_cpyfm, S_ONLY, to the avatar's place
 ```
 
-- The decode is the photo's: `pic_decode` with `pic_poll = 0` (the source is at most 24 KB and is decoded at 1/4 or 1/8: a
-  turn's work, **[E]** 8 ms on a 68030 at 16 MHz, 2 ms on a 68060; a 4 MB Falcon's 16 MHz is the case that counts, and the
-  rig measures it) and the DSP is **not** used (its start costs more than a 24-pixel picture saves; `pic_dsp` is saved,
-  cleared and put back around the call, as the photo's small-picture path does).
+- The decode is the photo's: `pic_decode` (TJpgDec), and the DSP is **not** used (its start costs more than a 24-pixel
+  picture saves; `pic_dsp` is cleared and put back around the job). **A profile photo of 160 pixels is decoded at an
+  eighth** (a block a pixel: 20 x 20, TJpgDec's cheapest) and enlarged to 24 with a bilinear step of our own, not
+  decoded at a quarter and averaged: the first version measured **350 ms for the decode and 80 ms for the form in one
+  stretch** (Hatari's Falcon-4, a 68030 at 16 MHz), which no event loop can take. Sources of 32 to 100 pixels (Discord's
+  `size=32`, Signal's 48) are decoded straight to the size shown.
+- **The making is a job on a stack of its own** (common's `coro.h`, as the photos' decode is, 8 KB: 1.8 KB measured): decode,
+  enlarge, round corners and form give the machine back every 10 ms (`pic_poll`, and between rows of our own loops), the
+  event loop takes its turn, and the job resumes in the next idle turn. **Measured: no stretch over 20 ms**, the whole
+  picture in 110 slices over about a second of wall time (the loop's 40 ms timer between slices). The job's arithmetic is
+  in shorts (the 68000 multiplies those in one instruction; a 32-bit product is a library call: the enlarge loop alone was
+  155 ms in one piece before). One job at a time, shared with the photos' own: a photo about to start puts an unfinished
+  icon job aside (`icons_gem_abort`: it restarts from its bytes later), and no icon job starts while a photo is in work.
 - Formats: JPEG and PNG (what `pic_decode` takes without PIC.OVL). The fetchers ask for JPEG (Discord's CDN gives `.jpg`,
   Telegram's profile photos are JPEG, the Signal Gateway sends a baseline JPEG): WebP and GIF are never asked for.
-- The made picture is kept as the **form** (the screen's own bytes) beside the source's **RGB 5-6-5**, so a row's redraw is one
-  `vro_cpyfm`: 24 rows of copying, **no per-pixel work during a redraw** (the speed rows scroll and redraw lists; this is
-  why the form is made when the picture arrives and not when it is drawn).
+- Only the made **form** (the screen's own bytes) is kept in the table; the RGB 5-6-5 pixels are freed once the form is
+  made. A row's redraw is then one `vro_cpyfm`: 24 rows of copying, **no per-pixel work during a redraw** (the speed
+  rows scroll and redraw lists; this is why the form is made when the picture arrives and not when it is drawn).
 
 ## 4. The lazy queue
 
@@ -90,7 +99,8 @@ All in `ui/icons.c` (host-testable, no GEM); `ui/echat.c` only reports what it d
    while the window is not on top, not while the service is not Online, not before the list has been drawn once, not while the
    speed rig times an action (the rig's actions are keystrokes, so the rule above covers it; section 9 says how it is checked).
 6. **Turn.** `icons_turn()` runs once per event-loop turn, after `ph_work()`, and does **one** step: ask the network, or read a
-   cached file, or decode one picture, or make one form. Never two. Its worst step is the decode: 8 ms **[E]**.
+   cached file, or resume the picture's making job (10 ms of it). Never two. A turn with nothing wanted and the folder
+   known costs a loop over 32 table entries and no call into the window.
 7. **Drawing the arrival.** When a picture is made, only its row is redrawn (`redraw_item_row`), as a notice does: no
    flicker, since the letter avatar was there and the picture is drawn over the same 26-pixel disc, in one `vro_cpyfm`
    (the disc first for the ring's white and the ground).
@@ -104,18 +114,19 @@ A stock 4 MB Falcon has about 1.9 MB of peak in use (DESIGN 3's table, **[E]**),
 
 | Part | Bytes |
 |---|---|
-| RAM cache, at most **32** pictures (`ICON_RAM`; 64 on a machine with 8 MB or more free at start) | |
-| - each: its entry (key, version hash, state, times) | 48 |
-| - its RGB 5-6-5 24 x 24 | 1152 |
+| RAM cache, at most **32** pictures (`ICON_RAM`) | |
+| - each: its entry (key hashes, versions, times, the id as text) | 88 |
 | - its form: 4 planes 288, 8 planes 576, 16-bit colour 1152, 32-bit 2304 | up to 2304 |
-| The one source being decoded (freed after the decode) | up to 24 KB |
-| **Peak, 32 pictures, 256 colours** | **about 60 KB** |
-| **Peak, 32 pictures, true colour** | **about 115 KB** |
+| The one source being decoded and its 24 x 24 RGB (freed after the decode) | up to 24 KB + 1.2 KB |
+| The disk cache's table (400 files x 8 bytes), built in the idle turns | 3.3 KB |
+| The screen's palette table for the nearest pen (pic.c's, 32 KB, made on the first picture, 8 planes or fewer only) | 32 KB |
+| **Peak, 32 pictures, 256 colours** | **about 55 KB** (+ the 32 KB table) |
+| **Peak, 32 pictures, true colour** | **about 80 KB** |
 
 The 16 x 16 title icons (a handful) are in the same table. When the table is full the entry used longest ago goes (its
-form and RGB are freed); with the disk cache on, it can come back from the file without the network. The module `malloc`s
-its pictures one at a time and **gives up quietly when memory is short** (`icons_turn` tries only when `Malloc(-1)` shows
-more than 300 KB free): the letters stay. No memory is held when icons are switched off.
+form is freed); with the disk cache on, it can come back from the file without the network. The module `malloc`s
+its pictures one at a time and **gives up quietly when memory is short** (an allocation that fails ends that picture
+as "none" for ten minutes): the letters stay. No memory is held when icons are switched off.
 
 ## 6. The disk cache
 
@@ -179,12 +190,12 @@ holding**: the core never passes a URL, a file reference or a hash back.
   `https://cdn.discordapp.com/icons/<guild id>/<hash>.jpg?size=32` (the CDN serves JPEG on request, 32 px is the smallest
   size it offers that is at least our 24). Through the **existing path** (`dc_rest_fetch`: common's `http.c` over
   TLS.OVL, the path a photo uses, with the CDN's host check `url_ok`; the token is never sent to a CDN).
-- **The user's own bot rules** (no bulk, no fast requests, rate limits respected): one icon every 1.5 s at most, 60 an hour, **a
-  page of the list never fetches more than 10 pictures** before the user scrolls, no icon request while a REST call is
-  deferred (`DC_REST_DEFER`) or the REST client is in a wait (`next_ok`), and a 429 on the CDN stops icons for its
-  `Retry-After` (at least 60 s). The CDN is not Discord's REST API and has no per-route bucket, but the same politeness is kept.
-  The bot's own guild count is small (`MAXGD` 24), so the **server icons are at most 24 requests**, once, then cached for
-  60 days.
+- **The user's own bot rules** (no bulk, no fast requests, rate limits respected): one icon every 1.5 s at most, 60 an hour,
+  and only for the rows in view (the lazy queue drops the rest: a screen of about ten rows is the most one view asks
+  for), after any send, history page or photo in the adapter's step chain; the CDN's request is not Discord's REST API and
+  has no per-route bucket (`dc_rest_fetch` is not rate limited), so the spacing is the window's. A failure is remembered
+  ten minutes, and `ECN_EV_WAIT` (a pause the network asks for) stops the queue for that service. The bot's own guild
+  count is small (`MAXGD` 24), so the **server icons are at most 24 requests**, once, then cached for 60 days.
 - **Shown:** the server icon in the title bar beside the active server's name (16 x 16); a direct message's row with the other
   side's avatar (24 x 24); **a channel's row keeps its letter** (every channel of a server would carry the same picture: noise).
   **Not shown:** the sender's avatar beside each message (the chat's bubbles carry names, not pictures): that would be one fetch
@@ -204,8 +215,7 @@ holding**: the core never passes a URL, a file reference or a hash back.
 - **Signal's pictures are RAM-only by default** (open question to the hub, section 11): GATEWAY-SIGNAL.md 8 and the family's
   guideline 7.3 allow a plain store for the message store only; a contact's face on the Atari's disk is a new kind of data.
   Until the hub decides, a Signal picture lives in the RAM table (32 entries, so about the visible list) and is fetched again
-  after a restart; the setting `SIGNAL_PICTURES_DISK=1` in the INF (undocumented to the user, for the hub's tests) turns the
-  disk on.
+  after a restart (`disk_ok` in `ui/echat.c`: the one line to change).
 
 ## 8. Privacy
 
@@ -227,17 +237,21 @@ holding**: the core never passes a URL, a file reference or a hash back.
 
 ## 9. The drawing impact, and how it is proved (AESGAP before and after)
 
-- **Nothing new is drawn in a row without a picture:** the call per row is one table lookup (`icon_get`: a 32-bit hash
-  compare over at most 32 entries; **[E]** 20 microseconds on a 68000, only reached when `ECN_CHAT.icon` is not empty and the
-  geometry allows it: the speed rig's ST never gets there).
-- **A row with a picture** replaces `blit_shape` (one raster copy of the mask, plus the letter cut-out) by `blit_shape` for the
-  ring and **one `vro_cpyfm`** for the picture: one more VDI call a row. The title bar's server icon is one more call.
-- **No icon work in a timed action.** `tests/hatari/speed.py` times actions by keystrokes through the rig; the quiet rule
-  (1.5 s after a key) keeps the lazy work out of them. In the speed rig's stand-in (Telegram's, no profile photos: the
-  stand-in's dialogs carry `userProfilePhotoEmpty`) there is nothing to fetch at all, so the **speed rows are the same
-  code path as before**; a rig scenario with pictures (`standin_rig.py icons`) measures the first fetch while idle.
-- The commit message of the commit that draws pictures carries the `AESGAP` stretches of the speed rig on `Falcon-4:16` and
-  `ST`, before and after, with the limits: no row may get slower beyond its limit.
+- **Nothing new is drawn in a row without a picture:** a row asks the table only when `ITEM.icon` is not 0 and the screen
+  has room, so the speed rig's stand-in (no profile photos unless `STANDIN_ICONS=1`) runs the same code path as before.
+- **A row with a picture** replaces `blit_shape` (the mask, the letter cut out) by one `vro_cpyfm`, and for a chosen row one
+  `blit_shape` for the ring as well. The title bar's server icon is one more call.
+- **No icon work in a timed action.** `tests/hatari/speed.py` times actions by keystrokes and clicks; the quiet rule (1.5 s
+  after a key or a press) keeps the lazy work out of them, and `icons_turn()` has nothing to do in a turn with no wants but
+  loop over 32 entries.
+- **Measured** (Falcon-4:16, Hatari, `speed.py`; before = the parent commit's build; the numbers are in the commit message of
+  the window's commit): every row within the noise of 5 ms-steps (+/- 20 ms) of before; with the stand-in's pictures (Ann's,
+  the club's) the lazy work is the start's sum (1450 -> 1900 of 2000: 20 stretches of 20 ms after the list is drawn) and no
+  other row. **Two rows were over their time before and are unchanged** (the photo chat's turns, 60 of 50; the find dialog,
+  265 of 150). There is no ST row in EChat's speed rig (Falcon and TT only: TLS.OVL needs a 68020); the ST path is the
+  letters, one test per row (`pic_ok` is 0).
+- Hatari is not a real Falcon: figures from it are checked on a real machine through a release before the design leans on
+  them (CLAUDE.md).
 
 ## 10. What is built, and in which order
 

@@ -356,6 +356,28 @@ default), and the group or channel goes from your list, its messages no
 more coming; you may join it again where it lets you. It is greyed in a
 one-to-one chat.
 
+### Pictures
+
+Where the window has room for them (a colour screen of 16 colours or more with the 8 x 16 font: a Falcon, a TT, a
+CT60 or CT63, a FireBee, an emulator), a chat's round badge shows its **picture** in place of the letter: a person's
+Telegram profile photo, a group's picture, a Discord direct message's avatar, and, in the heading over the list, a
+Discord server's icon before its name. Until a picture is there the letter stays, so a row never changes shape; a
+picture that never comes leaves the letter. An ST, an STE and monochrome screens keep the letters: there is no room for a
+picture on them.
+
+The pictures come **after** the list is drawn, one at a time, the rows you see first, never while you type or while a
+photo is coming, and never faster than the service allows (Discord's, at most one every one and a half seconds). Scroll
+away and the ones not yet fetched are dropped. They are kept in a small cache in memory (32 pictures) and on the disk
+in the folder `ICONS` next to `ECHAT.INF`, so a second start shows them at once; a changed picture is fetched again by
+itself, and the cache keeps at most 400 pictures and 2 MB, the least used going first, and drops any not used for 60 days.
+
+**The cache holds your contacts' pictures as plain files**, the JPEGs the services sent, under names that are numbers.
+Anyone who can read the disk can open them with any picture program. **Signal's pictures are not written to the disk at
+all**: they stay in memory until the next start. Settings > Pictures has **Show pictures for chats** (off: no picture is
+asked for, read or kept, and the letters are back) and **Clear icon cache...**, which removes the folder's pictures after
+asking. Signing out of a service clears the cache too. The log never holds a name, an id or a picture's address: only
+counts.
+
 ### New messages
 
 A new message in a chat that isn't on show (another chat is open, or
@@ -644,6 +666,11 @@ switched on ([Connecting EChat](#connecting-echat)).
 - **Also for muted chats**: off by default; ticked, muted chats ring,
   notify and count in the window's title too.
 
+### Pictures
+
+- **Show pictures for chats**: on by default where the screen has room ([Pictures](#pictures)); greyed where it has none.
+- **Clear icon cache...**: removes the saved pictures after asking; the next time chats come into view they are fetched again.
+
 ### The other options
 
 - **Options > Account...**: signs in again a service that isn't signed
@@ -672,6 +699,7 @@ changed. Most of it is set from the menus; a few lines only here:
 | `BELL=1` | 0: no bell for a new message (Settings > Notices) |
 | `NOTIFY=1` | 0: no BGEM.NG notification (Settings > Notices) |
 | `NOTIFY_MUTED=0` | 1: muted chats notify too (Settings > Notices) |
+| `PICTURES=1` | 0: no pictures for chats and servers, the letters only (Settings > Pictures) |
 | `PANES=0` | the chat list's width in pixels; 0: EChat's choice (drag its edge) |
 | `PHOTO_DIR=C:\PHOTOS\` | the folder File > Send photo... opens at: the one you last sent from |
 | `WINDOW=x,y,w,h` | the window's place and size, kept at the quit |

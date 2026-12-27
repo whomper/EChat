@@ -405,6 +405,25 @@ the FireBee and V4SA, as the family's tests say):
 
 **Decision, after the evaluation:** Direct, Gateway only or both, put to the owner with the timings.
 
+## Pictures for chats and servers (27 Dec 2026, branch `icons`)
+
+Designed in `docs/DESIGN-ICONS.md` (DESIGN decision 16) and built; **not released, nothing merged**. A chat row's round
+letter avatar is replaced by the real picture where the screen has room (colour, 16 colours or more, the 8 x 16 font, a
+68020 or better: Falcon, TT, CT60/63, FireBee); a Discord server's icon shows in the list's title bar. Lazy (one at a
+time, rows in view first, never while typing or with a photo in work), cached in RAM (32) and on disk (`ICONS\` beside
+ECHAT.INF: plain files, said in the guide).
+
+- **Where:** `ui/icons.c` (table, queue, throttle, disk cache; host tests `make test-icons`), `ui/icons_gem.c` (decode with
+  `pic_decode`, the screen's form, one `vro_cpyfm`), `net.h` (`ECN_EV_ICON`, `get_icon`, `ECN_CHAT.icon/gid/gicon`), the
+  three adapters, the stand-ins, `ui/echat.c` (a few places: the row's avatar, the title bar, `pic_*` callbacks, Settings >
+  Pictures, `PICTURES=` in the INF).
+- **Telegram:** the profile photo's `photo_id` is the version; `upload.getFile(inputPeerPhotoFileLocation)` rides the photo
+  download machine, behind any chat photo. **Discord:** the avatar and icon hashes; the public CDN with no token, 1.5 s apart,
+  through `dc_rest_fetch`. **Signal:** client side only, against `signal_standin.py`; **needs the Gateway patch**
+  (`docs/PROPOSAL-GATEWAY-ICONS.md`) and the hub's ruling on 7.3 before its pictures go to disk (RAM only until then).
+- **Open:** sender avatars beside messages and the rail's service logos (not in this phase); Falcon-4:16 shows a picture
+  in 16 pens (rough: a nearest pen, no dither); a real Discord/Telegram/Signal account has not been tried (stand-ins only).
+
 ## Backlog
 
 - **Faster bubbles (accepted slower in 0.6, decided 16 Dec 2026).** 0.6's pale bubbles left these rows over
