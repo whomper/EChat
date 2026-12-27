@@ -169,6 +169,12 @@ static void drain(void)
 		r->mtime = ev.msg.time;
 		r->mflags = ev.msg.flags;
 		r->mkind = ev.msg.kind, r->mw = ev.msg.photo_w, r->mh = ev.msg.photo_h;
+		if (ev.type == ECN_EV_ICON) {
+			r->pcode = ev.code;
+			r->plen = ev.data ? ev.len : -1;
+			if (ev.data)
+				memcpy(r->pdata, ev.data, (size_t)(ev.len < 4096 ? ev.len : 4096));
+		}
 		if (ev.type == ECN_EV_PHOTO) {
 			r->pcode = ev.code;
 			r->plen = ev.data ? ev.len : -1;
@@ -957,6 +963,64 @@ static void photo_fallback(void)
 	check_log();
 }
 
+/* ---- pictures: a server's icon and a direct message's avatar, from the CDN without the token ---- */
+#define ICON_G "4f1c2a9e7b3d5a60918273645f0e1d2c"
+#define ICON_U "b7e0d3c4a5961827f0e1d2c3b4a59687"
+#define DM_CH "700000000000000099"
+static int p_icon(int from) { return count_type(from, ECN_EV_ICON) > 0; }
+static int p_icon2(int from) { return count_type(from, ECN_EV_ICON) > 1; }
+static int p_dm_icon(int from)
+{
+	REC *r = chat_row(from, "Falcon Fan");
+	return r && r->chat.icon[0];
+}
+static REC *icon_ev(int from, int nth)
+{
+	int i;
+	for (i = from; i < nrec; i++)
+		if (rec[i].type == ECN_EV_ICON && nth-- == 0)
+			return &rec[i];
+	return 0;
+}
+
+static void icons(void)
+{
+	int mark;
+	REC *r, *p;
+	start();
+	sign_in("fake-bot-token");
+	check(pump(5000, p_online, 0) && pump(3000, p_rows2, 0), "online, with its rows");
+	r = chat_row(0, "#hardware");
+	check(r && !strcmp(r->chat.gid, "800000000000000001") && !strcmp(r->chat.gicon, ICON_G) && !r->chat.icon[0],
+	      "a channel's row carries its server's id and icon version, and has no picture of its own");
+	r = chat_row(0, "Retro Lab");
+	check(r && !r->chat.gicon[0], "a server without an icon: none");
+	check(pump(6000, p_dm_icon, 0), "the direct message's row carries the other side's avatar version");
+	r = chat_row(0, "Falcon Fan");
+	check(r && !strcmp(r->chat.icon, ICON_U) && !r->chat.gid[0], "its version is the avatar's hash");
+	mark = nrec;
+	check(net->get_icon && net->get_icon(ac, ECN_ICON_SERVER, "800000000000000001") == ECN_OK, "get_icon (a server) accepted");
+	check(net->get_icon(ac, ECN_ICON_CHAT, DM_CH) == ECN_E_NOTYET, "one at a time: the second waits");
+	check(pump(6000, p_icon, mark), "the server's icon comes (ECN_EV_ICON)");
+	p = icon_ev(mark, 0);
+	check(p && p->pcode == ECN_ICON_SERVER && !strcmp(p->mchat, "800000000000000001") && !strcmp(p->hint, ICON_G), "for that server, with its version");
+	check(p && p->plen > 100 && p->pdata[0] == 0xff && p->pdata[1] == 0xd8, "a JPEG");
+	mark = nrec;
+	check(net->get_icon(ac, ECN_ICON_CHAT, DM_CH) == ECN_OK, "get_icon (the direct message) accepted");
+	check(pump(6000, p_icon, mark), "the avatar comes");
+	p = icon_ev(mark, 0);
+	check(p && p->pcode == ECN_ICON_CHAT && !strcmp(p->mchat, DM_CH) && !strcmp(p->hint, ICON_U) && p->plen > 100, "its bytes, its version");
+	mark = nrec;
+	check(net->get_icon(ac, ECN_ICON_SERVER, "800000000000000002") == ECN_OK && pump(6000, p_icon, mark), "a server with no icon is answered");
+	p = icon_ev(mark, 0);
+	check(p && p->plen == -1 && p->text[0], "no data, and why");
+	check(net->get_icon(ac, ECN_ICON_CHAT, "x/y") == ECN_E_STATE, "a bad id is refused");
+	(void)p_icon2;
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert");
+	net->destroy(ac);
+	check_log();
+}
+
 static void photo_fail(void)
 {
 	int mark;
@@ -1072,6 +1136,7 @@ int main(int argc, char **argv)
 	else if (!strcmp(sc, "photo")) photo();
 	else if (!strcmp(sc, "photofallback")) photo_fallback();
 	else if (!strcmp(sc, "photofail")) photo_fail();
+	else if (!strcmp(sc, "icons")) icons();
 	else if (!strcmp(sc, "sendphoto")) sendphoto();
 	else if (!strcmp(sc, "perms")) perms();
 	else if (!strcmp(sc, "permchan")) permchan();

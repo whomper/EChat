@@ -47,7 +47,7 @@
 
 enum { S_IDLE, S_NEEDTOKEN, S_WAIT, S_CONNECT, S_HS, S_LIVE, S_FAILED };
 
-typedef struct { char id[DC_SNOW]; char name[40]; DC_GP gp; unsigned char refresh; } GUILD;
+typedef struct { char id[DC_SNOW]; char name[40]; DC_GP gp; unsigned char refresh; char icon[36]; } GUILD;
 typedef struct { char id[DC_SNOW]; char name[32]; unsigned char guild; } CAT;
 typedef struct {
 	char id[DC_SNOW];
@@ -60,6 +60,8 @@ typedef struct {
 	unsigned char used, dirty, gone;
 	unsigned char nowrite;	/* a 403 on a send: the bot may not post here (the row turns read only) */
 	unsigned char noperm;	/* the guild's roles and the channel's overwrites say it may not (dc_perm.c) */
+	char uid[DC_SNOW];	/* a direct message: the other side's user id and avatar hash (a picture) */
+	char avatar[36];
 } CHAN;
 typedef struct { ECN_EVENT ev; char text[DC_TEXT]; } QE;
 
@@ -122,6 +124,8 @@ struct ECN {
 	} snd;
 	/* photos asked for (get_photo), and the one fetched, held until the core has had it */
 	struct { int n, phase; struct { char chat[DC_SNOW], msg[DC_SNOW]; int big; } w[PW_N]; } ph;
+	/* a small picture asked for (get_icon): one at a time, fetched from the CDN without the token */
+	struct { int on, what; char id[DC_SNOW]; } ic;
 	DC_PHOTO pinfo;
 	SBUF pbody;
 	int pfree;
@@ -156,6 +160,7 @@ static void pbody_free(ECN *n);
 static void photo_run(ECN *n);
 static void pbody_free(ECN *n);
 static void photo_run(ECN *n);
+static void icon_run(ECN *n);
 static void send_run(ECN *n);
 
 static void dlog(ECN *n, const char *fmt, ...)
@@ -371,9 +376,9 @@ static void take_channel(ECN *n, JS *j, int guild)
 static void guild_create(ECN *n, JS *d)
 {
 	JS j = *d;
-	char key[24], id[DC_SNOW], name[40];
+	char key[24], id[DC_SNOW], name[40], icon[36];
 	int g, hasch = 0;
-	id[0] = name[0] = 0;
+	id[0] = name[0] = icon[0] = 0;
 	if (js_peek(&j) != '{')
 		return;
 	js_obj(&j);
@@ -382,6 +387,8 @@ static void guild_create(ECN *n, JS *d)
 			js_str(&j, id, sizeof id);
 		else if (!strcmp(key, "name"))
 			js_str(&j, name, sizeof name);
+		else if (!strcmp(key, "icon"))
+			js_str(&j, icon, sizeof icon);
 		else
 			js_skip(&j);
 	}
@@ -398,6 +405,7 @@ static void guild_create(ECN *n, JS *d)
 	}
 	dc_copy(n->gd[g].name, (int)sizeof n->gd[g].name, name);
 	dc_cut8(n->gd[g].name, sizeof n->gd[g].name);
+	dc_copy(n->gd[g].icon, (int)sizeof n->gd[g].icon, icon);
 	dc_guild_perms(d, n->my_id, &n->gd[g].gp);	/* (before the channels: their overwrites need it) */
 	n->gd[g].refresh = 0;
 	dlog(n, "guild permissions %s", n->gd[g].gp.known ? (n->gd[g].gp.all ? "known, all" : "known") : "not known");
@@ -432,9 +440,12 @@ static void make_row(ECN *n, CHAN *c, ECN_CHAT *r)
 	r->flags = c->nowrite || c->noperm ? ECN_CHAT_READONLY : 0;
 	if (c->guild == DM) {
 		dc_copy(r->title, (int)sizeof r->title, c->name[0] ? c->name : "Direct message");
+		dc_copy(r->icon, (int)sizeof r->icon, c->avatar);	/* the other side's avatar: a hash is its version */
 	} else {
 		int i;
 		r->flags |= ECN_CHAT_GROUP;
+		dc_copy(r->gid, (int)sizeof r->gid, n->gd[c->guild].id);
+		dc_copy(r->gicon, (int)sizeof r->gicon, n->gd[c->guild].icon);
 		snprintf(r->title, sizeof r->title, "%s #%s", n->gd[c->guild].name, c->name);
 		dc_cut8(r->title, sizeof r->title);
 		dc_copy(r->guild, (int)sizeof r->guild, n->gd[c->guild].name);
@@ -590,10 +601,18 @@ static void on_message_create(ECN *n, JS *d, int update, int from_rest)
 		c = new_ch(n, m.chat);	/* a direct message: its row appears with its first message */
 		if (c) {
 			c->guild = DM;
-			if (!(m.flags & ECN_MSG_OUT))
+			if (!(m.flags & ECN_MSG_OUT)) {
 				dc_copy(c->name, (int)sizeof c->name, m.sender);
+				dc_copy(c->uid, (int)sizeof c->uid, x.author);
+				dc_copy(c->avatar, (int)sizeof c->avatar, x.avatar);
+			}
 			dc_cut8(c->name, sizeof c->name);
 		}
+	} else if (c && c->guild == DM && !(m.flags & ECN_MSG_OUT) && x.author[0] && strcmp(c->avatar, x.avatar) &&
+		   (!c->uid[0] || !strcmp(c->uid, x.author))) {
+		dc_copy(c->uid, (int)sizeof c->uid, x.author);	/* their new picture */
+		dc_copy(c->avatar, (int)sizeof c->avatar, x.avatar);
+		c->dirty = 1;
 	}
 	if (!c)
 		return;
@@ -1362,6 +1381,8 @@ static void dc_step(ECN *n, unsigned ms)
 		hist_run(n);
 	else if (n->state == S_LIVE && n->token[0] && n->ph.n && !n->pbody.s)
 		photo_run(n);
+	else if (n->state == S_LIVE && n->token[0] && n->ic.on && !n->pbody.s && n->qn < QN - 2)
+		icon_run(n);
 	else if (n->state == S_LIVE && n->token[0] && n->my_id[0])
 		perm_run(n);
 }
@@ -1377,7 +1398,7 @@ static int dc_poll(ECN *n, ECN_EVENT *ev)
 		n->qn--;
 		if (n->out.ev.type == ECN_EV_MESSAGE)
 			n->out.ev.msg.text = n->out.text;
-		if (n->out.ev.type == ECN_EV_PHOTO && n->out.ev.data)
+		if ((n->out.ev.type == ECN_EV_PHOTO || n->out.ev.type == ECN_EV_ICON) && n->out.ev.data)
 			n->pfree = 1;
 		*ev = n->out.ev;
 		return 1;
@@ -1891,6 +1912,94 @@ static int dc_get_photo(ECN *n, const char *chat, const char *msg, int big)
 	return ECN_OK;
 }
 
+/* the picture's address on Discord's CDN (the stand-in's host in the rigs), for a direct message's avatar or a
+   guild's icon, 32 pixels, as a JPEG; 0 when there is none to fetch */
+static int icon_url(ECN *n, char *url, int cap, char *ver)
+{
+	char base[96];
+	const char *hash, *kind, *who;
+	int i;
+	if (n->ic.what == ECN_ICON_SERVER) {
+		for (i = 0; i < n->ngd && strcmp(n->gd[i].id, n->ic.id); i++)
+			;
+		if (i == n->ngd || !n->gd[i].icon[0])
+			return 0;
+		hash = n->gd[i].icon;
+		kind = "icons";
+		who = n->gd[i].id;
+	} else {
+		CHAN *c = find_ch(n, n->ic.id);
+		if (!c || c->guild != DM || !c->avatar[0] || !c->uid[0])
+			return 0;
+		hash = c->avatar;
+		kind = "avatars";
+		who = c->uid;
+	}
+	if (!digits_ok(who))
+		return 0;
+	for (i = 0; hash[i]; i++)
+		if (!((hash[i] >= '0' && hash[i] <= '9') || (hash[i] >= 'a' && hash[i] <= 'z') || (hash[i] >= 'A' && hash[i] <= 'Z') || hash[i] == '_'))
+			return 0;
+	if (n->rest.tls)
+		snprintf(base, sizeof base, "https://cdn.discordapp.com");
+	else
+		snprintf(base, sizeof base, "http://%s:%u", n->rest.host, n->rest.port);
+	snprintf(url, (size_t)cap, "%s/%s/%s/%s.jpg?size=32", base, kind, who, hash);
+	dc_copy(ver, 40, hash);
+	return 1;
+}
+
+/* one fetch a turn (the CDN has no rate limit bucket of its own; the core spaces the requests, 1.5 s apart) */
+static void icon_run(ECN *n)
+{
+	char url[200], err[160], ver[40];
+	int st = 0, have;
+	QE *e;
+	have = icon_url(n, url, sizeof url, ver);
+	if (have && !url_ok(n, url))
+		have = 0;
+	pbody_free(n);
+	sb_init(&n->pbody);
+	err[0] = 0;
+	if (have)
+		st = dc_rest_fetch(&n->rest, url, &n->pbody, 32 * 1024L, err, sizeof err);
+	memset(url, 0, sizeof url);
+	e = qpush(n);
+	if (e) {
+		e->ev.type = ECN_EV_ICON;
+		e->ev.code = n->ic.what;
+		dc_copy(e->ev.msg.chat, (int)sizeof e->ev.msg.chat, n->ic.id);
+		dc_copy(e->ev.hint, (int)sizeof e->ev.hint, ver);
+		if (have && st == 200 && is_image_bytes(n->pbody.s, n->pbody.len)) {
+			e->ev.data = (const unsigned char *)n->pbody.s;
+			e->ev.len = n->pbody.len;
+			dlog(n, "icon: %ld bytes", n->pbody.len);
+		} else {
+			dc_copy(e->ev.text, (int)sizeof e->ev.text, have ? "The picture could not be fetched" : "No picture");
+			dlog(n, "icon: gave %d", st);
+			pbody_free(n);
+		}
+	} else
+		pbody_free(n);
+	n->ic.on = 0;
+}
+
+static int dc_get_icon(ECN *n, int what, const char *id)
+{
+	if (n->state != S_LIVE || !n->token[0])
+		return ECN_E_STATE;
+	if (what != ECN_ICON_CHAT && what != ECN_ICON_SERVER)
+		return ECN_E_NOTSUP;
+	if (!digits_ok(id))
+		return ECN_E_STATE;
+	if (n->ic.on)
+		return !strcmp(n->ic.id, id) && n->ic.what == what ? ECN_OK : ECN_E_NOTYET;
+	n->ic.on = 1;
+	n->ic.what = what;
+	dc_copy(n->ic.id, DC_SNOW, id);
+	return ECN_OK;
+}
+
 static void *dc_take_data(ECN *n, const ECN_EVENT *ev)
 {
 	if (!ev || ev->type != ECN_EV_PHOTO || !ev->data || ev->data != (const unsigned char *)n->pbody.s)
@@ -2034,5 +2143,6 @@ const ECN_NET ecn_discord = {
 	0,			/* set_chat */
 	0,			/* key_file: the token is the one secret, asked as ECN_ASK_TOKEN */
 	dc_take_data, dc_free_data,
-	0, 0, 0, 0, 0, 0, 0	/* open_newer, ad, leave, delete_chat, resolve, join, search */
+	0, 0, 0, 0, 0, 0, 0,	/* open_newer, ad, leave, delete_chat, resolve, join, search */
+	dc_get_icon
 };
