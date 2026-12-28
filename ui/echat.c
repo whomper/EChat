@@ -62,6 +62,7 @@ static char nf_buf[256];
 #include "tooltip.h"
 #include "dlgbuild.h"
 #include "settings.h"
+#include "keepview.h"
 #include "field.h"
 #include "charset.h"
 #include "ctime.h"
@@ -319,6 +320,14 @@ static short ncat;
 static unsigned long gd_clock;
 static short seq_next;
 static short act_svc;			/* the service the list and the pane belong to (the rail's chosen square) */
+static KEEP_VIEW keep;			/* the view kept between starts (keepview.h): ECHAT.INF's LAST_SERVICE, LAST_CHANNEL */
+static short keep_pending;		/* the channel kept is to be found among the rows when they come */
+static short keep_open_due;		/* it came: shown and opened in the next turn that the list is in order */
+static void keep_note_svc(void);
+static void keep_note_chan(short sv, const char *id);
+static void keep_row(short sv, short i);
+static void keep_user(void);
+static void keep_turn(void);
 static char last_chat[ECHAT_SLOTS][ECN_ID];	/* each service's chat last open (kept while another service shows) */
 static short view_top[ECHAT_SLOTS];	/* and its list's top row */
 static short sel_gi[ECHAT_SLOTS];		/* each service's guild shown (gi), 0 until its first row */
@@ -4420,6 +4429,7 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	else if (was >= 0 && it->unread > was)
 		new_msg_notice(i);	/* a new message in it (5.6) */
 	title_count();
+	keep_row(sv, i);
 	if (sv == cur_svc && !strcmp(it->id, cur_id)) {
 		if (strcmp(chat_title, it->label) || cur_group != it->group || cur_channel != it->channel) {
 			strlcpy_(chat_title, it->label, sizeof(chat_title));
@@ -8060,7 +8070,7 @@ static short inf_setting(const char *l)
 		strlcpy_(tz_name, v, sizeof(tz_name));
 	} else if (inf_key(l, "PHOTO_DIR", &v)) {
 		strlcpy_(send_dir, v, sizeof(send_dir));
-	} else
+	} else if (!kv_line(&keep, l))
 		return 0;
 	return 1;
 }
@@ -8101,7 +8111,7 @@ static short inf_sect_of(const char *l)
 }
 
 static const char *const inf_opts[] = {
-	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS", "PICTURES"
+	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS", "PICTURES", "LAST_SERVICE", "LAST_CHANNEL"
 };
 #define INF_OPTS (short)(sizeof(inf_opts) / sizeof(inf_opts[0]))
 
@@ -8131,6 +8141,13 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 	short add = 1;
 	const char *s = 0;
 	u16 n = 0;
+	if (sect == 0 && k >= 11) {		/* the view kept (keepview.h), after PICTURES */
+		char name[24];
+		const char *kn;
+		short r = kv_value(&keep, (short)(k - 11), name, v, vn, &kn);
+		strlcpy_(note, kn, nn);
+		return r > 0;
+	}
 	if (sect == 1) {
 		snprintf(note, nn, "%s: 1 on, 0 off (Settings > Services)", svc[k].net->title);
 		snprintf(v, vn, "%d", svc[k].on);
@@ -8429,6 +8446,7 @@ static void svc_activate(short sv, short reopen)
 	view_top[act_svc] = list_top;
 	act_svc = sv;
 	list_top = view_top[sv];
+	keep_note_svc();
 	NF_LINE("ECHAT service %s\n", svc[sv].net->name);
 	view_changed();
 	if (!reopen)
@@ -8479,6 +8497,7 @@ static short item_reveal(short i)
 		view_top[act_svc] = list_top;
 		act_svc = sv;
 		list_top = view_top[sv];
+		keep_note_svc();
 	}
 	if (svc_tree[sv]) {
 		if (gi) {
@@ -8517,6 +8536,7 @@ static void guild_pick(short gi)
 	if (gi <= 0 || gi > ngd || gi == sel_gi[act_svc])
 		return;
 	sel_gi[act_svc] = gi;
+	keep_user();
 	gdt[gi - 1].used = ++gd_clock;
 	list_top = 0;
 	NF_LINE("ECHAT guild %s\n", gdt[gi - 1].name);
@@ -8613,6 +8633,7 @@ static void open_item_msg(short i, const char *msg)
 	it = &items[i];
 	sv = it->svc;
 	strlcpy_(last_chat[sv], it->id, sizeof(last_chat[sv]));
+	keep_note_chan(sv, it->id);
 	if (reply_id[0])
 		set_reply(-1);
 	free_msgs();
@@ -11489,6 +11510,8 @@ static void ui_turn(unsigned long timer)
 		resort();
 	else if (rs_bar && !list_hold)
 		resort_bar();
+	if (keep_open_due && !resort_due && !list_hold)
+		keep_turn();
 	if (ask_pending && !waiting())	/* (not during a wait: the service asks again after it) */
 		ask_sign_in();
 	{
@@ -11543,6 +11566,88 @@ static void ui_turn(unsigned long timer)
 	}
 }
 
+/* ---- the view kept between starts (keepview.h); after the rest, as new functions go last ---- */
+
+/* the service shown changed: kept, written in an idle turn (and at the quit) */
+static void keep_note_svc(void)
+{
+	if (act_svc < 0 || act_svc >= nsvc)
+		return;
+	kv_set_service(&keep, svc[act_svc].net->name);
+	config_due = 1;
+}
+
+/* the user opened a chat or chose a server: the channel kept is theirs now, and what was kept for the
+   start is let go */
+static void keep_user(void)
+{
+	keep_pending = keep_open_due = 0;
+}
+
+/* chat id of service sv opened: in a service with servers it is the channel kept */
+static void keep_note_chan(short sv, const char *id)
+{
+	keep_user();
+	if (sv < 0 || sv >= nsvc || !svc_tree[sv])
+		return;
+	kv_set_chan(&keep, id);
+	config_due = 1;
+}
+
+/* row i of service sv came: the channel kept, when the service is on, gets its server and its place
+   (the list's turn opens it, once the rows are in order) */
+static void keep_row(short sv, short i)
+{
+	if (!keep_pending || !svc_tree[sv] || !svc[sv].on || !items[i].gi || !kv_is_chan(&keep, items[i].id))
+		return;
+	keep_pending = 0;
+	sel_gi[sv] = items[i].gi;
+	gdt[items[i].gi - 1].used = ++gd_clock;
+	strlcpy_(last_chat[sv], items[i].id, sizeof(last_chat[sv]));
+	keep_open_due = 1;
+}
+
+/* the channel kept has come and the list is in order: its server shown, and it opened where its
+   service is the one shown (else it waits as that service's last chat) */
+static void keep_turn(void)
+{
+	short sv, k;
+	keep_open_due = 0;
+	for (sv = 0; sv < nsvc && !(svc_tree[sv] && last_chat[sv][0] && kv_is_chan(&keep, last_chat[sv])); sv++)
+		;
+	if (sv >= nsvc)
+		return;
+	k = find_item(sv, last_chat[sv]);
+	if (k < 0)
+		return;
+	list_top = 0;
+	view_changed();
+	if (sv == act_svc && !(cur_svc == sv && cur_id[0])) {
+		k = find_item(sv, last_chat[sv]);
+		if (k >= 0)
+			open_item(k);
+		NF_LINE("ECHAT keep opened\n");
+	}
+}
+
+/* the start: the service kept becomes the one shown when it is on, else the default stays; the
+   channel kept is looked for among the rows (keep_row) */
+static void keep_start(void)
+{
+	const char *names[ECHAT_SLOTS];
+	short on[ECHAT_SLOTS], i, k;
+	for (i = 0; i < nsvc && i < ECHAT_SLOTS; i++) {
+		names[i] = svc[i].net->name;
+		on[i] = svc[i].on;
+	}
+	k = kv_service(&keep, names, on, i);
+	if (k >= 0) {
+		act_svc = k;
+		NF_LINE("ECHAT keep service %s\n", svc[k].net->name);
+	}
+	keep_pending = keep.chan[0] != 0;
+}
+
 int app_main(void)
 {
 	short work_out[57], dx, dy, dw, dh, wbox, hbox;
@@ -11575,6 +11680,7 @@ int app_main(void)
 	svc_init();		/* the services this build has, before the INF names them */
 	load_config();		/* (its text kept: a save of the same writes nothing) */
 	act_fix();
+	keep_start();		/* the service kept, when it is on */
 	crash_install(home_dir, "EChat", APP_VERSION);
 	crash_cleanup = crash_quit;
 	crash_report = conn_log_append;	/* the report in ECHAT.LOG too */
@@ -11726,6 +11832,7 @@ int app_main(void)
 	quit_step("EChat quits");
 	if (config_due)
 		save_config();	/* (what an idle turn hadn't written yet) */
+	NF_LINE("ECHAT quit\n");
 	{
 		/* the four longest stretches between event calls (common's
 		   gem.c): where a real machine waits (the guidelines' Speed) */

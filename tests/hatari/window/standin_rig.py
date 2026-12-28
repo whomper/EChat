@@ -1386,6 +1386,115 @@ def run_discord_toggle(work, spec, transport):
     return r.ok
 
 
+def run_discord_keep(work, spec, transport):
+    """the view kept between starts (ui/keepview.h): Discord shown, its second server picked and a channel of it
+    opened, EChat quit with ^Q; ECHAT.INF holds only the service's code and the channel's id (LAST_SERVICE,
+    LAST_CHANNEL: no name); started again, it opens at the same service, server and channel; then with the
+    channel's id made stale in the INF it starts at the default view of Discord and opens nothing, silently"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-discord-keep")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    tcp, http = standin.serve()
+    dcp, dcport = dc_standin(w)
+    port = tcp if transport == "tcp" else http
+    r = Rig(w, spec, transport, port, INF_DC % (transport, port, dcport))
+    print("ECHATT on %s, %s: the view kept between starts" % (r.m.describe(), transport))
+    inf = machines.ci_path(r.hd, "echat.inf")
+    want = [("head open", "DIRECT MESSAGES"), ("row", "Falcon Fan"), ("head open", "BENCH"), ("row", "#bench")]
+
+    def quit_now():
+        r.cmd("hatari-event keydown 29")
+        r.key(SCAN["q"])
+        r.cmd("hatari-event keyup 29")
+        r.expect(r.wait(lambda l: l == "ECHAT quit", 60), "EChat quit with ^Q")
+        time.sleep(2)
+
+    r.start()
+    try:
+        done = set()
+        while len(done) < 2:
+            l = r.wait(lambda l: l.startswith("ECHAT ask phone") or l.startswith("ECHAT ask token"), 600)
+            if not l:
+                break
+            if "token" in l:
+                time.sleep(1)
+                r.type(DC_TOKEN)
+                r.key(RETURN)
+                done.add("discord")
+            else:
+                tg_after_phone(r)
+                done.add("telegram")
+        r.expect(len(done) == 2, "both services signed in")
+        r.wait(lambda l: l.startswith("ECHAT row telegram "), 60)
+        r.wait(lambda l: l.startswith("ECHAT row discord ") and l.endswith(" #hardware"), 60)
+        time.sleep(6)
+        r.shot("k1-telegram")
+        png = os.path.join(r.shots, "k1-telegram.png")
+        at = [l for l in r.lines() if l.startswith("ECHAT list at ")][-1].split()
+        lx, ly, lw, lh = (int(v) for v in at[3:7])
+        r.alt_key(SCAN["2"])
+        r.expect(r.wait(lambda l: l == "ECHAT service discord", 20), "Alt+2: Discord")
+        time.sleep(1.5)
+        r.click(lx + lw // 2, ly - 12, png)
+        r.expect(r.wait(lambda l: l == "ECHAT picker 2", 20), "the server picker")
+        time.sleep(1)
+        r.key(DOWN)
+        r.key(DOWN)
+        r.key(RETURN)
+        r.expect(r.wait(lambda l: l == "ECHAT guild Retro Lab", 20), "the second server picked")
+        time.sleep(1.5)
+        v = last_view(r, "discord")
+        r.expect(v and [(k, n) for k, n, _ in v] == want, "Retro Lab's tree: %s" % (v,))
+        idx = [i for i, (k, n, _) in enumerate(v) if n == "#bench"][0]
+        r.click(lx + lw // 2, ly + idx * lh + lh // 2, png)
+        l = r.wait(lambda l: l.startswith("ECHAT open discord "), 30)
+        r.expect(l, "#bench opened")
+        chan = l.split()[3] if l else ""
+        time.sleep(3)
+        quit_now()
+        text = open(inf, errors="replace").read()
+        r.expect("LAST_SERVICE=discord" in text and ("LAST_CHANNEL=%s" % chan) in text,
+                 "ECHAT.INF keeps the service's code and the channel's id")
+        r.expect("Retro" not in text and "bench" not in text.lower() and "Falcon" not in text,
+                 "and no name or message")
+        # 2. the next start: the same service, server and channel
+        r.stop()
+        r.start()
+        r.expect(r.wait(lambda l: l == "ECHAT keep service discord", 600), "the next start: Discord is the service shown")
+        l = r.wait(lambda l: l.startswith("ECHAT open discord "), 120)
+        r.expect(l and l.split()[3] == chan, "and the same channel opened")
+        time.sleep(3)
+        v = last_view(r, "discord")
+        r.shot("k2-restored")
+        r.expect(v and [(k, n) for k, n, _ in v] == want, "in the same server: %s" % (v,))
+        quit_now()
+        # 3. a channel that is no longer there: the default, silently
+        text = open(inf, errors="replace").read()
+        r.expect("LAST_CHANNEL=%s" % chan in text, "the channel kept again at the quit")
+        with open(inf, "w", newline="") as f:
+            f.write(text.replace("LAST_CHANNEL=%s" % chan, "LAST_CHANNEL=999000999000999"))
+        r.stop()
+        r.start()
+        r.expect(r.wait(lambda l: l == "ECHAT keep service discord", 600), "stale channel: Discord is still the service shown")
+        r.wait(lambda l: l.startswith("ECHAT row discord ") and l.endswith(" #hardware"), 120)
+        time.sleep(8)
+        ls = r.lines()
+        r.expect(not any(l.startswith("ECHAT open ") for l in ls[r.seen:]) and not any(l.startswith("ECHAT keep opened") for l in ls[r.seen:]),
+                 "nothing opened")
+        v = last_view(r, "discord")
+        r.expect(v and ("row", "#hardware", 0) in v or v and any(n == "#hardware" for _, n, _ in v),
+                 "Discord's default server shown: %s" % (v[:5] if v else v))
+        r.expect(not any(l.startswith("ECHAT ask ") or l.startswith("ECHAT error") for l in ls[r.seen:]), "no alert, no question")
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        dcp.terminate()
+        dcp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def zbar(png, box):
     """the QR code in box (x, y, w, h) of the screenshot, read by zbarimg; None where it isn't there"""
     if not shutil.which("zbarimg"):
@@ -1509,7 +1618,8 @@ def main():
     if "--discord" in specs:        # only DESIGN 15's scenario (Telegram and Discord together): --discord MACHINE...
         specs = [s for s in specs if s != "--discord"] or ["Falcon-4"]
         bad = [s for s in specs if not (run_discord(sys.argv[1], s, transport) &
-                                        run_discord_toggle(sys.argv[1], s, transport))]
+                                        run_discord_toggle(sys.argv[1], s, transport) &
+                                        run_discord_keep(sys.argv[1], s, transport))]
         print("window with the stand-ins, Discord: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
         sys.exit(1 if bad else 0)
     bad = [s for s in specs if not (run(sys.argv[1], s, transport) & run_qr(sys.argv[1], s, transport) &

@@ -292,6 +292,13 @@ or Right with the keys in the list) to fold or open it; a folded
 category's unread messages are counted on its heading. A channel is
 opened as any chat.
 
+EChat remembers the view between starts: which service was on show and, for
+Discord, the channel that was open (its server comes with it). The next
+start opens there when that service is switched on and the channel is
+still there; otherwise it opens as it always did, and says nothing. Only
+the service's code and the channel's number are kept in `ECHAT.INF`, never
+a name or a message.
+
 ### The chat list
 
 Its heading is **Chats**, white on blue in colour, as the open chat's
@@ -702,6 +709,8 @@ changed. Most of it is set from the menus; a few lines only here:
 | `PANES=0` | the chat list's width in pixels; 0: EChat's choice (drag its edge) |
 | `PHOTO_DIR=C:\PHOTOS\` | the folder File > Send photo... opens at: the one you last sent from |
 | `WINDOW=x,y,w,h` | the window's place and size, kept at the quit |
+| `LAST_SERVICE=discord` | the service on show at the last switch or quit, kept by EChat; delete the line to start on the first service |
+| `LAST_CHANNEL=1234` | the Discord channel that was open (its number), kept by EChat; delete the line to start with none |
 | `TZ=Europe/London` | the time zone, for the messages' times and the country guess; empty: the system's TZ, else UTC |
 | `[SERVICES]` | the services, each `NAME=1` (on) or `0` (off): `TELEGRAM=1` (Settings > Services) |
 | `DISCORD=0` | in `[SERVICES]` too: 1 switches Discord on (Settings > Services); its token is kept encrypted, not here |
