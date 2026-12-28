@@ -127,7 +127,7 @@ def main():
         c = Client(s.port)
         ok = c.open()
         check(ok and ok[0] == "OK" and ok[1] == "1.0" and ok[2:7] == ["4096", "2000", "1048576", "196608", "60"], "OK carries the limits")
-        check(len(ok) == 9 and ok[7].startswith("net=signal;caps=") and "gw=" in ok[7] and ok[8] == "24576", "and the extras (net, caps, gw), then the pictures' limit last")
+        check(len(ok) == 9 and ok[7] == "24576" and ok[8].startswith("net=signal;caps=") and "gw=" in ok[8], "and the pictures' limit, then the extras (net, caps, gw), as the real Gateway sends them")
         check(c.until("S")[0] == ["A", "READY"], "linked: A READY")
         c.tx("PING")
         check(c.line() == ["p"], "PING answered p")
