@@ -496,9 +496,10 @@ def handle(conn, line):
             conn.authed = True
             conn.t_auth = time.time()
             log("auth ok")
+            # the real Gateway's order (28 Dec 2026): the pictures' limit (0: none) 7th, the net words after it
             conn.send(mkline("OK", "1.0", MAX_LINE, MAX_TEXT, OPTS.max_put, MAX_PHOTO, int(OPTS.qr_seconds),
-                             "net=signal;caps=groups,photos,sendphotos,reply,receipts,note;gw=" + GW_VERSION,
-                             *([] if OPTS.no_icons else [MAX_ICON])))
+                             0 if OPTS.no_icons else MAX_ICON,
+                             "net=signal;caps=groups,photos,sendphotos,reply,receipts,note;gw=" + GW_VERSION))
             if OPTS.oversize_line:
                 conn.send(b"X\t400\t-\t" + b"y" * 5000 + b"\n")
             a_state(conn)

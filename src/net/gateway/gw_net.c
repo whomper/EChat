@@ -777,8 +777,16 @@ static void on_ok(ECN *n, char **f, int nf)
 	n->max_text = has(nf, 4) && gw_num(f[3]) > 0 && gw_num(f[3]) < 2000 ? gw_num(f[3]) : 2000;
 	n->max_put = has(nf, 5) && gw_num(f[4]) > 0 && gw_num(f[4]) < PUT_MAX ? gw_num(f[4]) : PUT_MAX;
 	n->max_photo = has(nf, 6) && gw_num(f[5]) > 0 && gw_num(f[5]) < PHOTO_MAX ? gw_num(f[5]) : PHOTO_MAX;
-	/* OK 1.0 <line> <text> <put> <photo> <qr seconds> <extras> <icon>: the last is the pictures' (0 or absent: none) */
-	n->max_icon = has(nf, 9) && gw_num(f[8]) > 0 ? (gw_num(f[8]) < 24576L ? gw_num(f[8]) : 24576L) : 0;
+	/* OK 1.0 <line> <text> <put> <photo> <qr seconds> <icon> <extras>: the pictures' limit is the 7th number (0 or absent: none);
+	   an earlier stand-in put the extras (net=...) 7th and the limit after them, so a number in the 8th place counts too */
+	{
+		long ic = 0;
+		if (has(nf, 8) && f[7][0] >= '0' && f[7][0] <= '9')
+			ic = gw_num(f[7]);
+		else if (has(nf, 9) && f[8][0] >= '0' && f[8][0] <= '9')
+			ic = gw_num(f[8]);
+		n->max_icon = ic > 0 ? (ic < 24576L ? ic : 24576L) : 0;
+	}
 	n->state = S_LIVE;
 	n->backoff = 0;
 	n->first_fail_said = 0;

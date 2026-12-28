@@ -12,10 +12,10 @@ on any row and shows letters.
 ## 1. In `OK`: a new last field
 
 ```
-Gateway OK     1.0  4096  2000  1048576  196608  60  net=signal;caps=...;gw=...  24576
+Gateway OK     1.0  4096  2000  1048576  196608  60  24576  net=signal;caps=...;gw=...
 ```
 
-The last field (after the extras, the eighth after the number of seconds) is **the largest picture the Gateway will send for `ICON`**, in bytes; **0 or absent: the Gateway has no
+The field after the number of seconds (the Gateway integrated it so, 28 Dec 2026; the `net=...;caps=...;gw=...` words move to the ninth field, and the Atari also takes a number in the eighth place) is **the largest picture the Gateway will send for `ICON`**, in bytes; **0 or absent: the Gateway has no
 pictures** and the Atari never sends `ICON`. (The Atari asks for at most 24576 bytes whatever is announced.)
 
 ## 2. In `I`: a new last field, the picture's version
