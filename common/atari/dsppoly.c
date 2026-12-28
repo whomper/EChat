@@ -25,6 +25,7 @@
 #include "../src/tls.h"
 #include "../dsp/ec_prog.h"
 #include "dsppoly.h"
+#include "../src/hwgate.h"
 
 #pragma GCC diagnostic ignored "-Warray-bounds"	/* fixed hardware addresses */
 
@@ -53,7 +54,7 @@ unsigned long dsppoly_records, dsppoly_loads;	/* for the log */
 
 int dsppoly_present(void)
 {
-	return (get_cookie(0x5F534E44L) & 8) != 0;	/* _SND: a DSP56001 */
+	return dsp_cookies_present(get_cookie(0x5F534E44L), get_cookie(0x5F43465FL));	/* _SND: a DSP56001, never on a ColdFire ('_CF_') */
 }
 
 /* ---------------- the host port, in supervisor mode ---------------- */
