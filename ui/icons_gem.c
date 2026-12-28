@@ -2,7 +2,7 @@
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
  * icons_gem.c - the pictures' GEM side: see icons_gem.h. The form is made as the photo's (echat.c's ph_make) is,
- * for 24 rows: with 8 planes or fewer each pixel's nearest register of the screen's palette (scrpens.c's colours
+ * for 24 rows: with 8 planes or fewer each pixel's nearest register of the screen's palette (scrpens.c's colors
  * by hardware register, no dither: a picture of 24 pixels has nothing for the error to spread over), its bits
  * written into the planes 16 pixels a word and given to vr_trnfm, the VDI's own conversion; with more, each pixel
  * in the screen's format (scrfmt.c).
@@ -80,7 +80,7 @@ static int give_back(void)
 	return !job.stop;
 }
 
-/* the screen's palette made into pic.c's, once (the registers' colours as they are now) */
+/* the screen's palette made into pic.c's, once (the registers' colors as they are now) */
 static int palette(void)
 {
 	static unsigned char rgb[256][3];

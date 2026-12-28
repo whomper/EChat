@@ -5,7 +5,7 @@
  * (country.h). The list is the Languages dialog's (common/ui/langs.c),
  * copied: its rows, pane bar, scrolling by the screen's copy, keys and
  * presses, with a Find field (the guidelines' 5.7: a long list's dialog
- * has a field that finds in it) in place of its ticks and total. The
+ * has a field that finds in it) in place of its check boxes and total. The
  * button is Settings' set_value (common/ui/settings.c).
  *
  * The dialog takes the system font (font_sys_push/pop), draws with the

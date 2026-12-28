@@ -12,10 +12,10 @@ on any row and shows letters.
 ## 1. In `OK`: a new last field
 
 ```
-Gateway OK     1.0  4096  2000  1048576  196608  60  24576
+Gateway OK     1.0  4096  2000  1048576  196608  60  net=signal;caps=...;gw=...  24576
 ```
 
-The seventh number is **the largest picture the Gateway will send for `ICON`**, in bytes; **0 or absent: the Gateway has no
+The last field (after the extras, the eighth after the number of seconds) is **the largest picture the Gateway will send for `ICON`**, in bytes; **0 or absent: the Gateway has no
 pictures** and the Atari never sends `ICON`. (The Atari asks for at most 24576 bytes whatever is announced.)
 
 ## 2. In `I`: a new last field, the picture's version
@@ -75,6 +75,6 @@ Gateway N     c3   -  0x0  No picture  0     (no block)
 ## 6. The stand-in's behaviour (what the tests expect)
 
 `tests/standin/signal_standin.py` announces 24576 in `OK`, gives Ann and the "Family group (fake)" a version token and a small
-fake JPEG each (generated in the stand-in, a flat colour with a square: no real face), gives "Ben Sample" none (`-`), answers `ICON` for
+fake JPEG each (generated in the stand-in, a flat color with a square: no real face), gives "Ben Sample" none (`-`), answers `ICON` for
 Cleo with `N ... 0x0 No picture 0`, and, with `--icon-change`, gives Ann a new token and picture after the first `ICON`
-(the refresh test). Options: `--no-icons` (no seventh field: an old Gateway), `--slow-icons MS`.
+(the refresh test). Options: `--no-icons` (no last field: an old Gateway), `--slow-icons MS`.

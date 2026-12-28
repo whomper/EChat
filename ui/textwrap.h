@@ -7,7 +7,7 @@
  * ClaudeST's: a header line holds its words (the sender and the time),
  * where ClaudeST's header was a role letter alone; and a paragraph may
  * start with MK_ROLE and its role (a message's, with no header line over
- * it) and MK_CENTRE (centred: a day's heading, a service line); MK_PHOTO
+ * it) and MK_CENTRE (centered: a day's heading, a service line); MK_PHOTO
  * makes a row of a photo's box (its number, 0x20 on, the line's text);
  * MK_GAP and a height a line of that many pixels between bubbles (L_GAP,
  * its len the height). */

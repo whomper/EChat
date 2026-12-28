@@ -165,21 +165,21 @@ itest: $(B)/itest_live $(B)/dclive $(B)/sglive
 
 # ---- Discord: the adapter on the build machine, common's conn.c, http.c and ws.c over plain sockets (no TLS) ----
 DC = src/net/discord
-SG = src/net/signal
-SG_SRC = $(SG)/sg_net.c $(SG)/sg_wire.c $(SG)/sg_sha.c
-DC_SRC = $(SG_SRC) $(DC)/dc_net.c $(DC)/dc_msg.c $(DC)/dc_rest.c $(DC)/dc_zlib.c $(DC)/dc_perm.c host/discord/hostplat.c \
+GW = src/net/gateway
+GW_SRC = $(GW)/gw_net.c $(GW)/gw_signal.c $(GW)/gw_wire.c $(GW)/gw_sha.c
+DC_SRC = $(GW_SRC) $(DC)/dc_net.c $(DC)/dc_msg.c $(DC)/dc_rest.c $(DC)/dc_zlib.c $(DC)/dc_perm.c host/discord/hostplat.c \
          $(COMMON)/src/ws.c $(COMMON)/src/conn.c $(COMMON)/src/tls_none.c $(COMMON)/src/http.c $(COMMON)/src/json.c \
          $(COMMON)/src/charset.c
 DC_INC = -I$(COMMON)/tests/connslice/stub -I$(DC)
-DC_HDR = $(wildcard $(DC)/*.h $(SG)/*.h) $(COMMON)/src/ws.h $(COMMON)/src/json.h src/net/net.h
+DC_HDR = $(wildcard $(DC)/*.h $(GW)/*.h) $(COMMON)/src/ws.h $(COMMON)/src/json.h src/net/net.h
 
 # the adapter driven through net.h against tests/standin/discord_standin.py (tests/discord/run.py starts it)
 $(B)/dclive: host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(DC_HDR) $(B)/libbear.a | $(B)
 	$(CC) $(SAN) -Wno-unused-parameter $(HOSTINC) $(DC_INC) -o $@ host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 # the Signal adapter's helpers (SHA-256 and HMAC, the lines and escapes, the pairing secret as typed)
-$(B)/test_sg: tests/signal/test_sg.c $(SG)/sg_wire.c $(SG)/sg_sha.c $(SG)/sg.h | $(B)
-	$(CC) $(SAN) $(HOSTINC) -o $@ tests/signal/test_sg.c $(SG)/sg_wire.c $(SG)/sg_sha.c
+$(B)/test_sg: tests/signal/test_sg.c $(GW)/gw_wire.c $(GW)/gw_sha.c $(GW)/gw.h | $(B)
+	$(CC) $(SAN) $(HOSTINC) -o $@ tests/signal/test_sg.c $(GW)/gw_wire.c $(GW)/gw_sha.c
 
 test-sg: $(B)/test_sg
 	python3 -I tests/signal/vec.py > $(B)/sgvec.txt

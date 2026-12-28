@@ -17,7 +17,7 @@ STANDIN = os.path.join(HERE, "..", "standin", "signal_standin.py")
 
 # scenario: (name, stand-in options, checks on its log: (substring, minimum count, maximum count))
 SCENARIOS = [
-    ("list", [], [("auth ok", 1, 1), ("rx LIST", 1, 1)]),
+    ("list", [], [("auth ok", 1, 1), ("rx LIST", 1, 1), ("hello picture=jpeg colors=- machine=other maxpic=640x400", 1, 1)]),
     ("history", [], [("rx OPEN", 4, 4), ("rx NEXT", 1, 1)]),
     ("photo", [], [("rx PIC", 2, 2)]),
     ("photofail", ["--no-photo"], [("rx PIC", 1, 1)]),
@@ -25,11 +25,15 @@ SCENARIOS = [
     ("sendphoto", [], [("rx PUT block", 1, 1)]),
     ("link", ["--unlinked", "--qr-seconds", "0.4", "--scan-after", "1.3"], [("rx LINK", 1, 1), ("tx A QR", 3, 9), ("tx A READY", 1, 1)]),
     ("linkfail", ["--unlinked", "--qr-seconds", "0.2", "--link-fail", "refused"], [("rx LINK", 2, 2), ("tx A LINKFAIL", 2, 2)]),
+    ("linkfail_timeout", ["--unlinked", "--qr-seconds", "0.2", "--link-fail", "timeout"], [("tx A LINKFAIL", 1, 2)]),
+    ("linkfail_limit", ["--unlinked", "--qr-seconds", "0.2", "--link-fail", "limit"], [("tx A LINKFAIL", 1, 2)]),
+    ("linkfail_other", ["--unlinked", "--qr-seconds", "0.2", "--link-fail", "toolong"], [("tx A LINKFAIL", 1, 2)]),
     ("push", ["--push-after", "0.8"], [("tx push M/I", 1, 1), ("tx R", 1, 1), ("tx D", 1, 1)]),
     ("unlink", ["--unlink-after", "0.8"], [("tx A OUT unlinked", 1, 1), ("rx LINK", 1, 1)]),
     ("expire", ["--expire-after", "0.8"], [("tx A OUT expired", 1, 1)]),
     ("offline", ["--offline-after", "0.5"], [("tx H offline", 2, 2)]),
     ("secret", [], [("auth ok", 1, 1), ("rx AUTH", 1, 1)]),
+    ("newsecret", [], [("auth ok", 2, 2)]),
     ("badproof", ["--bad-proof"], [("rx AUTH", 0, 0), ("auth ok", 0, 0)]),
     ("lockout", ["--lockout"], [("conn open", 1, 2)]),
     ("askserver", [], [("auth ok", 1, 1)]),
@@ -46,6 +50,28 @@ SCENARIOS = [
     ("icons", [], [("rx ICON", 3, 3)]),
     ("iconchange", ["--icon-change"], [("rx ICON", 2, 2), ("tx I (a new picture version)", 1, 1)]),
     ("noicons", ["--no-icons"], [("rx ICON", 0, 0)]),
+    # pictures as pens (picture=pens: an ST or STE), the palette sent once, the Gateway's K, the EWPN pens back
+    ("pens2", [], [("hello picture=pens colors=2 machine=st maxpic=640x400", 1, 1), ("rx PAL 2", 1, 1), ("rx PIC pens=2", 2, 2)]),
+    ("pens4", [], [("hello picture=pens colors=4 machine=st maxpic=640x400", 1, 1), ("rx PAL 4", 1, 1), ("rx PIC pens=4", 2, 2)]),
+    ("pens16", [], [("hello picture=pens colors=16 machine=st maxpic=640x400", 1, 1), ("rx PAL 16", 1, 1), ("rx PIC pens=16", 2, 2),
+                    ("tx K need", 0, 0)]),
+    ("pens256", [], [("hello picture=pens colors=256", 1, 1), ("rx PAL 256", 1, 1), ("rx PIC pens=256", 2, 2)]),
+    ("pensneed", ["--forget-pal", "1"], [("rx PAL 16", 2, 2), ("tx K need", 1, 1), ("rx PIC pens=16", 3, 3)]),
+    # the screen's pens changed while linked: the same count (PAL again with another CRC before the next picture is asked for), or
+    # another count (a new HELLO)
+    ("pensrepal", [], [("rx PAL 4 crc", 2, 2), ("tx K need", 0, 0), ("rx PIC pens=4", 2, 2), ("auth ok", 1, 1)]),
+    ("pensresize", ["--forget-pal", "1"], [("hello picture=pens colors=4", 1, 1), ("hello picture=pens colors=16", 1, 1), ("rx PAL 16", 1, 1),
+                                           ("rx PIC pens=16", 1, 1), ("auth ok", 2, 2)]),
+    ("pensgiveup", ["--need-always"], [("rx PIC pens=16", 3, 3), ("tx K need", 3, 3), ("auth ok", 1, 1)]),
+    ("noaerapens", ["--no-aerapens"], [("rx PIC pens=16", 1, 1), ("auth ok", 1, 1)]),
+    ("pensnopal", [], [("hello picture=jpeg colors=-", 1, 1), ("rx PAL", 0, 0), ("rx PIC", 1, 1)]),
+    ("pensmismatch", [], [("hello picture=jpeg colors=-", 1, 1), ("rx PAL", 0, 0), ("rx PIC", 1, 1)]),
+    # HELLO refused (X 421: the network is not served, X 426: another version): one alert, no more tries
+    ("hello421", ["--hello-reject", "421"], [("hello refused 421", 1, 1), ("conn open", 1, 1)]),
+    ("hello426", ["--hello-reject", "426"], [("hello refused 426", 1, 1), ("conn open", 1, 1)]),
+    # PUT up to what OK announces: 8 MB (Telegram's) is taken, Signal's 1 MB is not exceeded
+    ("put5", ["--max-put", "8388608"], [("rx PUT block 5242880 bytes", 1, 1)]),
+    ("put5capped", [], [("rx PUT block", 0, 0)]),
 ]
 
 

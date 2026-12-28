@@ -1,6 +1,6 @@
 # Pictures for chats and servers: design (27 Dec 2026)
 
-DESIGN decision 16 (this page). The window's round letter avatar (DESIGN 5.1, decision 14) stays as the fallback
+DESIGN decision 17 (this page). The window's round letter avatar (DESIGN 5.1, decision 14) stays as the fallback
 everywhere; on the machines that can do it, the avatar's place is taken by the chat's or person's real small picture
 (Telegram's profile photo, Discord's avatar, Signal's profile picture), and the Discord server's icon is shown beside the
 server's name over the list. The pictures are fetched **lazily**, one at a time, after the list is drawn, and **cached**.
@@ -16,18 +16,18 @@ is big enough to carry a picture:
 
 | Screen | Row | Avatar | Pictures |
 |---|---|---|---|
-| Colour, 8x16 font (640x480 Falcon and TT, 16 or 256 colours, true colour; also 320x480 TT low) | `lrow_h` 38 | 26 px disc | **yes**, 24 x 24 |
-| Colour, 8x8 font (ST low and medium, STE, 640x200, 320x200) | 19 | 7 px | no: the letter (a picture in 7 pixels is a smudge) |
+| Color, 8x16 font (640x480 Falcon and TT, 16 or 256 colors, true color; also 320x480 TT low) | `lrow_h` 38 | 26 px disc | **yes**, 24 x 24 |
+| Color, 8x8 font (ST low and medium, STE, 640x200, 320x200) | 19 | 7 px | no: the letter (a picture in 7 pixels is a smudge) |
 | Monochrome (ST high, TT high) | 38 | none (decision 14: mono unchanged) | no |
 
 - **Falcon, TT, CT60/CT63, FireBee, V4SA, Milan, emulators:** pictures, with the 16 x 16 server icon in the title row.
-- **ST, STE, 68000 in general:** letters, decided: (1) every ST colour mode has an 8-pixel font, so there is nowhere to put
-  24 pixels; (2) ST medium has four colours, so a picture is four-colour mush; (3) the 68000's JPEG decode of a 160-pixel
+- **ST, STE, 68000 in general:** letters, decided: (1) every ST color mode has an 8-pixel font, so there is nowhere to put
+  24 pixels; (2) ST medium has four colors, so a picture is four-color mush; (3) the 68000's JPEG decode of a 160-pixel
   profile photo is 150-300 ms **[E]** for a result nobody can see. The code also checks `cpucheck` (a 68020 or better) so that a
   68000 with a graphics card in a 640x480 mode doesn't start the work: letters there too.
-- **Cheap pens for the ST** (a fixed 16-colour palette of 8 skin/hair/sky tones, drawn from a 12 x 12 version): considered
-  and not done. Four colours in ST medium cannot carry it, and ST low's rows are 19 pixels high.
-- **A 4 MB Falcon, 16 colours:** pictures on, each pixel given its nearest of the 16 pens by common's `pic_pal_nearest` (no dither: at 24 pixels the
+- **Cheap pens for the ST** (a fixed 16-color palette of 8 skin/hair/sky tones, drawn from a 12 x 12 version): considered
+  and not done. Four colors in ST medium cannot carry it, and ST low's rows are 19 pixels high.
+- **A 4 MB Falcon, 16 colors:** pictures on, each pixel given its nearest of the 16 pens by common's `pic_pal_nearest` (no dither: at 24 pixels the
   error diffusion is noise); the memory budget below is for this machine.
 - The lazy work never runs where the picture would not be drawn (the rule above is asked before anything is requested), so an
   ST pays nothing but one test per row.
@@ -51,8 +51,8 @@ at 24 pixels is a 1/4 unpack and an average, as photos are). Never at full size.
 ```
  bytes (JPEG/PNG, up to 24 KB) -> pic_decode(w = h = 24) -> 24 x 24 RGB 5-6-5 (1152 bytes) -> corners to the ground
    -> the screen's own form (ui/icons.c, as the photo's ph_make does it, but whole in one call: 24 rows)
-        true colour (more than 8 planes): scrfmt_row per row, the form is the screen's pixels
-        up to 8 planes: nearest register (scrpens' colours by hardware register, pic_pal_nearest), the planes
+        true color (more than 8 planes): scrfmt_row per row, the form is the screen's pixels
+        up to 8 planes: nearest register (scrpens' colors by hardware register, pic_pal_nearest), the planes
                         written 16 pixels a word, vr_trnfm once
    -> vro_cpyfm, S_ONLY, to the avatar's place
 ```
@@ -85,7 +85,7 @@ All in `ui/icons.c` (host-testable, no GEM); `ui/echat.c` only reports what it d
    as wanted, with the row's position in view as its priority and the time. Drawing never loads, decodes or reads a file.
 2. **Order.** Wants are served top row first (the position in view), the title bar's server icon first of all. A want that
    was not asked again for 3 s (the user scrolled, switched chat or service, closed the list) is **dropped from the queue**
-   (cancelled): scrolling a long list costs nothing but the icons that stay in view for 3 s.
+   (canceled): scrolling a long list costs nothing but the icons that stay in view for 3 s.
 3. **One in flight.** One picture at a time: from the first byte requested to the form made. A request already sent to the
    network is allowed to finish (Telegram's getFile cannot be recalled), its picture goes to the cache for later.
 4. **Throttle.** At most **one request to the network every 600 ms** (Telegram, Signal) and **every 1500 ms** (Discord: the
@@ -116,12 +116,12 @@ A stock 4 MB Falcon has about 1.9 MB of peak in use (DESIGN 3's table, **[E]**),
 |---|---|
 | RAM cache, at most **32** pictures (`ICON_RAM`) | |
 | - each: its entry (key hashes, versions, times, the id as text) | 88 |
-| - its form: 4 planes 288, 8 planes 576, 16-bit colour 1152, 32-bit 2304 | up to 2304 |
+| - its form: 4 planes 288, 8 planes 576, 16-bit color 1152, 32-bit 2304 | up to 2304 |
 | The one source being decoded and its 24 x 24 RGB (freed after the decode) | up to 24 KB + 1.2 KB |
 | The disk cache's table (400 files x 8 bytes), built in the idle turns | 3.3 KB |
 | The screen's palette table for the nearest pen (pic.c's, 32 KB, made on the first picture, 8 planes or fewer only) | 32 KB |
-| **Peak, 32 pictures, 256 colours** | **about 55 KB** (+ the 32 KB table) |
-| **Peak, 32 pictures, true colour** | **about 80 KB** |
+| **Peak, 32 pictures, 256 colors** | **about 55 KB** (+ the 32 KB table) |
+| **Peak, 32 pictures, true color** | **about 80 KB** |
 
 The 16 x 16 title icons (a handful) are in the same table. When the table is full the entry used longest ago goes (its
 form is freed); with the disk cache on, it can come back from the file without the network. The module `malloc`s
@@ -185,7 +185,7 @@ holding**: the core never passes a URL, a file reference or a hash back.
 ### Discord (a bot account, the stand-in first)
 
 - **Version:** the avatar hash (a user's: for a direct message, the other side's `recipients[0].avatar`), the guild's `icon` hash;
-  absent (null) means none: letter (Discord's default avatars are not fetched: they are a colour and a logo).
+  absent (null) means none: letter (Discord's default avatars are not fetched: they are a color and a logo).
 - **Source:** the public CDN, **no token**: `https://cdn.discordapp.com/avatars/<user id>/<hash>.jpg?size=32` and
   `https://cdn.discordapp.com/icons/<guild id>/<hash>.jpg?size=32` (the CDN serves JPEG on request, 32 px is the smallest
   size it offers that is at least our 24). Through the **existing path** (`dc_rest_fetch`: common's `http.c` over

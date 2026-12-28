@@ -103,7 +103,7 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
     of the owner's machines, and no quote of the owner's words (`standards/GITHUB-IDENTITY.md`, Commits: a reported fault
     becomes a case made from scratch; a decision is written as "decided <date>" and what it is)
 - **README:** keep the section order from the template (Highlights, Getting started, How it reaches the
-  servers, Building, Source, Tests, Licence, family footer). Use British English.
+  servers, Building, Source, Tests, License, family footer). Use US English (AERA-Atari guidelines 1.8).
 
 ## EChat
 

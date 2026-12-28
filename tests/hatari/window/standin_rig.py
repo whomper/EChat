@@ -14,7 +14,7 @@ keyboard as a user would:
     between them, a reply typed and sent, confirmed, and her answer pushed;
   - Dana's chat opened, her photo asked for as its box is drawn and shown;
   - Falcon News, a channel the account only reads: "channel" in its header,
-    the reply line greyed and nothing typed into it, a post pushed live;
+    the reply line grayed and nothing typed into it, a post pushed live;
     its sponsored message in a box, its view told once drawn, a click on
     it told and its link shown in an alert;
     the pen pal's long chat scrolled up page by page to its first letter,
@@ -42,6 +42,7 @@ package (NO_TLS060=1 in the environment leaves it out: a CT63 then stops at the 
 Make first: make -C atari (build/atari/ECHATT.PRG).
 """
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -61,7 +62,7 @@ SCAN = {c: 0x10 + i for i, c in enumerate("qwertyuiop")}
 SCAN.update({c: 0x1e + i for i, c in enumerate("asdfghjkl")})
 SCAN.update({c: 0x2c + i for i, c in enumerate("zxcvbnm")})
 SCAN.update({str(d): 0x02 + (d - 1) for d in range(1, 10)})
-SCAN.update({"0": 0x0b, " ": 0x39, ",": 0x33, ".": 0x34, "+": 0x0d, "-": 0x0c, "#": 0x04})
+SCAN.update({"0": 0x0b, " ": 0x39, ",": 0x33, ".": 0x34, "+": 0x0d, "-": 0x0c, "#": 0x04, ":": 0x27})
 RETURN, TAB, DOWN, UP, ESC = 0x1c, 0x0f, 0x50, 0x48, 0x01
 # tests/standin's made-up api pair (not Telegram's): what the rig types into Settings > Telegram
 API_ID, API_HASH = "12345", "0123456789abcdef0123456789abcdef"
@@ -103,6 +104,7 @@ class Rig:
         self.notes = []
         self.ok = True
         self.seen = 0
+        self.t0 = time.time()
         os.makedirs(self.hd, exist_ok=True)
         os.makedirs(self.shots, exist_ok=True)
         shutil.copy(os.path.join(ROOT, "build", "atari", "ECHATT.PRG"), os.path.join(self.hd, "ECHAT.PRG"))
@@ -166,7 +168,7 @@ class Rig:
 
     def type(self, text):
         for c in text:
-            self.key(SCAN[c.lower()], shift=c.isupper())
+            self.key(SCAN[c.lower()], shift=c.isupper() or c == ":")
 
     def alt_key(self, scan):
         """Alt held, the key, Alt let go (scan 56 is the left Alt)"""
@@ -178,7 +180,11 @@ class Rig:
         before = set(os.listdir(self.shots))
         self.cmd("hatari-shortcut screenshot")
         time.sleep(1.5)
-        new = sorted(set(os.listdir(self.shots)) - before)
+        for _ in range(10):         # (a busy Hatari writes the file a little later)
+            new = sorted(set(os.listdir(self.shots)) - before)
+            if new:
+                break
+            time.sleep(1)
         if new:
             os.rename(os.path.join(self.shots, new[-1]), os.path.join(self.shots, name + ".png"))
 
@@ -209,6 +215,10 @@ class Rig:
         self.xdo("mouseup", "1")
         time.sleep(0.5)
 
+    def stamp(self):
+        """"  " before a line the window said, with RIG_TIMES=1 the seconds since the rig began as well"""
+        return "  [%4d s] " % (time.time() - self.t0) if os.environ.get("RIG_TIMES") else "  "
+
     def lines(self):
         try:
             return [l.rstrip() for l in open(self.log, errors="replace") if l.startswith("ECHAT ")]
@@ -221,11 +231,23 @@ class Rig:
         while time.time() < end and self.p.poll() is None:
             ls = self.lines()
             for i in range(self.seen, len(ls)):
-                print("  " + ls[i])
+                print(self.stamp() + ls[i])
                 if pred(ls[i]):
                     self.seen = i + 1
                     return ls[i]
             self.seen = len(ls)
+            time.sleep(0.5)
+        return None
+
+    def find(self, pred, secs=120, since=0):
+        """a window line from line `since` of the whole log that pred accepts (what other waits passed over
+        too): the line, or None after secs"""
+        end = time.time() + secs
+        while time.time() < end and self.p.poll() is None:
+            for l in self.lines()[since:]:
+                if pred(l):
+                    print(self.stamp() + l)
+                    return l
             time.sleep(0.5)
         return None
 
@@ -306,7 +328,7 @@ def run(work, spec, transport):
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
         time.sleep(2)
-        r.shot("1d-code-countdown")                 # "Send again in 0:5x", greyed
+        r.shot("1d-code-countdown")                 # "Send again in 0:5x", grayed
         r.type("11111")
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT alert") and "code" in l, 60), "a wrong code refused")
@@ -369,7 +391,7 @@ def run(work, spec, transport):
         r.expect(any(l.startswith("ECHAT msg 10 out 9 ") for l in msgs), "ours, a reply to her 9")
         r.expect(any(l.startswith("ECHAT msg 11 in ") for l in msgs), "her last")
         r.shot("4-chat")
-        # the Atari Club's file and voice message (opened on the way to Ann's), named in grey (DESIGN 3.3)
+        # the Atari Club's file and voice message (opened on the way to Ann's), named in gray (DESIGN 3.3)
         seen = r.lines()
         r.expect(any(l.startswith("ECHAT msg 4 in - [File]") for l in seen), "the club's file named: [File]")
         r.expect(any(l.startswith("ECHAT msg 7 in - [Voice message]") for l in seen),
@@ -412,7 +434,7 @@ def run(work, spec, transport):
             r.expect(r.wait(lambda l: l == "ECHAT set u2001 mute on", 20), "Mute asked of the service")
             r.expect(r.wait(lambda l: l.startswith("ECHAT chat u2001") and "muted" in l, 30), "Ann's chat muted")
         else:
-            r.expect(cm, "the chat's menu, Mute greyed: %s" % cm)
+            r.expect(cm, "the chat's menu, Mute grayed: %s" % cm)
             r.notes.append("SKIP: Mute (the service has no set_chat yet)")
             r.key(ESC)
         r.key(ESC)                          # the keys back to the reply line
@@ -627,7 +649,7 @@ def run(work, spec, transport):
             r.click(v[4], v[5], png)
             r.type(API_HASH)
             r.shot("7b-settings-keys")
-            # Settings > Notices: the bell unticked, alone of its settings changed (6.5: saved at once)
+            # Settings > Notices: the bell unchecked, alone of its settings changed (6.5: saved at once)
             nt = [l for l in r.lines() if l.startswith("ECHAT settings notices tab ")]
             r.expect(nt, "Notices' tab and its bell")
             if nt:
@@ -655,7 +677,7 @@ def run(work, spec, transport):
             r.expect(got, "Account...: Sign out asked first")
             r.shot("8-sign-out")
             r.key(RETURN)
-            r.expect(r.wait(lambda l: l == "ECHAT sign out cancelled", 20), "Return: Cancel, still signed in")
+            r.expect(r.wait(lambda l: l == "ECHAT sign out canceled", 20), "Return: Cancel, still signed in")
         r.expect(am, "the Account item's place")
     finally:
         r.stop()
@@ -668,7 +690,7 @@ def run(work, spec, transport):
     r.expect(API_HASH.encode() not in inf and b"API_" not in inf, "and not in ECHAT.INF")
     # ECHAT.INF written at once for Notices' bell, the rig's note and unknown line where they were (6.1, 6.5)
     opts = inf.split(b"[SERVICES]")[0]
-    r.expect(b"\nBELL=0\r\n" in opts, "Notices' bell unticked: BELL=0 in [OPTIONS] at once")
+    r.expect(b"\nBELL=0\r\n" in opts, "Notices' bell unchecked: BELL=0 in [OPTIONS] at once")
     r.expect(inf.startswith(b"; the rig's own note\r\n[OPTIONS]\r\n"), "the INF's own note kept, first")
     r.expect(b"LOG=1\r\nRIG_UNKNOWN=kept\r\nTZ=Europe/London\r\n" in inf, "a line EChat doesn't know kept in its place")
     # 5. a second start: signed in with the kept key
@@ -770,9 +792,9 @@ def list_menu(r, want, downs):
     return got
 
 
-def alert_button(r, text, labels, first):
+def alert_button(r, text, labels, first, which=0):
     """an alert's first button, clicked where alert.c puts it (its lines as they are, an icon, the buttons
-    centred in the box, the widest label and one cell wide, two cells apart, the box centred in the
+    centered in the box, the widest label and one cell wide, two cells apart, the box centered in the
     desktop below the 20-pixel menu bar, 8 x 16 cells), or its default (Return) when first is false"""
     if not first:
         r.key(RETURN)
@@ -796,13 +818,13 @@ def alert_button(r, text, labels, first):
     from PIL import Image
     sw, sh = Image.open(png).size                   # (the screen as Hatari's shot has it)
     x0, y0 = (sw - aw * cw) // 2, 20 + (sh - 20 - ah * ch) // 2
-    r.click(x0 + bx * cw + blen * cw // 2, y0 + by * ch + ch // 2, png)
+    r.click(x0 + (bx + which * (blen + 2)) * cw + blen * cw // 2, y0 + by * ch + ch // 2, png)
 
 
 def run_chats(work, spec, transport):
     """Delete chat and Leave (DESIGN 5.2), from the chat list's menu: a group deleted (an alert: Cancel first,
     then the first button: it is left, then deleted), a one-to-one chat deleted for both (the family's box and
-    its tick), a channel left; each row goes from the list and the calls reach the stand-in"""
+    its check box), a channel left; each row goes from the list and the calls reach the stand-in"""
     w = os.path.join(work, spec.replace(":", "-") + "-standin-chats")
     shutil.rmtree(w, ignore_errors=True)
     tcp, http = standin.serve()
@@ -822,7 +844,7 @@ def run_chats(work, spec, transport):
         time.sleep(1)
         r.shot("c1-delete-group")
         alert_button(r, None, None, False)
-        r.expect(r.wait(lambda l: l == "ECHAT delete cancelled", 20), "Return: Cancel, the chat stays")
+        r.expect(r.wait(lambda l: l == "ECHAT delete canceled", 20), "Return: Cancel, the chat stays")
         r.key(ESC)
         list_menu(r, "g3001", 0)
         for _ in range(5):
@@ -834,7 +856,7 @@ def run_chats(work, spec, transport):
         r.expect(r.wait(lambda l: l == "ECHAT gone g3001", 30), "the group's row went from the list")
         time.sleep(1)
         r.shot("c2-group-gone")
-        # Ann (one-to-one): the family's box with its tick, "Also delete for Ann Levi"
+        # Ann (one-to-one): the family's box with its check box, "Also delete for Ann Levi"
         r.key(ESC)
         list_menu(r, "u2001", 0)
         for _ in range(5):
@@ -848,11 +870,11 @@ def run_chats(work, spec, transport):
         if tick:
             tx, ty = (int(v) for v in tick.split()[4:6])
             r.click(tx, ty, os.path.join(r.shots, "c3-delete-box.png"))
-            r.shot("c4-delete-box-ticked")
+            r.shot("c4-delete-box-checked")
         if okb:                                     # Delete (Cancel is the default)
             r.click(int(okb.split()[4]), int(okb.split()[5]), os.path.join(r.shots, "c3-delete-box.png"))
-        r.expect(r.wait(lambda l: l in ("ECHAT delete u2001 both", "ECHAT delete cancelled"), 20) ==
-                 "ECHAT delete u2001 both", "the tick ticked: deleted for both")
+        r.expect(r.wait(lambda l: l in ("ECHAT delete u2001 both", "ECHAT delete canceled"), 20) ==
+                 "ECHAT delete u2001 both", "the check box checked: deleted for both")
         r.expect(r.wait(lambda l: l == "ECHAT gone u2001", 30), "Ann's row went from the list")
         # Falcon News (a channel): Leave channel...
         r.key(ESC)
@@ -1067,7 +1089,7 @@ def run_find(work, spec, transport):
         find_keys(r)
         r.expect(r.wait(lambda l: l == "ECHAT find opens", 20), "the dialog a fourth time")
         r.key(ESC)
-        r.expect(r.wait(lambda l: l == "ECHAT find cancelled", 20), "Esc cancels")
+        r.expect(r.wait(lambda l: l == "ECHAT find canceled", 20), "Esc cancels")
         calls = [c[1] for c in standin.DCS.calls[before:] if c[0] == "search"]
         r.expect(calls[:2] == ["atari", "stev"] and "at" not in calls and "da" not in calls,
                  "the stand-in's searches (none for two letters, one after each typing): %s" % calls)
@@ -1169,7 +1191,7 @@ def last_view(r, service):
 
 
 def run_discord(work, spec, transport):
-    """Telegram and Discord (both stand-ins) in one window: the rail on a colour screen (a Service menu on a mono
+    """Telegram and Discord (both stand-ins) in one window: the rail on a color screen (a Service menu on a mono
     one: no rail), Alt+1, Alt+2 and Alt+Tab, Discord's tree (direct messages first, then the categories, one folded
     and opened by a click on its heading), the server picker, a chat of Discord's opened and a message sent, and
     back to Telegram's flat list"""
@@ -1307,7 +1329,7 @@ def run_discord(work, spec, transport):
 
 
 def set_service(r, name, png):
-    """Settings (^,) opened, the service's tick clicked and OK: the Services page's ticks and OK as the window says
+    """Settings (^,) opened, the service's check box clicked and OK: the Services page's check boxes and OK as the window says
     where they are"""
     n0 = len(r.lines())
     r.cmd("hatari-event keydown 29")
@@ -1317,7 +1339,7 @@ def set_service(r, name, png):
     ls = r.lines()[n0:]
     tick = [l for l in ls if l.startswith("ECHAT settings service %s tick " % name)]
     ok = [l for l in ls if l.startswith("ECHAT settings keys tab ")]
-    r.expect(tick and ok, "Settings: the %s tick and OK" % name)
+    r.expect(tick and ok, "Settings: the %s check box and OK" % name)
     if not (tick and ok):
         r.key(ESC)
         return False
@@ -1325,7 +1347,7 @@ def set_service(r, name, png):
     ox, oy = (int(v) for v in ok[-1].split()[-2:])
     r.shot("t-settings")
     r.click(tx, ty, png)
-    r.shot("t-settings-ticked")
+    r.shot("t-settings-checked")
     r.click(ox, oy, png)
     return True
 
@@ -1354,7 +1376,7 @@ def run_discord_toggle(work, spec, transport):
         n0 = len(r.lines())
         if set_service(r, "discord", png):
             r.expect(r.wait(lambda l: l == "ECHAT rail %d" % (0 if mono else 46), 30),
-                     "Discord ticked: %s" % ("still no rail on mono" if mono else "the rail, 46 pixels"))
+                     "Discord checked: %s" % ("still no rail on mono" if mono else "the rail, 46 pixels"))
             l = r.wait(lambda l: l.startswith("ECHAT ask token"), 120)
             r.expect(l, "Discord asks for its token")
             time.sleep(1)
@@ -1371,7 +1393,7 @@ def run_discord_toggle(work, spec, transport):
             r.expect(v and ("head open", "TEXT", 0) in v and ("row", "#general", 0) in v, "its tree: %s" % (v,))
             # off again
             if set_service(r, "discord", png):
-                r.expect(r.wait(lambda l: l == "ECHAT rail 0", 30), "Discord unticked: no rail again")
+                r.expect(r.wait(lambda l: l == "ECHAT rail 0", 30), "Discord unchecked: no rail again")
                 time.sleep(3)
                 r.shot("t3-alone-again")
                 same = r.lines()[n0:]
@@ -1495,6 +1517,821 @@ def run_discord_keep(work, spec, transport):
     return r.ok
 
 
+# ---- DESIGN 16: Signal through the Gateway (the Signal stand-in, tests/standin/signal_standin.py) ----
+SG_STANDIN = os.path.join(ROOT, "tests", "standin", "signal_standin.py")
+SG_SECRET = "ABCD-EFGH-JKMN-PQRS"        # the Signal stand-in's own (fake) pairing secret
+SG_QR = ("sgnl://linkdevice?uuid=FAKE", "sgnl://linkdevice?uuid=EXAMPLE-FAKE")   # the stand-in's and the Gateway's fake link text; no real one is ever shown
+
+
+SG_CMD = opt("--sg-cmd", "")        # --sg-cmd "SCRIPT ARGS...": another server in the stand-in's place (the real Gateway's chatgate with
+                                    # fakesignal, from a launcher that takes the stand-in's options); the rig adds --port 0, --log and its own
+
+
+def sg_standin(work, *args):
+    """the Signal stand-in on 127.0.0.1 (plain TCP, fake data); (process, port)"""
+    import shlex
+    cmd = shlex.split(SG_CMD) if SG_CMD else [SG_STANDIN]
+    p = subprocess.Popen([sys.executable, "-I", *cmd, "--port", "0", "--log", os.path.join(work, "signal-standin.log"),
+                          *[str(a) for a in args]], stdout=subprocess.PIPE, text=True)
+    return p, int(p.stdout.readline().split()[-1])
+
+
+def sg_secret(r):
+    """the pairing secret asked for (the token dialog in Signal's words) and typed"""
+    l = r.wait(lambda l: l.startswith("ECHAT ask token signal"), 120)
+    r.expect(l, "Signal asks for the Gateway's pairing secret")
+    time.sleep(1)
+    r.shot("sg-secret")
+    r.type(SG_SECRET)
+    r.key(RETURN)
+    return l
+
+
+def sg_rows(r, secs=90):
+    """Signal's chat rows, as they come"""
+    rows = []
+    l = r.wait(lambda l: l.startswith("ECHAT row signal "), secs)
+    while l:
+        rows.append(l)
+        l = r.wait(lambda l: l.startswith("ECHAT row signal "), 6)
+    return rows
+
+
+def sg_pick(r, name, png):
+    """Signal's row `name` clicked in the list on show"""
+    v = last_view(r, "signal")
+    at = [l for l in r.lines() if l.startswith("ECHAT list at ")][-1].split()
+    lx, ly, lw, lh = (int(x) for x in at[3:7])
+    idx = [i for i, (k, n, _) in enumerate(v or []) if n == name]
+    r.expect(idx, "%s's row is in Signal's list" % name)
+    if idx:
+        r.click(lx + lw // 2, ly + idx[0] * lh + lh // 2, png)
+
+
+def sg_show(r, spec, n):
+    """Signal on show: its rail square clicked (n-th), or Alt+n where there is no rail"""
+    mono = spec.endswith("mono")
+    ls = r.lines()
+    sq = {l.split()[3]: (int(l.split()[4]), int(l.split()[5])) for l in ls if l.startswith("ECHAT rail square ")}
+    if not mono and "signal" in sq:
+        r.click(sq["signal"][0] + 17, sq["signal"][1] + 17, os.path.join(r.shots, "sg-secret.png"))
+    else:
+        r.alt_key(SCAN[str(n)])
+    r.expect(r.wait(lambda l: l == "ECHAT service signal", 20), "Signal shown")
+    time.sleep(1.5)
+
+
+def sg_address(r, port):
+    """Signal checked with no address: the alert offers Settings, its page opened, the address typed and kept"""
+    r.expect(r.wait(lambda l: l == "ECHAT ask server signal", 120), "Signal asks for the Gateway's address")
+    time.sleep(1.5)
+    r.shot("sg-address-alert")
+    alert_button(r, ["Signal needs your Gateway's", "address: its host, or", "host:port (8880 if no port)."],
+                 ["Settings...", "Cancel"], True)
+    l = r.wait(lambda l: l.startswith("ECHAT settings gateway signal "), 30)
+    r.expect(l, "Settings opened at Signal's page")
+    if not l:
+        return False
+    time.sleep(1)
+    r.shot("sg-settings")
+    f = l.split()
+    ax, ay, ox, oy = int(f[8]), int(f[9]), int(f[11]), int(f[12])
+    r.click(ax, ay, os.path.join(r.shots, "sg-settings.png"))
+    r.type("127.0.0.1:%d" % port)
+    time.sleep(0.5)
+    r.shot("sg-settings-typed")
+    r.click(ox, oy, os.path.join(r.shots, "sg-settings.png"))
+    return True
+
+
+def qr_text_read(r, png, tag):
+    """the link dialog's code read back (zbarimg), from the window's own 'qr dialog' line"""
+    ls = [l for l in r.lines() if l.startswith("ECHAT qr dialog ")]
+    if not ls:
+        return None
+    f = ls[-1].split()
+    return zbar(png, tuple(int(v) for v in f[3:7]))
+
+
+def sg_new_secret(r):
+    """Settings > Signal's "Pairing secret..." button (the secret dialog of signing in, opened at once): a wrong secret
+    typed (the link is made again with it, which the Gateway's proof refuses: the dialog comes again, after Settings
+    is closed), then the right one: Signal linked again, its chats back"""
+    n0 = len(r.lines())
+    r.cmd("hatari-event keydown 29")
+    r.key(SCAN[","])
+    r.cmd("hatari-event keyup 29")
+    l = r.find(lambda l: l.startswith("ECHAT settings gateway signal "), 30, n0)
+    b = r.find(lambda l: l.startswith("ECHAT settings secret signal button "), 30, n0)
+    r.expect(l and b, "Settings has Signal's page with its pairing secret button")
+    if not (l and b):
+        r.key(ESC)
+        return
+    time.sleep(1)
+    f = l.split()
+    tx, ty, ox, oy = int(f[5]), int(f[6]), int(f[11]), int(f[12])
+    bx, by = (int(v) for v in b.split()[-2:])
+    png = os.path.join(r.shots, "sg-settings.png")
+    r.shot("sg-settings")
+    r.click(tx, ty, png)
+    time.sleep(1)
+    r.shot("sg-settings-page")
+    n1 = len(r.lines())
+    r.click(bx, by, png)
+    d = r.find(lambda l: l.startswith("ECHAT ask token signal"), 30, n1)
+    r.expect(d, "the button opened the secret dialog at once")
+    time.sleep(1.5)
+    r.shot("sg-secret-new")
+    r.type("AAAA-BBBB-CCCC-DDDD")
+    r.key(RETURN)
+    r.expect(r.find(lambda l: l == "ECHAT asked", 30, n1), "the dialog answered")
+    time.sleep(1)
+    r.shot("sg-secret-back-in-settings")
+    n2 = len(r.lines())
+    r.click(ox, oy, png)
+    d = r.find(lambda l: l.startswith("ECHAT ask token signal"), 60, n2)
+    r.expect(d, "the Gateway did not know the new secret: asked again")
+    if d:
+        time.sleep(1.5)
+        r.shot("sg-secret-again")
+        n3 = len(r.lines())
+        r.type(SG_SECRET)
+        r.key(RETURN)
+        r.expect(r.find(lambda l: l == "ECHAT status Signed in" or l.startswith("ECHAT row signal "), 90, n3),
+                 "the right secret: Signal linked again")
+    time.sleep(2)
+    r.shot("sg-secret-done")
+
+
+def run_signal_link(work, spec, transport):
+    """Telegram and Signal (both stand-ins) in one window: Signal checked in Settings with no address (the alert, its
+    page, the address typed), the pairing secret in its dialog, the link dialog in Signal's words with the QR code
+    read back and refreshed in place, the phone's scan, the list, Signal's flat rows, back and forth by the rail"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-link")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    tcp, http = standin.serve()
+    sgp, sgport = sg_standin(w, "--unlinked", "--qr-seconds", 10, "--scan-after", 75)
+    port = tcp if transport == "tcp" else http
+    r = Rig(w, spec, transport, port)
+    print("ECHATT on %s, %s to the stand-in, Signal's on port %d: the link" % (r.m.describe(), transport, sgport))
+    r.start()
+    mono = spec.endswith("mono")
+    try:
+        sign_in_quick(r)
+        time.sleep(2)
+        png = os.path.join(r.shots, "sg0.png")
+        r.shot("sg0")
+        if set_service(r, "signal", png) and sg_address(r, sgport):
+            rail = [l for l in r.lines() if l.startswith("ECHAT rail ") and "square" not in l]
+            r.expect(rail and rail[-1] == "ECHAT rail %d" % (0 if mono else 46),
+                     "Signal on with Telegram: %s" % ("no rail on mono" if mono else "the rail, 46 pixels"))
+            sg_secret(r)
+            l = r.wait(lambda l: l.startswith("ECHAT ask qr signal "), 120)
+            r.expect(l and "sgnl://linkdevice" in l, "the link's QR code asked for")
+            d = r.wait(lambda l: l.startswith("ECHAT qr dialog "), 30)
+            r.expect(d and " cancel " in d, "the link dialog: a Cancel button, no phone number")
+            time.sleep(2)
+            r.shot("sg1-link")
+            got = qr_text_read(r, os.path.join(r.shots, "sg1-link.png"), "first")
+            if got is not None:
+                r.expect(got.startswith(SG_QR), "the QR code read back as the Gateway's text")
+            ls0 = len(r.lines())
+            l2 = r.wait(lambda l: l.startswith("ECHAT ask qr signal "), 60)
+            r.expect(l2, "a fresh code when the first ran out")
+            time.sleep(2)
+            r.shot("sg2-link-refreshed")
+            more = [x for x in r.lines()[ls0:] if x.startswith("ECHAT qr dialog ")]
+            r.expect(not more, "the refreshed code drawn in the open dialog, not a new one")
+            got2 = qr_text_read(r, os.path.join(r.shots, "sg2-link-refreshed.png"), "second")
+            if got2 is not None:
+                r.expect(got2.startswith(SG_QR) and got2 != got, "the new code read back, another one")
+            # the phone scans: the dialog closes, the list comes
+            rows = sg_rows(r, 120)
+            r.expect(len(rows) >= 6, "linked: Signal's %d rows came" % len(rows))
+            time.sleep(3)
+            r.shot("sg3-linked")
+            r.expect(any(" c1 " in x and x.endswith("Ann Test") for x in rows), "Ann's row")
+            sg_show(r, spec, 2)
+            v = last_view(r, "signal")
+            r.shot("sg4-signal")
+            r.expect(v and not any(k.startswith("head") for k, _, _ in v) and any(n == "Ann Test" for _, n, _ in v),
+                     "Signal's list is flat: %s" % (v[:3] if v else v))
+            r.expect(v and ("row", "Ann Test", 2) in v, "Ann: two unread")
+            r.alt_key(SCAN["1"])
+            r.expect(r.wait(lambda l: l == "ECHAT service telegram", 20), "Alt+1: Telegram")
+            r.alt_key(SCAN["2"])
+            r.expect(r.wait(lambda l: l == "ECHAT service signal", 20), "Alt+2: Signal")
+            sg_new_secret(r)
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        sgp.terminate()
+        sgp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
+def run_signal_chats(work, spec, transport):
+    """Telegram, Discord and Signal (the three stand-ins) in one window, Signal linked: the rail with three
+    squares, Signal's list, Ann's chat opened, a message and a photo sent, her photo shown, a message pushed, the
+    phone's silence warned, EChat unlinked on the phone and the offer to link again"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-chats")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    tcp, http = standin.serve()
+    dcp, dcport = dc_standin(w)
+    pace = PACE
+    # the stand-in's events count from a file the rig makes when the chat steps are done (seconds, not a clock from the sign-in: a
+    # busy machine slows the Atari's steps and not the stand-in's clock, and the push came in the middle of the viewer)
+    trigger = os.path.join(w, "events.go")
+    sgp, sgport = sg_standin(w, "--trigger", trigger, "--push-after", pace, "--offline-after", pace + 45, "--unlink-after", pace + 90)
+    port = tcp if transport == "tcp" else http
+    inf = (INF + "[DISCORD]\r\nSERVER=127.0.0.1:%d\r\n[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n") % (transport, port, dcport, sgport)
+    r = Rig(w, spec, transport, port, inf)
+    print("ECHATT on %s, %s to the stand-ins, Signal's on port %d: chats and events" % (r.m.describe(), transport, sgport))
+    r.start()
+    mono = spec.endswith("mono")
+    try:
+        sign_in_quick(r)
+        time.sleep(2)
+        png = os.path.join(r.shots, "sc0.png")
+        r.shot("sc0")
+        if set_service(r, "discord", png):
+            r.expect(r.wait(lambda l: l.startswith("ECHAT ask token discord"), 120), "Discord asks for its token")
+            time.sleep(1)
+            r.type(DC_TOKEN)
+            r.key(RETURN)
+            r.wait(lambda l: l.startswith("ECHAT row discord "), 90)
+            time.sleep(3)
+        if set_service(r, "signal", png):
+            sg_secret(r)
+            t0 = time.time()
+            rows = sg_rows(r, 120)
+            r.expect(len(rows) >= 6, "Signal linked at once: %d rows" % len(rows))
+            time.sleep(3)
+            r.shot("sc1-three")
+            rail = [l for l in r.lines() if l.startswith("ECHAT rail ") and "square" not in l]
+            r.expect(rail and rail[-1].split()[2] == ("0" if mono else "46"), "the rail with three services (%s)" % (rail[-1] if rail else None))
+            sq = {l.split()[3] for l in r.lines() if l.startswith("ECHAT rail square ")}
+            r.expect(mono or sq == {"telegram", "discord", "signal"}, "a square for each of the three: %s" % sorted(sq))
+            sg_show(r, spec, 3)
+            r.shot("sc2-signal")
+            png = os.path.join(r.shots, "sc2-signal.png")
+            at_chat = len(r.lines())
+            sg_pick(r, "Ann Test", png)
+            r.expect(r.wait(lambda l: l.startswith("ECHAT open signal c1"), 30), "Ann's chat opened")
+            msgs = []
+            m = r.wait(lambda l: l.startswith("ECHAT msg "), 30)
+            while m:
+                msgs.append(m)
+                m = r.wait(lambda l: l.startswith("ECHAT msg "), 6)
+            r.expect(any("Dinner at 8" in x for x in msgs), "her messages came")
+            ph = r.find(lambda l: l.startswith("ECHAT photo c1 ") and " at " in l, 90, at_chat)
+            r.expect(ph and "failed" not in ph, "her photo (a baseline JPEG) shown: %s" % ph)
+            time.sleep(2)
+            r.shot("sc3-chat")
+            if ph and " at " in ph:
+                vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
+                r.click(vx, vy, os.path.join(r.shots, "sc3-chat.png"))
+                r.expect(r.wait(lambda l: l.startswith("ECHAT viewer open "), 20), "the viewer opened")
+                vs = r.wait(lambda l: l.startswith("ECHAT viewer shown ") or l.startswith("ECHAT viewer failed"), 120)
+                r.expect(vs and "shown" in vs, "the big photo shown: %s" % vs)
+                time.sleep(1)
+                r.shot("sc4-viewer")
+                r.key(ESC)
+                r.expect(r.wait(lambda l: l == "ECHAT viewer closed", 20), "Esc closed the viewer")
+            # a reply: Ctrl+R on her last message, then the text
+            r.type("Hello from the Atari")
+            r.key(RETURN)
+            r.expect(r.wait(lambda l: l == "ECHAT sent", 30), "a message sent")
+            r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " out " in l and "Hello from the Atari" in l, 40),
+                     "it came back as ours")
+            sp = [l for l in r.lines() if l.startswith("ECHAT send photos ")]
+            r.expect(sp and sp[-1].endswith(" on"), "Send photo is on for Signal")
+            if sp and sp[-1].endswith(" on"):
+                r.cmd("hatari-event keydown 29")
+                r.key(0x14)
+                r.cmd("hatari-event keyup 29")
+                r.expect(r.wait(lambda l: l.startswith("ECHAT geom "), 20), "the family's file dialog")
+                r.key(DOWN)
+                r.key(RETURN)
+                r.expect(r.wait(lambda l: l.startswith("ECHAT send photo "), 20), "the photo sent")
+                r.expect(r.wait(lambda l: l.startswith("ECHAT msg ") and " out " in l, 60), "the photo is in the chat as ours")
+            time.sleep(3)
+            r.shot("sc5-sent")
+            print("  (%d s since Signal's first row; the stand-in's events begin: the push in %d s)" % (time.time() - t0, pace))
+            open(trigger, "w").close()
+            # the pushed message: in the open chat, and the stand-in's other lines after it
+            l = r.find(lambda l: l.startswith("ECHAT msg ") and "Dinner at 9" in l, pace + 60, at_chat)
+            r.expect(l, "a message pushed into the open chat")
+            time.sleep(2)
+            r.shot("sc6-pushed")
+            # the phone's silence: a status line and an alert from 25 days
+            l = r.find(lambda l: l.startswith("ECHAT link alert 9"), pace + 90, at_chat)
+            r.expect(l, "the phone not opened for 25 days: its alert")
+            if l:
+                time.sleep(1.5)
+                r.shot("sc7-phone-alert")
+                alert_button(r, None, None, False)
+            # unlinked on the phone: the alert offers to link again
+            l = r.find(lambda l: l.startswith("ECHAT link alert 1"), pace + 120, at_chat)
+            r.expect(l, "EChat unlinked on the phone: its alert")
+            if l:
+                time.sleep(1.5)
+                r.shot("sc8-unlinked-alert")
+                alert_button(r, ["EChat was unlinked from Signal", "(on the phone or by the", "Gateway). Link again?"],
+                             ["Link", "Not now"], True)
+                l = r.wait(lambda l: l.startswith("ECHAT ask qr signal "), 60)
+                r.expect(l, "Link: a new code asked for")
+                d = r.wait(lambda l: l.startswith("ECHAT qr dialog "), 30)
+                r.expect(d, "the link dialog again")
+                time.sleep(2)
+                r.shot("sc9-link-again")
+                if d:
+                    f = d.split()
+                    r.click(int(f[-2]), int(f[-1]), os.path.join(r.shots, "sc9-link-again.png"))     # Cancel
+                    r.expect(r.wait(lambda l: l == "ECHAT asked", 20), "Cancel closed it")
+                    time.sleep(2)
+                    r.shot("sc10-canceled")
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        dcp.terminate()
+        dcp.wait()
+        sgp.terminate()
+        sgp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
+def run_signal_fail(work, spec, transport):
+    """Signal alone (Telegram off): no rail and no Service menu; its link fails (the code not scanned in time):
+    the alert offers a new code; a new code asked and canceled; Options > Account... asks for one again"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-fail")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    sgp, sgport = sg_standin(w, "--unlinked", "--qr-seconds", 8, "--link-fail", "timeout")
+    inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=0\r\nSIGNAL=1\r\n") % (transport, 1, ) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+    r = Rig(w, spec, transport, 1, inf)
+    print("ECHATT on %s, Signal alone, its stand-in on port %d: the link fails" % (r.m.describe(), sgport))
+    r.start()
+    try:
+        sg_secret(r)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask qr signal "), 120), "the link's QR code asked for")
+        d = r.wait(lambda l: l.startswith("ECHAT qr dialog "), 30)
+        r.expect(d, "the link dialog")
+        time.sleep(2)
+        r.shot("sf1-link")
+        r.expect(r.wait(lambda l: l.startswith("ECHAT link alert 3"), 60), "the code ran out: the alert")
+        at_fail = len(r.lines())
+        time.sleep(1.5)
+        r.shot("sf2-ran-out")
+        alert_button(r, ["The code ran out before it was", "scanned.", "Get a new code?"], ["New code", "Cancel"], True)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask qr signal "), 60), "New code: a new one asked for")
+        d = r.wait(lambda l: l.startswith("ECHAT qr dialog "), 30)
+        r.expect(d, "the link dialog again")
+        time.sleep(1.5)
+        if d:
+            f = d.split()
+            r.click(int(f[-2]), int(f[-1]), os.path.join(r.shots, "sf1-link.png"))       # Cancel
+            r.expect(r.wait(lambda l: l == "ECHAT asked", 20), "Cancel closed it")
+        time.sleep(2)
+        r.shot("sf3-canceled")
+        # (the second attempt fails too, after its 8 s: its alert, Cancel: not signed in)
+        time.sleep(14)         # the second attempt runs out too: nothing said, the user had canceled
+        r.expect(not any(x.startswith("ECHAT link alert") for x in r.lines()[at_fail:]), "no alert for a code the user let go")
+        r.shot("sf4-not-signed-in")
+        st = [x for x in r.lines() if x.startswith("ECHAT status ")]
+        r.expect(st and st[-1].endswith("Not signed in"), "Signal says Not signed in (%s)" % (st[-1] if st else None))
+        if True:
+            # Options > Account...: a new code, as no number can be asked for
+            am = [x for x in r.lines() if x.startswith("ECHAT menu account title ")]
+            r.expect(am, "the Account item's place")
+            if am:
+                v = [int(x) for x in am[-1].split()[4:] if x.isdigit()]
+                png = os.path.join(r.shots, "sf4-not-signed-in.png")
+                n0 = len(r.lines())
+                for _ in range(2):
+                    r.click(v[0], v[1], png)
+                    time.sleep(1)
+                    r.click(v[2], v[3], png)
+                    got = r.find(lambda x: x.startswith("ECHAT ask qr signal "), 20, n0)
+                    if got:
+                        break
+                r.expect(got, "Account...: a new code asked for")
+                d = r.find(lambda x: x.startswith("ECHAT qr dialog "), 20, n0)
+                r.expect(d, "the link dialog again")
+                time.sleep(1.5)
+                r.shot("sf5-account-link")
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        sgp.terminate()
+        sgp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
+def run_signal_alerts(work, spec, transport):
+    """Signal alone: the link fails three ways in a row (the stand-in's --link-fail-seq: the phone refused, its device
+    limit, any other reason), each with its own alert in the family's words and "New code" asking again; the last is
+    canceled: Not signed in. (The code that ran out is run_signal_fail's.)"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-alerts")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    sgp, sgport = sg_standin(w, "--unlinked", "--qr-seconds", 5, "--link-fail-seq", "refused,limit,toolong")
+    inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=0\r\nSIGNAL=1\r\n") % (transport, 1, ) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+    r = Rig(w, spec, transport, 1, inf)
+    print("ECHATT on %s, Signal alone, its stand-in on port %d: the link fails as refused, over the limit, other" % (r.m.describe(), sgport))
+    r.start()
+    try:
+        sg_secret(r)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT ask qr signal "), 120), "the link's QR code asked for")
+        since = len(r.lines())
+        for n, (alert, words, shot) in enumerate((
+                ("4", ["The phone refused to link", "EChat. Get a new code?"], "sa1-refused"),
+                ("5", ["The phone has too many linked", "devices: remove one in Signal,", "Settings > Linked devices.",
+                       "Then get a new code?"], "sa2-limit"),
+                ("6", ["Linking to Signal failed.", "Get a new code?"], "sa3-failed"))):
+            l = r.find(lambda x: x.startswith("ECHAT link alert "), 90, since)
+            r.expect(l == "ECHAT link alert " + alert, "the %s alert (%s)" % (shot[4:], l))
+            time.sleep(1.5)
+            r.shot(shot)
+            since = len(r.lines())
+            alert_button(r, words, ["New code", "Cancel"], True, 1 if n == 2 else 0)
+            if n < 2:
+                r.expect(r.find(lambda x: x.startswith("ECHAT ask qr signal "), 60, since), "New code: a new one asked for")
+                since = len(r.lines())
+        time.sleep(2)
+        r.shot("sa4-canceled")
+        st = [x for x in r.lines() if x.startswith("ECHAT status ")]
+        r.expect(st and st[-1].endswith("Not signed in"), "Signal says Not signed in (%s)" % (st[-1] if st else None))
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        sgp.terminate()
+        sgp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
+def run_signal_gateway(work, spec, transport):
+    """Signal alone, the Gateway itself the trouble: a Gateway that locks the address out (X 423: its alert), and no
+    Gateway at the address (its alert, "Settings..." and "OK")"""
+    ok = True
+    for kind in ("locked", "noanswer"):
+        w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-" + kind)
+        shutil.rmtree(w, ignore_errors=True)
+        os.makedirs(w, exist_ok=True)
+        sgp = None
+        if kind == "locked":
+            sgp, sgport = sg_standin(w, "--lockout")
+        else:
+            sgport = 9          # (nothing listens: discard)
+        inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=0\r\nSIGNAL=1\r\n") % (transport, 1, ) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+        r = Rig(w, spec, transport, 1, inf)
+        print("ECHATT on %s, Signal alone, %s" % (r.m.describe(), "the Gateway locks the address out" if sgp else "no Gateway at its address"))
+        r.start()
+        try:
+            sg_secret(r)
+            if kind == "locked":
+                l = r.wait(lambda l: l.startswith("ECHAT link alert "), 120)
+                r.expect(l == "ECHAT link alert 8", "the lock-out alert (%s)" % l)
+                time.sleep(1.5)
+                r.shot("sg-locked")
+                alert_button(r, ["The Gateway has locked this", "address out for a while.", "Try again in a few minutes."], ["OK"], True)
+            else:
+                l = r.wait(lambda l: l.startswith("ECHAT link alert "), 120)
+                r.expect(l == "ECHAT link alert 7", "the no-answer alert (%s)" % l)
+                time.sleep(1.5)
+                r.shot("sg-noanswer")
+                alert_button(r, ["The Gateway does not answer.", "Is it running, and is its", "address right?"], ["Settings...", "OK"],
+                             True, 1)
+            time.sleep(2)
+            r.shot("sg-after-" + kind)
+            r.expect(r.p.poll() is None, "EChat still running after the alert")
+        finally:
+            r.stop()
+            if sgp:
+                sgp.terminate()
+                sgp.wait()
+        for n in r.notes:
+            print("  " + n)
+        ok &= r.ok
+    return ok
+
+
+def run_signal_pens(work, spec, transport):
+    """an ST or STE (a 68000: HELLO says picture=pens, with the pens of the screen): Signal alone, linked; Ann's chat
+    with her photo as pens (the stand-in's EWPN, 404 bytes with 2 pens, 788 with 4: a JPEG there is some 700), its box,
+    the viewer's big one; on a machine that decodes the same scenario shows the JPEG (any size but those)"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-pens")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    sgp, sgport = sg_standin(w)
+    inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=0\r\nSIGNAL=1\r\n") % (transport, 1, ) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+    r = Rig(w, spec, transport, 1, inf)
+    print("ECHATT on %s, Signal alone, its stand-in on port %d: her photo as pens" % (r.m.describe(), sgport))
+    r.start()
+    try:
+        sg_secret(r)
+        rows = sg_rows(r, 120)
+        r.expect(len(rows) >= 6, "Signal linked: %d rows" % len(rows))
+        time.sleep(3)
+        r.shot("sp1-list")
+        png = os.path.join(r.shots, "sp1-list.png")
+        at_chat = len(r.lines())
+        # (one service on: no "view" lines; the rows come pinned first, then newest first: Ann's is the second)
+        at = [l for l in r.lines() if l.startswith("ECHAT list at ")][-1].split()
+        lx, ly, lw, lh = (int(x) for x in at[3:7])
+        dbl = 2 if spec.split(":")[0].startswith("ST") and spec.endswith("med") else 1    # (ST medium: 200 lines shown as 400)
+        r.click(lx + lw // 2, (ly + lh + lh // 2) * dbl, png)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open signal c1"), 30), "Ann's chat opened")
+        ph = r.find(lambda l: l.startswith("ECHAT photo c1 ") and " at " in l, 120, at_chat)
+        r.expect(ph and "failed" not in ph, "her photo shown: %s" % ph)
+        t = r.find(lambda l: l.startswith("ECHAT photo time "), 5, at_chat)
+        print("  (the chat's photo: %s)" % t)
+        time.sleep(2)
+        r.shot("sp2-chat")
+        if ph and " at " in ph:
+            vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
+            r.click(vx, vy * dbl, os.path.join(r.shots, "sp2-chat.png"))
+            r.expect(r.wait(lambda l: l.startswith("ECHAT viewer open "), 20), "the viewer opened")
+            vs = r.wait(lambda l: l.startswith("ECHAT viewer shown ") or l.startswith("ECHAT viewer failed"), 120)
+            r.expect(vs and "shown" in vs, "the big photo shown: %s" % vs)
+            time.sleep(1)
+            r.shot("sp3-viewer")
+            r.key(ESC)
+            r.expect(r.wait(lambda l: l == "ECHAT viewer closed", 20), "Esc closed the viewer")
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        sgp.terminate()
+        sgp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
+def pics_rig(work, spec, transport, name, sgargs, signal_on=True):
+    """one short rig for the alert pictures: Signal alone (its stand-in with sgargs), or (signal_on False) Telegram's
+    stand-in and Signal switched off with its address kept"""
+    w = os.path.join(work, spec.replace(":", "-") + "-pics-" + name)
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    sgp, sgport = sg_standin(w, *sgargs)
+    if signal_on:
+        inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=0\r\nSIGNAL=1\r\n") % (transport, 1, ) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+        port = 1
+    else:
+        tcp, http = standin.serve()
+        port = tcp if transport == "tcp" else http
+        inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=1\r\nSIGNAL=0\r\n") % (transport, port) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+    r = Rig(w, spec, transport, port, inf)
+    r.start()
+    return r, sgp
+
+
+def run_signal_pics(work, spec, transport):
+    """pictures of the Signal alerts (unlinked, the phone silent 25 days and 30 days, Sign out, switched off)"""
+    out = os.path.join(work, "pics-out")
+    os.makedirs(out, exist_ok=True)
+    for kind in ("unlinked", "phone25", "expired", "signout", "off"):
+        sg = {"unlinked": ["--unlink-after", 10], "phone25": ["--offline-after", 8], "expired": ["--expire-after", 8],
+              "signout": [], "off": []}[kind]
+        r, sgp = pics_rig(work, spec, transport, kind, sg, kind != "off")
+        print("pics: %s on %s" % (kind, r.m.describe()))
+        try:
+            if kind == "off":
+                sign_in_quick(r)
+                time.sleep(3)
+                n0 = len(r.lines())
+                r.cmd("hatari-event keydown 29")
+                r.key(SCAN[","])
+                r.cmd("hatari-event keyup 29")
+                l = r.find(lambda l: l.startswith("ECHAT settings gateway signal "), 40, n0)
+                b = r.find(lambda l: l.startswith("ECHAT settings secret signal button "), 40, n0)
+                r.expect(l and b, "Settings has Signal's page (Signal off) with its pairing secret button")
+                if l and b:
+                    time.sleep(1)
+                    png = os.path.join(r.shots, "x.png")
+                    r.shot("x")
+                    f = l.split()
+                    r.click(int(f[5]), int(f[6]), png)
+                    time.sleep(1)
+                    r.shot("pic5-settings-signal-off")
+                    bx, by = (int(v) for v in b.split()[-2:])
+                    r.click(bx, by, png)
+                    time.sleep(2)
+                    r.shot("pic5-switched-off")
+                    alert_button(r, None, None, False)
+                    time.sleep(1)
+                    r.shot("pic5-after")
+            else:
+                sg_secret(r)
+                if kind == "signout":
+                    sg_rows(r, 120)
+                    time.sleep(3)
+                    r.shot("pre")
+                    am = [l for l in r.lines() if l.startswith("ECHAT menu account title ")]
+                    r.expect(am, "the Account item's place")
+                    if am:
+                        v = [int(x) for x in am[-1].split()[4:] if x.isdigit()]
+                        png = os.path.join(r.shots, "pre.png")
+                        got = None
+                        for _ in range(2):
+                            r.click(v[0], v[1], png)
+                            time.sleep(1)
+                            r.click(v[2], v[3], png)
+                            got = r.wait(lambda l: l == "ECHAT ask sign out signal", 15)
+                            if got:
+                                break
+                        r.expect(got, "Sign out asked")
+                        time.sleep(1.5)
+                        r.shot("pic4-sign-out")
+                        r.key(RETURN)
+                else:
+                    num = {"unlinked": "1", "phone25": "9", "expired": "2"}[kind]
+                    l = r.wait(lambda l: l.startswith("ECHAT link alert "), 200)
+                    r.expect(l == "ECHAT link alert " + num, "alert %s (%s)" % (num, l))
+                    time.sleep(1.5)
+                    r.shot({"unlinked": "pic1-unlinked", "phone25": "pic2-phone-25-days", "expired": "pic3-phone-30-days"}[kind])
+                    alert_button(r, None, None, False)         # (the default: Link / OK)
+                    time.sleep(2)
+            r.expect(r.p.poll() is None, "EChat still running")
+        finally:
+            r.stop()
+            sgp.terminate()
+            sgp.wait()
+        for f in os.listdir(r.shots):
+            if f.startswith("pic"):
+                shutil.copy(os.path.join(r.shots, f), os.path.join(out, f))
+        for n in r.notes:
+            print("  " + n)
+    return True
+
+
+def run_signal_picspens(work, spec, transport):
+    """on an ST (pens): the viewer's Save photo as (^S) refused; then a Gateway with no pens: the chat's words"""
+    out = os.path.join(work, "pics-out")
+    os.makedirs(out, exist_ok=True)
+    dbl = 2 if spec.split(":")[0].startswith("ST") and spec.endswith("med") else 1
+    for kind in os.environ.get("PICS_KINDS", "save,nopens").split(","):
+        r, sgp = pics_rig(work, spec, transport, kind, ["--no-aerapens"] if kind == "nopens" else [])
+        print("pics: %s on %s" % (kind, r.m.describe()))
+        try:
+            sg_secret(r)
+            rows = sg_rows(r, 120)
+            time.sleep(3)
+            r.shot("pre")
+            png = os.path.join(r.shots, "pre.png")
+            at_chat = len(r.lines())
+            at = [l for l in r.lines() if l.startswith("ECHAT list at ")][-1].split()
+            lx, ly, lw, lh = (int(x) for x in at[3:7])
+            r.click(lx + lw // 2, (ly + lh + lh // 2) * dbl, png)
+            r.expect(r.wait(lambda l: l.startswith("ECHAT open signal c1"), 30), "Ann's chat opened")
+            ph = r.find(lambda l: l.startswith("ECHAT photo c1 "), 120, at_chat)
+            print("  photo line: %s" % ph)
+            time.sleep(3)
+            r.shot("pic6b-chat" if kind == "nopens" else "chat")
+            if kind == "save" and ph and " at " in ph:
+                vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
+                r.click(vx, vy * dbl, os.path.join(r.shots, "chat.png"))
+                r.expect(r.wait(lambda l: l.startswith("ECHAT viewer open "), 20), "the viewer opened")
+                vs = r.wait(lambda l: l.startswith("ECHAT viewer shown ") or l.startswith("ECHAT viewer failed"), 120)
+                r.expect(vs and "shown" in vs, "the big photo shown: %s" % vs)
+                time.sleep(1)
+                r.shot("pic6a-viewer")
+                # ^S: File > Save photo as...: the refusal, "Can't save: made for this screen" (32 letters), in the chat's
+                # header with the list shown (it is a notice, drawn into the title's free part or over the name)
+                r.cmd("hatari-event keydown 29")
+                r.key(0x1f)
+                r.cmd("hatari-event keyup 29")
+                time.sleep(0.5)
+                r.shot("pic6a-save-refused")
+                r.key(ESC)
+            elif kind == "nopens" and ph and " at " in ph:
+                vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
+                r.click(vx, vy * dbl, os.path.join(r.shots, "pic6b-chat.png"))
+                time.sleep(4)
+                r.shot("pic6b-viewer")
+            r.expect(r.p.poll() is None, "EChat still running")
+        finally:
+            r.stop()
+            sgp.terminate()
+            sgp.wait()
+        for f in os.listdir(r.shots):
+            if f.startswith("pic"):
+                shutil.copy(os.path.join(r.shots, f), os.path.join(out, f))
+        for n in r.notes:
+            print("  " + n)
+    return True
+
+
+def acc_wait(r, text, secs=20):
+    """a line the helper accessory (PALCHG.ACC) wrote to the emulator's console, from where the log is now"""
+    end = time.time() + secs
+    while time.time() < end:
+        if text in open(r.log, errors="replace").read():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def pal_lines(w):
+    """what the Signal stand-in says it was given as pens (rx PAL n crc C), and its K need answers, in order"""
+    try:
+        return [l.split()[2:] if l.startswith("rx PAL") else ["need"] for l in open(os.path.join(w, "signal-standin.log"))
+                if re.match(r"rx PAL \d", l) or l.startswith("tx K need")]
+    except FileNotFoundError:
+        return []
+
+
+def run_signal_palette(work, spec, transport, forget=1):
+    """an ST or STE, Signal linked, pictures as pens: the screen's pens changed while linked (PALCHG.ACC, the rig's
+    accessory, sets pens 1 to 3 through the VDI when C:\\PALCHG.TRG appears). EChat sends the pens as they are now
+    (PAL again, another CRC) when the next picture is asked for, before the picture. With forget = 1 the Gateway has
+    lost the palette after the first picture (--forget-pal 1) as well and answers the next K need: the pens go once
+    more and the big photo comes"""
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-signal-palette%d" % forget)
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    sgp, sgport = sg_standin(w, *(["--forget-pal", forget] if forget else []))
+    inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=0\r\nSIGNAL=1\r\n") % (transport, 1, ) + "[SIGNAL]\r\nSERVER=127.0.0.1:%d\r\n" % sgport
+    r = Rig(w, spec, transport, 1, inf)
+    acc = os.path.join(ROOT, "build", "atari", "PALCHG.ACC")
+    r.expect(os.path.exists(acc), "PALCHG.ACC is built (make -C atari palchg)")
+    if os.path.exists(acc):
+        shutil.copy(acc, os.path.join(r.hd, "PALCHG.ACC"))
+    print("ECHATT on %s, Signal alone, its stand-in on port %d: the pens changed while linked (%s)"
+          % (r.m.describe(), sgport, "the Gateway forgets the palette too" if forget else "the Gateway keeps what it was sent"))
+    r.start()
+    try:
+        sg_secret(r)
+        rows = sg_rows(r, 120)
+        r.expect(len(rows) >= 6, "Signal linked: %d rows" % len(rows))
+        time.sleep(3)
+        r.shot("sq1-list")
+        png = os.path.join(r.shots, "sq1-list.png")
+        at_chat = len(r.lines())
+        at = [l for l in r.lines() if l.startswith("ECHAT list at ")][-1].split()
+        lx, ly, lw, lh = (int(x) for x in at[3:7])
+        dbl = 2 if spec.split(":")[0].startswith("ST") and spec.endswith("med") else 1
+        r.click(lx + lw // 2, (ly + lh + lh // 2) * dbl, png)
+        r.expect(r.wait(lambda l: l.startswith("ECHAT open signal c1"), 30), "Ann's chat opened")
+        ph = r.find(lambda l: l.startswith("ECHAT photo c1 ") and " at " in l, 120, at_chat)
+        r.expect(ph and "failed" not in ph, "her photo shown as pens: %s" % ph)
+        time.sleep(2)
+        r.shot("sq2-chat")
+        before = pal_lines(w)
+        r.expect(len(before) == 1 and before[0][0] == "4", "one palette sent, of 4 pens, for the first picture: %s" % before)
+        # the pens change under it
+        with open(os.path.join(r.hd, "PALCHG.TRG"), "w") as f:
+            f.write("1")
+        r.expect(acc_wait(r, "PALCHG done"), "the accessory changed pens 1 to 3 (the screen's colors moved)")
+        time.sleep(2)
+        r.shot("sq3-changed")
+        try:
+            from PIL import Image, ImageChops
+            a, b = (Image.open(os.path.join(r.shots, n + ".png")).convert("RGB") for n in ("sq2-chat", "sq3-changed"))
+            h = ImageChops.difference(a, b).convert("L").histogram()
+            r.expect(sum(h) - h[0] > 2000, "the screen's colors changed: %d pixels differ" % (sum(h) - h[0]))
+        except ImportError:
+            pass
+        if ph and " at " in ph:
+            vx, vy = [int(v) for v in ph.split(" at ")[1].split()[:2]]
+            r.click(vx, vy * dbl, os.path.join(r.shots, "sq2-chat.png"))
+            r.expect(r.wait(lambda l: l.startswith("ECHAT viewer open "), 20), "the viewer opened")
+            vs = r.wait(lambda l: l.startswith("ECHAT viewer shown ") or l.startswith("ECHAT viewer failed"), 120)
+            r.expect(vs and "shown" in vs, "the big photo shown: %s" % vs)
+            time.sleep(1)
+            r.shot("sq4-viewer")
+            r.key(ESC)
+            r.expect(r.wait(lambda l: l == "ECHAT viewer closed", 20), "Esc closed the viewer")
+        after = pal_lines(w)
+        print("  (the stand-in's palette lines: %s)" % after)
+        r.expect(len(after) >= 2 and len(before) == 1 and after[1][0] == "4" and after[1][2] != before[0][2],
+                 "EChat sent the pens as they are now (another CRC) before the big picture: %s" % after)
+        if forget:
+            r.expect(len(after) == 4 and after[2] == ["need"] and after[3] == after[1],
+                     "the Gateway answered K need, and the same new pens went again: %s" % after)
+        else:
+            r.expect(len(after) == 2, "no K need, one palette more: %s" % after)
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        sgp.terminate()
+        sgp.wait()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def zbar(png, box):
     """the QR code in box (x, y, w, h) of the screenshot, read by zbarimg; None where it isn't there"""
     if not shutil.which("zbarimg"):
@@ -1605,11 +2442,26 @@ if KEEP_LOG:
     sys.argv.remove("--keep-log")
 
 
+PACE = 15           # --pace N: the Signal stand-in pushes its message N s after the chat steps are done (the rig's file), the rest 45 and 90 s after
+
+
 def main():
+    global PACE
     transport = opt("--transport", "tcp")
+    PACE = int(opt("--pace", str(PACE)))
+    only = opt("--only", "link,chats,fail,alerts,gateway").split(",")    # --signal ... --only chats: one scenario of the five
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     specs = sys.argv[2:] or ["Falcon-4"]
+    if "--signal" in specs:         # DESIGN 16's scenarios (Telegram, Discord and Signal, the stand-ins): --signal MACHINE...
+        specs = [s for s in specs if s != "--signal"] or ["Falcon-4"]
+        runs = {"link": run_signal_link, "chats": run_signal_chats, "fail": run_signal_fail, "alerts": run_signal_alerts,
+                "gateway": run_signal_gateway, "pens": run_signal_pens, "pics": run_signal_pics, "picspens": run_signal_picspens,
+                "palette": lambda w, s, t: run_signal_palette(w, s, t, 0),
+                "palette-lost": run_signal_palette}
+        bad = [s for s in specs if not all([runs[k](sys.argv[1], s, transport) for k in only])]
+        print("window with the stand-ins, Signal: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
+        sys.exit(1 if bad else 0)
     if "--icons" in specs:          # only the pictures' scenario: --icons MACHINE...
         specs = [s for s in specs if s != "--icons"] or ["Falcon-4"]
         bad = [s for s in specs if not run_icons(sys.argv[1], s, transport)]
