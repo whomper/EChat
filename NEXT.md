@@ -252,6 +252,12 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
      386 to 460 ms with tls.ovl and 1543 to 1950 ms with tls060.ovl.** ARAnyM does the 64-bit `mulu.l` itself
      and never traps it, so it can't show a real 040's support package; there the 030 file crashes without
      one, and with one pays a trap a multiply. Only a real 040 settles which is faster there.
+   - Direct in ARAnyM's 68040 (28 Dec 2026, common at 3e1230cb; `common/tests/aranym/run.py --inet`, MiNTnet, ECHATT.PRG against
+     the Telegram stand-in; sign-in to the chat list: passed in all three runs). With patch 3 applied in a scratch copy only
+     (`>= 40`; not in this tree) and tls060.ovl beside the program: ECHAT.LOG "TLS.OVL 1.32 loaded from tls060.ovl", `_CPU 40`,
+     DC 2's key 11885 ms. Without tls060.ovl (same build): "loaded from tls.ovl", 10461 ms. This tree unpatched, with
+     tls060.ovl present: "loaded from tls.ovl", 10464 ms (the file is not taken below `_CPU` 60). ARAnyM does the 64-bit
+     `mulu.l` itself, so it shows the file loads and runs a real sign-in, not a real 040's speed. Discord's stand-in not run there.
 
 No speed pairs on these machines: the stock ones (Falcon-4:16, the reference configuration) set the speed.
 
