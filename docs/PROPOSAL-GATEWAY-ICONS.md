@@ -60,8 +60,8 @@ Gateway N     c3   -  0x0  No picture  0     (no block)
   attachments). It keeps nothing in addition for this feature.
 - **The log names no picture, chat, name, number or version**: counts only ("icons: 12 sent, 3 none").
 - **A privacy line for the Gateway's guide:** the pictures of the user's contacts leave signal-cli's store for the Atari, over the
-  same plain LAN connection as messages and photos (GATEWAY-SIGNAL.md 1). On the Atari they are kept **in memory only** until
-  the hub decides otherwise (DESIGN-ICONS.md 7 and 11).
+  same plain LAN connection as messages and photos (GATEWAY-SIGNAL.md 1). On the Atari they are kept in the picture cache
+  on disk as plain files, like Telegram's and Discord's (the owner decided 28 Dec 2026; DESIGN-ICONS.md 7 and 11).
 
 ## 5. [K] items the Gateway side must check
 

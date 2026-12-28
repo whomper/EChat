@@ -212,10 +212,10 @@ holding**: the core never passes a URL, a file reference or a hash back.
   version and the rows keep letters.
 - The client side is built here against `tests/standin/signal_standin.py` (fake data: three small generated JPEGs). **Nothing
   of the real Signal's pictures is touched, and nothing is asked of a real Gateway** until the hub has the patch in the Gateway.
-- **Signal's pictures are RAM-only by default** (open question to the hub, section 11): GATEWAY-SIGNAL.md 8 and the family's
-  guideline 7.3 allow a plain store for the message store only; a contact's face on the Atari's disk is a new kind of data.
-  Until the hub decides, a Signal picture lives in the RAM table (32 entries, so about the visible list) and is fetched again
-  after a restart (`disk_ok` in `ui/echat.c`: the one line to change).
+- **Signal's pictures are kept on disk like the others** (the owner decided 28 Dec 2026, answering the question whether they
+  should stay between starts). GATEWAY-SIGNAL.md 8 and the family's guideline 7.3 allow a plain store for the message store; the
+  owner's decision extends it to the pictures, so the hub is told (section 11). `disk_ok` in `ui/echat.c` is the one line that
+  would turn it off again.
 
 ## 8. Privacy
 
@@ -224,8 +224,8 @@ holding**: the core never passes a URL, a file reference or a hash back.
   picture program. The file names are hashes (no name, number or id), but a picture is a picture. The guide (docs/GUIDE.md,
   Settings > Pictures) says so in one paragraph, and says where the folder is, that "Clear icon cache..." removes it, and
   that switching the check box off stops all of it.
-- The family's **7.3 plain-store exception applies only to the message store**: nothing here widens it. Signal's pictures are
-  therefore kept out of the disk by default (above), and **the hub is asked** before they are written.
+- The family's **7.3 plain-store exception applies only to the message store**: nothing here widens it. the owner decided on
+  28 Dec 2026 that Signal's pictures are kept on disk too (above), and **the hub is told**.
 - **The log (ECHAT.LOG and the adapters' `log` lines) never contains a message, a name, a phone number, a code, a key or a
   path**: the icon code logs **counts only** ("icons: 3 asked, 2 from disk, 1 failed"), never an id, a hash, a URL, a version,
   a file name or the cache's folder. The rig's console lines (`NF_LINE`) name no one either: `ECHAT icon ready 3`, never a
@@ -275,7 +275,7 @@ holding**: the core never passes a URL, a file reference or a hash back.
 
 **For the hub:**
 
-1. **Signal's pictures on disk** (7, 8): a decision on 7.3's reach. Default here: RAM only.
+1. **Signal's pictures on disk** (7, 8): decided by the owner 28 Dec 2026 (kept on disk, plain files); the hub to note the reach of 7.3.
 2. **The Gateway patch** for pictures (`docs/PROPOSAL-GATEWAY-ICONS.md`).
 3. Does `common/` want the cache as a shared module (EContact's and EMail's sender pictures would use the same)? It is kept in
    EChat's `ui/` until the hub says.

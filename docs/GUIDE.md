@@ -372,8 +372,7 @@ in the folder `ICONS` next to `ECHAT.INF`, so a second start shows them at once;
 itself, and the cache keeps at most 400 pictures and 2 MB, the least used going first, and drops any not used for 60 days.
 
 **The cache holds your contacts' pictures as plain files**, the JPEGs the services sent, under names that are numbers.
-Anyone who can read the disk can open them with any picture program. **Signal's pictures are not written to the disk at
-all**: they stay in memory until the next start. Settings > Pictures has **Show pictures for chats** (off: no picture is
+Anyone who can read the disk can open them with any picture program. **That includes Signal's pictures.** Settings > Pictures has **Show pictures for chats** (off: no picture is
 asked for, read or kept, and the letters are back) and **Clear icon cache...**, which removes the folder's pictures after
 asking. Signing out of a service clears the cache too. The log never holds a name, an id or a picture's address: only
 counts.

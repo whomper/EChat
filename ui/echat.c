@@ -10336,10 +10336,10 @@ static int pic_svc_ok(int sv)
 	return sv >= 0 && sv < nsvc && svc[sv].acct && svc[sv].on && svc[sv].online && svc[sv].signed_in;
 }
 
-/* a service's pictures may be written to disk: Signal's not, until the hub rules on guideline 7.3 (DESIGN-ICONS.md 7) */
+/* a service's pictures may be written to disk: all services' (the owner decided 28 Dec 2026 that Signal's too, like the others; DESIGN-ICONS.md 7) */
 static int pic_disk_ok(int sv)
 {
-	return sv >= 0 && sv < nsvc && strcmp(svc[sv].net->name, "signal") != 0;
+	return sv >= 0 && sv < nsvc;
 }
 
 /* the least time between a service's requests: Discord's CDN gets the user's bot rules (no fast requests) */

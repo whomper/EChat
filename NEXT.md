@@ -420,7 +420,7 @@ ECHAT.INF: plain files, said in the guide).
 - **Telegram:** the profile photo's `photo_id` is the version; `upload.getFile(inputPeerPhotoFileLocation)` rides the photo
   download machine, behind any chat photo. **Discord:** the avatar and icon hashes; the public CDN with no token, 1.5 s apart,
   through `dc_rest_fetch`. **Signal:** client side only, against `signal_standin.py`; **needs the Gateway patch**
-  (`docs/PROPOSAL-GATEWAY-ICONS.md`) and the hub's ruling on 7.3 before its pictures go to disk (RAM only until then).
+  (`docs/PROPOSAL-GATEWAY-ICONS.md`); its pictures go to disk like the others (the owner decided 28 Dec 2026; the hub is told, 7.3's reach).
 - **Open:** sender avatars beside messages and the rail's service logos (not in this phase); Falcon-4:16 shows a picture
   in 16 pens (rough: a nearest pen, no dither); a real Discord/Telegram/Signal account has not been tried (stand-ins only).
 
