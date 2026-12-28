@@ -246,6 +246,17 @@ default). Uncheck it only when another program holds the DSP.
 Photos sometimes live at another data center than your account. EChat
 then makes a key there as well, once, and keeps it beside the others.
 
+### On a FireBee or a Vampire V4SA
+
+Direct is meant to work on both, with no Gateway. What has been checked is code and files, not the machines:
+on a FireBee the program and `TLS.OVL` are ColdFire code (the FireBee package), and parts of them (the key
+exchange's factoring, `TLS.OVL`'s cryptography) were run as ColdFire code under an emulator; a V4SA takes the 68030's files, `TLS.OVL` and
+`PIC.OVL`, and never `TLS060.OVL`. Neither has a DSP that EChat uses, so the **Use the DSP** check box does
+nothing there and the key exchange runs on the processor alone. Neither has yet run a Direct connection of
+its own: the network stack on each (MiNTnet or STinG, and a driver for the Ethernet) is **to be confirmed by a
+tester**. If you try it, check **Options > Write a log** and send in the log's `machine`, `TLS`, `net` and
+`key exchange` lines with a report; they hold no names, numbers or keys.
+
 ### The way it travels
 
 EChat reaches Telegram over TCP on port 443. Where only web traffic

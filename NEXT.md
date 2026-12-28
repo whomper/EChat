@@ -198,6 +198,13 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
      back; the sign-in completed). Not looked into: for a hub or tester's SAGA log, and not true-color support to
      build now.
    - No rig: real hardware and a tester's log (the log names the TLS file: "loaded from tls.ovl").
+   - Direct on a V4SA, audited 28 Dec 2026 (branch `direct-fb-v4sa`): no gate in EChat's code stops it (the TLS file by
+     `tls_ovl.c`, `crypto_ready`, `tcp_ok`, Settings' Direct choice all take a `_CPU` of 20 or more; the pq copy
+     by the unit table, ten machines). Open, for a tester: the stack and its Ethernet driver, and the `_SND` the
+     V4SA's TOS says (EChat offers the DSP where bit 3 is set). Hatari's Falcon (the 68030 files a V4SA takes), `standin_rig.py WORK --discord Falcon-4:16`: PASS, Direct to the
+     stand-ins, key 11.1 s on its DSP. ECHAT.LOG now has a `machine` line
+     (`_MCH`, `_CPU`, `_CF_`, 68080, `_SND`, the screen). The checklist: docs/HARDWARE-TEST-FIREBEE-V4SA.md;
+     the three `common/` guesses: docs/PROPOSAL-COMMON-FB-V4SA.md.
 
 3. **FireBee (ColdFire V4e):** native, in a package of its own (decided 22 Nov 2026). **Built and tested under
    QEMU on 19 Dec 2026; everything on the machine is a tester's FireBee and log.**
@@ -230,6 +237,12 @@ By the family's rules (ATARI-APP-GUIDELINES 7.4 and the end of 6.5, TEST-MATRIX)
    - Tests: `make test-cf` (QEMU `cfv4e`, in CI): pq's two copies and `tg_chat_id` as ColdFire code, answers and
      output the host's. Not run: the window or the Direct connection on the FireBee stand-in (Hatari); GEM, the
      screen, STinG and the real speed only from a tester's FireBee and its log.
+   - Direct on a FireBee, audited 28 Dec 2026: no blocker in EChat's code. The ColdFire build has no DSP part
+     (`tlsfb.ovl`, none in the zip) and `_CPU` 60 passes every gate; `make firebee` (102 objects, 638 KB),
+     `make test-cf` and common's ColdFire `test_tlsfb` (TLS 1.2 connections as ColdFire code) pass. The FireBee
+     stand-in cannot run Direct: the standard ECHAT.PRG shows the FireBee-package alert there (seen, 28 Dec,
+     `standin_rig.py WORK FireBee:16`), and Hatari has no ColdFire CPU for the FireBee build. Only a real
+     FireBee shows Direct, the stack (MiNTnet, a real Ethernet driver) and the speed.
    - 68040 (Milan040, Afterburner040): **unverified, and not a supported row** (decided by the hub 19 Dec 2026): it
      runs the 68030 build, `tls_ovl.c` keeps `_CPU` >= 60 for `tls060.ovl`, and a tester with a real 040 decides
      (the patch for `>= 40` stays unapplied). Run in ARAnyM's 68040 (EmuTOS 1.4, FreeMiNT, XaAES,
