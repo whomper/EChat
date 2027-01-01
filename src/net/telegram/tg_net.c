@@ -7,7 +7,7 @@
  * Everything runs in slices from step(): the transport (tg_link.c) moves what
  * it can, the key exchange (mtp_key_step) does one piece, pq's factoring as
  * many steps as fit in the slice's time. The auth key is made once per data
- * centre and kept (the host's save, encrypted: G 7.2), so later starts go
+ * center and kept (the host's save, encrypted: G 7.2), so later starts go
  * straight to the encrypted session.
  *
  * After the key: MTProto's service messages (containers, rpc_result,
@@ -40,7 +40,7 @@ enum { S_IDLE, S_CONNECT, S_KEY, S_ONLINE, S_FAILED };
 #define REQS 8
 #define ACKS 64
 #define JOBS 4			/* big answers waiting to be read in slices */
-#define HOMEFILE "TGHOME"		/* the account's data centre, a byte */
+#define HOMEFILE "TGHOME"		/* the account's data center, a byte */
 
 /* a request sent and not answered: kept to send again (bad_server_salt,
    bad_msg_notification 16/17, a reconnect), resealed with the new salt,
@@ -346,7 +346,7 @@ static const char *key_file(int dc)
 	return name;
 }
 
-/* Telegram's data centres (help.getConfig's list later): the test ones and the main ones */
+/* Telegram's data centers (help.getConfig's list later): the test ones and the main ones */
 static const char *const dc_test[4] = { 0, "149.154.175.10", "149.154.167.40", "149.154.175.117" };
 static const char *const dc_main[6] = { 0, "149.154.175.53", "149.154.167.50", "149.154.175.100",
 					"149.154.167.91", "91.108.56.130" };
@@ -1031,7 +1031,7 @@ static void migrate(ECN *n, int dc)
 		n->h->save(HOMEFILE, &b, 1);
 	n->resend_code = 1;
 	n->home.state = S_CONNECT;
-	snprintf(t, sizeof t, "Moving to Telegram's data centre %d...", dc);
+	snprintf(t, sizeof t, "Moving to Telegram's data center %d...", dc);
 	status(n, t);
 }
 
@@ -2533,7 +2533,7 @@ static void file_failed(ECN *n, const char *why)
 	say(n, t);
 	file_close(n);
 	if (n->dl_on)
-		photo_failed(n, "the photo's data centre can't be reached");
+		photo_failed(n, "the photo's data center can't be reached");
 }
 
 static void conn_failed(ECN *n, CONN *c, const char *why)
@@ -3447,7 +3447,7 @@ static void page_done(ECN *n, int tag, int rows)
 	}
 	n->hp[tag].cnt = 0;
 }
-/* a chat read up to a message: Telegram tells the other side (their ticks) and keeps the unread count */
+/* a chat read up to a message: Telegram tells the other side (their check marks) and keeps the unread count */
 static int tg_mark_read(ECN *n, const char *chat, const char *upto)
 {
 	unsigned char b[64];

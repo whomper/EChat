@@ -14,7 +14,7 @@ keyboard as a user would:
     between them, a reply typed and sent, confirmed, and her answer pushed;
   - Dana's chat opened, her photo asked for as its box is drawn and shown;
   - Falcon News, a channel the account only reads: "channel" in its header,
-    the reply line greyed and nothing typed into it, a post pushed live;
+    the reply line grayed and nothing typed into it, a post pushed live;
     its sponsored message in a box, its view told once drawn, a click on
     it told and its link shown in an alert;
     the pen pal's long chat scrolled up page by page to its first letter,
@@ -309,7 +309,7 @@ def run(work, spec, transport):
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code")
         time.sleep(2)
-        r.shot("1d-code-countdown")                 # "Send again in 0:5x", greyed
+        r.shot("1d-code-countdown")                 # "Send again in 0:5x", grayed
         r.type("11111")
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT alert") and "code" in l, 60), "a wrong code refused")
@@ -372,7 +372,7 @@ def run(work, spec, transport):
         r.expect(any(l.startswith("ECHAT msg 10 out 9 ") for l in msgs), "ours, a reply to her 9")
         r.expect(any(l.startswith("ECHAT msg 11 in ") for l in msgs), "her last")
         r.shot("4-chat")
-        # the Atari Club's file and voice message (opened on the way to Ann's), named in grey (DESIGN 3.3)
+        # the Atari Club's file and voice message (opened on the way to Ann's), named in gray (DESIGN 3.3)
         seen = r.lines()
         r.expect(any(l.startswith("ECHAT msg 4 in - [File]") for l in seen), "the club's file named: [File]")
         r.expect(any(l.startswith("ECHAT msg 7 in - [Voice message]") for l in seen),
@@ -415,7 +415,7 @@ def run(work, spec, transport):
             r.expect(r.wait(lambda l: l == "ECHAT set u2001 mute on", 20), "Mute asked of the service")
             r.expect(r.wait(lambda l: l.startswith("ECHAT chat u2001") and "muted" in l, 30), "Ann's chat muted")
         else:
-            r.expect(cm, "the chat's menu, Mute greyed: %s" % cm)
+            r.expect(cm, "the chat's menu, Mute grayed: %s" % cm)
             r.notes.append("SKIP: Mute (the service has no set_chat yet)")
             r.key(ESC)
         r.key(ESC)                          # the keys back to the reply line
@@ -775,7 +775,7 @@ def list_menu(r, want, downs):
 
 def alert_button(r, text, labels, first):
     """an alert's first button, clicked where alert.c puts it (its lines as they are, an icon, the buttons
-    centred in the box, the widest label and one cell wide, two cells apart, the box centred in the
+    centered in the box, the widest label and one cell wide, two cells apart, the box centered in the
     desktop below the 20-pixel menu bar, 8 x 16 cells), or its default (Return) when first is false"""
     if not first:
         r.key(RETURN)
@@ -851,7 +851,7 @@ def run_chats(work, spec, transport):
         if tick:
             tx, ty = (int(v) for v in tick.split()[4:6])
             r.click(tx, ty, os.path.join(r.shots, "c3-delete-box.png"))
-            r.shot("c4-delete-box-ticked")
+            r.shot("c4-delete-box-checked")
         if okb:                                     # Delete (Cancel is the default)
             r.click(int(okb.split()[4]), int(okb.split()[5]), os.path.join(r.shots, "c3-delete-box.png"))
         r.expect(r.wait(lambda l: l in ("ECHAT delete u2001 both", "ECHAT delete cancelled"), 20) ==
@@ -1172,7 +1172,7 @@ def last_view(r, service):
 
 
 def run_discord(work, spec, transport):
-    """Telegram and Discord (both stand-ins) in one window: the rail on a colour screen (a Service menu on a mono
+    """Telegram and Discord (both stand-ins) in one window: the rail on a color screen (a Service menu on a mono
     one: no rail), Alt+1, Alt+2 and Alt+Tab, Discord's tree (direct messages first, then the categories, one folded
     and opened by a click on its heading), the server picker, a chat of Discord's opened and a message sent, and
     back to Telegram's flat list"""
@@ -1328,7 +1328,7 @@ def set_service(r, name, png):
     ox, oy = (int(v) for v in ok[-1].split()[-2:])
     r.shot("t-settings")
     r.click(tx, ty, png)
-    r.shot("t-settings-ticked")
+    r.shot("t-settings-checked")
     r.click(ox, oy, png)
     return True
 

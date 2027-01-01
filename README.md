@@ -4,9 +4,9 @@ A chat app for the Atari TT and Falcon, written in C for GEM. Its networks are s
 Settings; Telegram and Discord are there, side by side. This is phase 1a: the Direct connection, on a TT or Falcon (or another
 Atari with a 68020 or better). The Gateway, for the ST and STE, comes next.
 
-![EChat on a Falcon030 in 256 colours: the chat list on the left, a conversation in pale grey speech bubbles with a photo on the right](docs/echat-window.png)
+![EChat on a Falcon030 in 256 colors: the chat list on the left, a conversation in pale gray speech bubbles with a photo on the right](docs/echat-window.png)
 
-*EChat 0.6 on a Falcon030 in 256 colours (Hatari). The chats are made up for the picture.*
+*EChat 0.6 on a Falcon030 in 256 colors (Hatari). The chats are made up for the picture.*
 
 **Highlights** *(the design: [docs/DESIGN.md](docs/DESIGN.md))*
 
@@ -21,7 +21,7 @@ Atari with a 68020 or better). The Gateway, for the ST and STE, comes next.
   Discord's developer portal, switch on its Message Content intent and paste its token (the guide has the
   steps). Tried against a stand-in server only so far; a personal account is not supported.
 - **Several services in one window:** each network is a service switched on and set up in Settings. With
-  two on, a rail of service squares with unread counts appears on a colour screen (Alt+1, Alt+2, Alt+Tab);
+  two on, a rail of service squares with unread counts appears on a color screen (Alt+1, Alt+2, Alt+Tab);
   on mono and small screens a Service menu does the same. With one on, the window is as it was.
 - **Modern but Atari:** windows, menus and dialogs of the AERA family, right-click menus, help in
   EHypView or ST-Guide.
@@ -95,7 +95,7 @@ family's Hatari machines with real TOS. `make test-discord-standin` and the Disc
 `make itest` check the Discord adapter against `tests/standin/discord_standin.py`, a stand-in for tests
 only: no real Discord account or token is used.
 
-## Licence
+## License
 
 EChat is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License as published by the Free
@@ -106,9 +106,9 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [COPYING](COPYING).
 
 Copyright (C) 2026 AERA | Erez Yaary.
 
-It includes, under their own licences (compatible with the GPL):
+It includes, under their own licenses (compatible with the GPL):
 
-- BearSSL by Thomas Pornin, from AERA-Atari's common: MIT licence
+- BearSSL by Thomas Pornin, from AERA-Atari's common: MIT license
 - Telegram's TL schema (`src/net/telegram/schema/`), from TDLib: Boost Software License 1.0
 
 ---

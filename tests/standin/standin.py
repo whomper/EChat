@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 AERA | Erez Yaary
-"""standin.py - a stand-in Telegram data centre for EChat's rigs: MTProto 2.0's
+"""standin.py - a stand-in Telegram data center for EChat's rigs: MTProto 2.0's
 server side, on the TCP "intermediate" transport and the HTTP one, so the
 adapter and the window can be tested without an api_id or an account.
 
@@ -585,7 +585,7 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, file=LOG, flush=True)
 
 
-# ---------------- the data centre ----------------
+# ---------------- the data center ----------------
 
 
 class DC:

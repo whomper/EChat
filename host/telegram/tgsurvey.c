@@ -2,7 +2,7 @@
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
  * tgsurvey.c - a read-only look at a real account from the build machine,
- * on Telegram's main data centres, through EChat's adapter (net.h) as the
+ * on Telegram's main data centers, through EChat's adapter (net.h) as the
  * window drives it. It answers questions the design needs from real use
  * (how many of the chat's 'm' photos are progressive JPEGs, their sizes,
  * how long they take) and prints counts and timings only: never a name, a
