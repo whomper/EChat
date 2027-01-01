@@ -49,6 +49,10 @@ listed under [Limits](#limits).
   screen's nearest colors: if the package has one, keep it beside
   `ECHAT.PRG`; if not, PIC.OVL works it out and writes it when EChat
   quits.
+- **CACERT.PEM** beside `ECHAT.PRG`, for Discord: the list of root
+  certificates EChat checks Discord's servers against. Without it Discord
+  can't connect (the log says "no root certificates"). EChat makes
+  `ROOTS.DAT` from it the first time, so later starts are quicker.
 - A **Telegram account**, and a phone with Telegram on it or the phone
   number's SMS, to sign in (see [Signing in](#signing-in)).
 - A help viewer for this guide: **EHypView** or **ST-Guide**.
@@ -57,7 +61,7 @@ listed under [Limits](#limits).
 
 1. Make a folder for EChat on the hard disk, such as `C:\ECHAT\`.
 2. Copy into it, side by side: `ECHAT.PRG`, `TLS.OVL`, `TLS060.OVL`
-   (used instead of TLS.OVL on a 68060), `PIC.OVL`, `ECHAT.HYP` and
+   (used instead of TLS.OVL on a 68060), `PIC.OVL`, `CACERT.PEM`, `ECHAT.HYP` and
    `ECHAT.REF` (this guide) and, if the package has it, `NEAR.DAT`. The
    `ICONS` folder holds EChat's desktop icons, for the desktop's
    icon file.
@@ -76,7 +80,7 @@ asks you to sign in.
 ## Updating
 
 Copy the new `ECHAT.PRG`, `TLS.OVL`, `TLS060.OVL`, `PIC.OVL`,
-`ECHAT.HYP` and `ECHAT.REF` over the old ones. Keep the rest of the folder: `ECHAT.INF` (your settings),
+`CACERT.PEM`, `ECHAT.HYP` and `ECHAT.REF` over the old ones. Keep the rest of the folder: `ECHAT.INF` (your settings),
 `ECHAT.KEY` and the `.DAT` files. With them EChat finds itself signed in
 after the update; without them it has to make its key with Telegram and
 sign in again.

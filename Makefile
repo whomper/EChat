@@ -66,7 +66,7 @@ binary/ECHAT.HYP: docs/GUIDE.md $(COMMON)/tools/mkhelp.py VERSION docs/front.jso
 # decoder), the guide, and the desktop icons; names in lower case, as the
 # family's zips. Never ECHATT.PRG (the rigs' build)
 DIST    := build/atari/ECHAT.PRG $(COMMON)/tlsovl/tls.ovl $(COMMON)/tlsovl/tls060.ovl \
-           $(COMMON)/picovl/pic.ovl binary/ECHAT.HYP binary/ECHAT.REF
+           $(COMMON)/picovl/pic.ovl $(COMMON)/certs/CACERT.PEM binary/ECHAT.HYP binary/ECHAT.REF
 ICONS   := icons/ECHAT.RSC icons/ECHATNV.RSC icons/ECHAT.ICN icons/ECHATMK.ICN
 lc = $(shell basename $(1) | tr A-Z a-z)
 # the FireBee's package (decided 22 Nov 2026: native, a zip of its own, the same file names): ECHAT.PRG as
@@ -75,7 +75,7 @@ lc = $(shell basename $(1) | tr A-Z a-z)
 # path draws photos, and the FireBee has no DSP) and no tls060.ovl
 firebee: atari
 	python3 -I $(COMMON)/tools/mkfirebee.py --chdir atari --elf ../build/atari/echat.elf --outdir ../build/cf/ build/cf/ECHAT.PRG
-FBDIST  := build/cf/ECHAT.PRG $(COMMON)/tlsovl/tlsfb.ovl binary/ECHAT.HYP binary/ECHAT.REF
+FBDIST  := build/cf/ECHAT.PRG $(COMMON)/tlsovl/tlsfb.ovl $(COMMON)/certs/CACERT.PEM binary/ECHAT.HYP binary/ECHAT.REF
 dist: all help firebee
 	rm -rf dist
 	mkdir -p dist/zip/icons dist/fb/icons

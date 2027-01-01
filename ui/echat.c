@@ -102,6 +102,8 @@ static char nf_buf[256];
 void tls_ovl_dsp(int ec, int use);
 int tls_ovl_load(char *err, int errlen);
 extern char tls_ovl_path[200];
+extern char tls_roots_cache[200];
+extern char conn_cacert[200];
 extern int tls_tz_minutes;		/* its clock's zone (tls_ovl.c) */
 
 
@@ -7709,6 +7711,10 @@ static short crypto_ready(void)
 	set_status("Loading TLS.OVL...");
 	flush_dirty();
 	inf_path(tls_ovl_path, sizeof(tls_ovl_path), "tls.ovl");
+	/* the root certificates a TLS connection (Discord's) checks the server against: CACERT.PEM
+	   beside ECHAT.PRG, and ROOTS.DAT, its decoded copy, made there the first time */
+	inf_path(conn_cacert, sizeof(conn_cacert), "cacert.pem");
+	inf_path(tls_roots_cache, sizeof(tls_roots_cache), "roots.dat");
 	err[0] = 0;
 	graf_mouse(BUSYBEE, 0);
 	crypto_ok = tls_ovl_load(err, sizeof(err)) && echat_crypto_ready();
