@@ -2,7 +2,7 @@
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
  * mtplive.c - the live check from the build machine, on Telegram's TEST data
- * centres only: EChat's Telegram adapter (src/net/telegram/tg_net.c) driven
+ * centers only: EChat's Telegram adapter (src/net/telegram/tg_net.c) driven
  * as the Atari's window drives it, through net.h, with non-blocking sockets
  * for the host's connections and step() given 20 ms slices:
  *   1. a fresh start: the auth key made in slices, kept (in memory here),

@@ -49,7 +49,7 @@ usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
   --no-proxy         the media proxy (proxy_url) answers 404: the adapter must fall back to the original (url)
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
   --icons            Studio Atari has an icon and Falcon Fan an avatar (hashes in the guild and the user objects); the CDN
-                     serves /icons/<guild>/<hash>.jpg and /avatars/<user>/<hash>.jpg (32-pixel JPEGs of a flat colour
+                     serves /icons/<guild>/<hash>.jpg and /avatars/<user>/<hash>.jpg (32-pixel JPEGs of a flat color
                      and a disc: no real picture), no Authorization wanted (one sent is logged as a fault)
   --world            more to show a window (DESIGN 15's tree): a second category (Announcements, #news)
                      in the guild, a second guild "Retro Lab" (category Bench, #bench) and a direct

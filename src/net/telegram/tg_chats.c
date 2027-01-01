@@ -72,7 +72,7 @@ static void read_string(TLR *r, char *out, size_t max)
 		copy_utf8(out, max, (const char *)s, n);
 }
 
-/* a UserProfilePhoto or ChatPhoto (type) read at the object o's field k: its photo_id and data centre into p
+/* a UserProfilePhoto or ChatPhoto (type) read at the object o's field k: its photo_id and data center into p
    (0 for an empty one); 0, or -1 when it doesn't fit */
 static int read_photo(TLOBJ *o, TLR *r, int type, TG_PEER *p)
 {

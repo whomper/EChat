@@ -2,7 +2,7 @@
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
  * icons_gem.h - the pictures' GEM side (docs/DESIGN-ICONS.md 3): a small JPEG or PNG decoded to the size shown with
- * common's pic.c, made into the screen's own form (true colour in its format, a palette by its nearest register,
+ * common's pic.c, made into the screen's own form (true color in its format, a palette by its nearest register,
  * written into the planes and given to the VDI's vr_trnfm) and drawn with one vro_cpyfm.
  *
  * The making is a job on a stack of its own (common's coro.h, as the photos' decode is): it gives the machine back
@@ -12,7 +12,7 @@
  */
 #ifndef ICONS_GEM_H
 #define ICONS_GEM_H
-/* the screen: its VDI handle, planes and colours; 1 when pictures can be made for it (more than 4 colours), else 0 */
+/* the screen: its VDI handle, planes and colors; 1 when pictures can be made for it (more than 4 colors), else 0 */
 int icons_gem_init(short vdi, short planes, short ncolors);
 void icons_gem_exit(void);
 /* icons.h's make callback: the bytes d (n of them) made into the screen's form of size x size pixels, the corners cut

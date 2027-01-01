@@ -552,7 +552,7 @@ the FireBee and V4SA, as the family's tests say):
 ## Pictures for chats and servers (27 Dec 2026, branch `icons`)
 
 Designed in `docs/DESIGN-ICONS.md` (DESIGN decision 17) and built; **not released, nothing merged**. A chat row's round
-letter avatar is replaced by the real picture where the screen has room (color, 16 colours or more, the 8 x 16 font, a
+letter avatar is replaced by the real picture where the screen has room (color, 16 colors or more, the 8 x 16 font, a
 68020 or better: Falcon, TT, CT60/63, FireBee); a Discord server's icon shows in the list's title bar. Lazy (one at a
 time, rows in view first, never while typing or with a photo in work), cached in RAM (32) and on disk (`ICONS\` beside
 ECHAT.INF: plain files, said in the guide).

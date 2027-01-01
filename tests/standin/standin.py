@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 AERA | Erez Yaary
-"""standin.py - a stand-in Telegram data centre for EChat's rigs: MTProto 2.0's
+"""standin.py - a stand-in Telegram data center for EChat's rigs: MTProto 2.0's
 server side, on the TCP "intermediate" transport and the HTTP one, so the
 adapter and the window can be tested without an api_id or an account.
 
@@ -421,7 +421,7 @@ def restore_chats():
 
 
 # profile pictures (STANDIN_ICONS=1, the rigs'; off by default so that the speed rig has no lazy work): Ann's and
-# Tom's, and the club group's, each a small generated JPEG (a flat colour and a white disc: no real picture)
+# Tom's, and the club group's, each a small generated JPEG (a flat color and a white disc: no real picture)
 ICONS = [os.environ.get("STANDIN_ICONS") == "1"]
 ICON_PEOPLE = {2001: 9001, 2002: 9002}
 ICON_GROUP = {3001: 9100}       # the club group's id (GROUP[0]) -> its photo id
@@ -431,7 +431,7 @@ _icons = {}
 
 
 def icon_jpeg(photo_id):
-    """the small profile photo (160 x 160) of a photo id: a flat colour, a white disc and a mark that differs per id"""
+    """the small profile photo (160 x 160) of a photo id: a flat color, a white disc and a mark that differs per id"""
     if photo_id not in _icons:
         import io
         from PIL import Image, ImageDraw
@@ -629,7 +629,7 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, file=LOG, flush=True)
 
 
-# ---------------- the data centre ----------------
+# ---------------- the data center ----------------
 
 
 class DC:

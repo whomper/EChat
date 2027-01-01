@@ -3,7 +3,7 @@
 # Copyright (C) 2026 AERA | Erez Yaary
 """TGNET.TOS in Hatari: EChat's Telegram adapter on the Atari, without a
 window, through FAKESTNG (common's tools/machines.py network()) to
-Telegram's TEST data centre, or to a server given: the auth key made in
+Telegram's TEST data center, or to a server given: the auth key made in
 slices on the 68030 (the DH on the DSP where there is one), kept encrypted,
 then a second start with the kept key. Passes when both reach "Online".
 
