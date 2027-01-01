@@ -319,6 +319,10 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   without the fix (`make test-rig-tls-unfixed`) must show "no root certificates" and no chat. `make test-zip` (in `make test`,
   `tests/zipcheck.py`): both release zips hold cacert.pem, the FireBee's tls.ovl is tlsfb.ovl renamed, and the code opens
   cacert.pem and roots.dat.
+  **Rig race on the wrong-code alert (1 Jan 2027):** on Falcon-4:256 with NVDI the rig's Return could arrive before the alert was
+  drawn and be lost, so the alert stayed up until the rig's 60 s wait ran out (3 of 6 runs before, 0 of 3 after a 1.5 s wait
+  before the Return; the alert path is identical in 0.8 and now, so it was the rig, not the program). Seen once, and unrelated:
+  a 0.8 run failed 13 checks in the links and find-dialog scenes (149 ok), and passed in the other two runs.
   Left: a "+" square (Settings does it), the rail's link ring (the status bar has it), voice channels (not listed), the guild
   and the folds kept between starts, the service on show kept between starts, a heading's own keys (Left and Right are on
   the cursor's row), the list's unread bar on a heading.

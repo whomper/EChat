@@ -249,6 +249,7 @@ def enter_code(r):
         l = r.wait(lambda l: l.startswith("ECHAT ask name") or l.startswith("ECHAT alert "), 60)
         if not l or l.startswith("ECHAT ask name"):
             return l
+        time.sleep(1.5)
         r.key(RETURN)
         r.cmd("hatari-event keyup 0x%02x" % RETURN)
         if not r.wait(lambda l: l.startswith("ECHAT ask code"), 60):
@@ -315,6 +316,7 @@ def run(work, spec, transport):
         r.type("11111")
         r.key(RETURN)
         r.expect(r.wait(lambda l: l.startswith("ECHAT alert") and "code" in l, 60), "a wrong code refused")
+        time.sleep(1.5)                             # (rig hardening: let the alert be drawn before Return)
         r.key(RETURN)                               # the alert's OK
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask code"), 60), "asked for the code again")
         r.expect(enter_code(r), "a new account's name asked")
