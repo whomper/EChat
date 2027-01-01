@@ -884,6 +884,12 @@ sign in again.
 - **"ECHAT.PRG is for the ST, TT and Falcon. On the FireBee, install
   EChat's FireBee package."**: EChat was started on a FireBee, which it
   doesn't run on yet.
+- **"No network software (STinG or MiNTnet) is running, so Telegram
+  can't connect. Start it, then switch the service on again."**: shown
+  once per session, with the name of the service you switched on (Discord
+  or Signal say their own name). Start STinG or MiNTnet, then switch the
+  service on again. The status bar says "Offline: no
+  TCP/IP stack" meanwhile.
 - **"EChat crashed last time ... What happened is in CRASH.LOG, next to
   ECHAT.PRG."** with **Show** and **OK**: Show shows the log. Please send
   it in with a report of what you did.

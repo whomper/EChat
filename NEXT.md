@@ -145,6 +145,7 @@ carry the figures say the rest):
 - **Words for the owner to confirm:**
   - No stack (`%s` is the service's name):
     "No network software (STinG|or MiNTnet) is running, so|%s can't connect.|Start it, then switch the|service on again."
+    (The wording is decided, 1 Jan 2027.)
   - TLS.OVL (as before): "EChat needs TLS.OVL 1.28 or later|beside ECHAT.PRG: copy it from|EChat's release."
 - **The check:** `tests/hatari/window/standin_rig.py WORK --nostack Falcon-4`: a machine with no stack (no
   FAKESTNG) and one with no tls.ovl, Telegram and Discord both on; each alert is shown once, not again for the
