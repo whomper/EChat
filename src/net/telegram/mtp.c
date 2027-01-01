@@ -852,7 +852,7 @@ int mtp_open(MTP *m, unsigned char *buf, size_t len, unsigned char **body, size_
 	return mtp_open_step(m, len, body, n) == 1 ? 0 : -1;
 }
 
-/* the server's time learnt (the key exchange's server_time, a
+/* the server's time learned (the key exchange's server_time, a
    bad_msg_notification 16/17's msg_id): the ids from here on by it. The
    ids are made to rise (mtp_msg_id), so those made by a clock that was
    ahead (an Atari's in local time, hours ahead of UTC) would have kept

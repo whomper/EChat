@@ -2740,14 +2740,14 @@ static void draw_ad_row(short li, short y)
 		NF_LINE("ECHAT ad at %d %d\n", (x1 + x2) / 2, y + ch / 2);	/* ("Sponsored": the rigs' click) */
 }
 
-/* the row's ground already filled white with its neighbours' (draw_text):
+/* the row's ground already filled white with its neighbors' (draw_text):
    draw_row doesn't fill it again */
 static short row_filled;
 static short row_hgt;			/* the row's height (draw_text's: a gap's is a few pixels) */
 static unsigned char band_done[SHOWN_MAX], prefill[SHOWN_MAX];
 static short row_msg[SHOWN_MAX];		/* draw_text: each row's bubble's message (bubble_of), once a draw */
 static u16 row_meta_of[SHOWN_MAX];		/* and its row_meta, where row_how worked it out */
-static unsigned char row_meta_known[SHOWN_MAX];	/* draw_text drew the row's part of its bubble with its neighbours':
+static unsigned char row_meta_known[SHOWN_MAX];	/* draw_text drew the row's part of its bubble with its neighbors':
 						   a gap's, 1 the bubble above it, 2 the one below */
 
 /* row r of the chat (line li) at y: from column col on when it only grew,
@@ -3642,7 +3642,7 @@ static short rc_intersect(const short *a, short *b)
 	return x2 > x1 && y2 > y1;
 }
 
-/* redraw the parts in mask that intersect area, honouring the rect list */
+/* redraw the parts in mask that intersect area, honoring the rect list */
 static short tip_covers(short x, short y, short w, short h);
 static void hide_tip(void);
 
@@ -3957,7 +3957,7 @@ static char dm_fold[ECHAT_SLOTS];	/* a service's direct messages folded */
 static char gfold[MAXGD];		/* a guild's channels without a category folded */
 
 /* a row the list doesn't show now: another service's; in a service with servers another guild's,
-   or one of a folded group (direct messages, a category, a guild's uncategorised) */
+   or one of a folded group (direct messages, a category, a guild's uncategorized) */
 static short hidden_row(const ITEM *a)
 {
 	if (a->svc != act_svc)
@@ -4013,7 +4013,7 @@ static short items_grow(short n)
 
 /* the rows in order, the rows shown first and their headings among them (DESIGN 15): the old
    headings taken out, the rows sorted, and for the active service with servers a heading made for
-   each group of its rows (direct messages, a guild's uncategorised, each category: its name, its
+   each group of its rows (direct messages, a guild's uncategorized, each category: its name, its
    unread count) and put in its place by one pass from the end. nvis rows are the list's */
 static void order_items(void)
 {
@@ -11606,7 +11606,7 @@ int app_main(void)
 	theme_exit();
 	if (ph_pal_made) {
 		if (ph_ovl >= 0)
-			pic_ovl_near_save(&ph_pal, ph_near, ph_key);	/* its table, if it learnt more */
+			pic_ovl_near_save(&ph_pal, ph_near, ph_key);	/* its table, if it learned more */
 		pic_ovl_unload();
 		pic_pal_free(&ph_pal);
 	}

@@ -200,7 +200,7 @@ again."
 - "Moving to Telegram's data center 4...": the number's account lives in
   another of Telegram's data centers. EChat makes its key there too
   ([Direct connection](#direct-connection)) and asks for the code there.
-- "Not signed in": a sign-in dialog was cancelled. EChat stays connected
+- "Not signed in": a sign-in dialog was canceled. EChat stays connected
   but asks nothing more until you choose **Options > Account...**, which
   shows the phone number's dialog again.
 
@@ -387,7 +387,7 @@ the service's own, as it goes:
 | Moving to Telegram's data center 4... | the account lives at another data center |
 | Checking your password... 12% | two-step verification, worked out here |
 | Signed in | ready: your chats are in the list |
-| Not signed in | a sign-in dialog was cancelled |
+| Not signed in | a sign-in dialog was canceled |
 | Telegram asks for a pause: 42 s | a pause Telegram asked for |
 | Offline: trying again in 4 s | the connection was lost; EChat connects again by itself |
 | Offline | the connection failed or ended (an alert said why) |

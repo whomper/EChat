@@ -569,7 +569,7 @@ Falcon's 640 × 480. ST high is the same, and ST medium is half-height rows.
 │▌ See you at 8     (2)│ Tom                                              ░│
 │ ★ Atari Club   09:58 │ Has anyone got a DSP56001 manual?          09:51 ░│
 │  Tom: Has anyone…    │ Dana                                             ░│
-│  Mum            Tue  │ ↳ Tom: Has anyone got a DSP…                     █│
+│  Mom            Tue  │ ↳ Tom: Has anyone got a DSP…                     █│
 │  [Photo]             │ I scanned mine, here:                      09:53 █│
 │  Eli            Mon  │ ┌───────────────────────┐                        █│
 │  You: thanks!     ✓✓ │ │                       │                        ░│

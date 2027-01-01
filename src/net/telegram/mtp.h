@@ -181,7 +181,7 @@ int mtp_seal_step(MTP *m, size_t bytes);
 void mtp_seal_cancel(MTP *m);
 /* a new msg_id now (for the caller's containers) */
 uint64_t mtp_msg_id(MTP *m);
-/* the server's time minus ours, learnt: the msg_ids from here on by it */
+/* the server's time minus ours, learned: the msg_ids from here on by it */
 void mtp_set_offset(MTP *m, int64_t offset);
 
 /* exposed for the tests */

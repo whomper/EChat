@@ -369,7 +369,7 @@ static void seal_tests(void)
 		mtp_seal(&m, big_a, 20000, 1, &id);
 		mtp_seal_step(&m, 512);
 		mtp_seal_cancel(&m);
-		check(m.ntx == 0 && mtp_seal_step(&m, 512) == 0 && pipe_w == 0, "a cancelled message never sent");
+		check(m.ntx == 0 && mtp_seal_step(&m, 512) == 0 && pipe_w == 0, "a canceled message never sent");
 		/* a new session lets its messages go too */
 		mtp_seal(&m, big_a, 20000, 1, &id);
 		mtp_new_session(&m);
