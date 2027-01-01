@@ -51,9 +51,10 @@ usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
   --world            more to show a window (DESIGN 15's tree): a second category (Announcements, #news)
                      in the guild, a second guild "Retro Lab" (category Bench, #bench) and a direct
                      message pushed 1 s after the IDENTIFY (from falcon_fan, "Hello in a direct message.")
-  prints "discord-standin http PORT" when it listens (PORT 0 = any free port).
-  TLS is not done here; run behind a TLS terminator if a client insists (--tls
-  is reserved for that and refused for now).
+  --tls-cert CERT --tls-key KEY   serve TLS (TLS 1.2, Python's ssl) with that certificate chain and key
+                     instead of plain HTTP: the gateway's URLs say wss:// and the attachments' https:// (the rig
+                     that checks a client's root certificates makes a throwaway CA of its own: tests/hatari/window)
+  prints "discord-standin http PORT" (or "https PORT" with TLS) when it listens (PORT 0 = any free port).
 """
 import argparse
 import base64
@@ -61,6 +62,7 @@ import hashlib
 import json
 import re
 import socket
+import ssl
 import struct
 import sys
 import threading
@@ -70,7 +72,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 TOKEN = "fake-bot-token"
+TLS = False                # served over TLS (--tls-cert): the urls say wss:// and https://
 HOST = "127.0.0.1"          # "host:port" the attachments' urls name: set when the server listens (the urls say @@HOST@@)
+
+WS = "ws"                   # "wss" with TLS
+
+
+def fix_urls(text):
+    """the attachments' urls name this server: @@HOST@@ is its address (and its scheme https with TLS)"""
+    if TLS:
+        text = text.replace("http://@@HOST@@", "https://@@HOST@@")
+    return text.replace("@@HOST@@", HOST)
+
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -370,7 +383,7 @@ class Conn:
         return h + payload
 
     def send_json(self, obj):
-        raw = json.dumps(obj, separators=(",", ":")).replace("@@HOST@@", HOST).encode()
+        raw = fix_urls(json.dumps(obj, separators=(",", ":"))).encode()
         with self.wlock:
             if self.closed:
                 return
@@ -479,7 +492,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def _json(self, code, obj):
-        body = json.dumps(obj).replace("@@HOST@@", HOST).encode()
+        body = fix_urls(json.dumps(obj)).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -543,7 +556,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(404, {"message": "404: Not Found", "code": 0})
         p = re.sub(r"^/api(/v\d+)?", "", p)
         if method == "GET" and p == "/gateway":
-            return self._json(200, {"url": "ws://%s/" % self.headers.get("Host", "127.0.0.1")})
+            return self._json(200, {"url": "%s://%s/" % (WS, self.headers.get("Host", "127.0.0.1"))})
         if not self._auth():
             log("%s auth -> 401" % method)
             return
@@ -706,7 +719,7 @@ class H(BaseHTTPRequestHandler):
             STATE.sessions[sid] = s
         s.conn = c
         s.event("READY", {"v": 10, "user": BOT, "guilds": [{"id": g["id"], "unavailable": True} for g in STATE.guilds()],
-                          "session_id": sid, "resume_gateway_url": "ws://%s/" % self.headers.get("Host", "127.0.0.1"),
+                          "session_id": sid, "resume_gateway_url": "%s://%s/" % (WS, self.headers.get("Host", "127.0.0.1")),
                           "application": {"id": BOT_ID, "flags": 0}, "shard": [0, 1]})
         for g in STATE.guilds():
             s.event("GUILD_CREATE", STATE.guild_create(g["id"]))
@@ -755,6 +768,22 @@ class H(BaseHTTPRequestHandler):
         return s
 
 
+class TLSServer(ThreadingHTTPServer):
+    """the same server, each accepted socket wrapped in TLS (its handshake done in the connection's own thread)"""
+    ctx = None
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        return self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+
+
+def tls_context(cert, key):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2        # the Atari's TLS is 1.2
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
 def make_server(port=0, heartbeat_ms=41250, push_after=None, logfile=None, **more):
     """for the self-test: (server, port); the caller runs serve_forever in a thread"""
     global OPTS, LOGF, STATE
@@ -792,18 +821,24 @@ def main():
     ap.add_argument("--op7-after", type=float)
     ap.add_argument("--resume-invalid", type=int, default=0)
     ap.add_argument("--resume-invalid-true", type=int, default=0)
-    ap.add_argument("--tls", action="store_true", help="reserved: not implemented")
+    ap.add_argument("--tls-cert")
+    ap.add_argument("--tls-key")
     OPTS = ap.parse_args()
-    if OPTS.tls:
-        sys.exit("discord_standin: --tls is not implemented (plain HTTP only)")
+    if bool(OPTS.tls_cert) != bool(OPTS.tls_key):
+        sys.exit("discord_standin: --tls-cert and --tls-key go together")
     if OPTS.log:
         LOGF = open(OPTS.log, "a")
     STATE = State()
-    srv = ThreadingHTTPServer(("127.0.0.1", OPTS.port), H)
+    global HOST, TLS, WS
+    if OPTS.tls_cert:
+        TLSServer.ctx = tls_context(OPTS.tls_cert, OPTS.tls_key)
+        srv = TLSServer(("127.0.0.1", OPTS.port), H)
+        TLS, WS = True, "wss"
+    else:
+        srv = ThreadingHTTPServer(("127.0.0.1", OPTS.port), H)
     srv.daemon_threads = True
-    global HOST
     HOST = "127.0.0.1:%d" % srv.server_address[1]
-    print("discord-standin http %d" % srv.server_address[1], flush=True)
+    print("discord-standin %s %d" % ("https" if TLS else "http", srv.server_address[1]), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

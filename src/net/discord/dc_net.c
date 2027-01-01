@@ -1280,12 +1280,15 @@ static void configure(ECN *n)
 {
 	const char *srv = n->h->setting ? n->h->setting("server") : 0;
 	if (srv && srv[0]) {
-		/* a stand-in (the rigs'): REST and the gateway on one address, plain */
-		split_addr(srv, n->rest.host, sizeof n->rest.host, &n->rest.port, 80);
-		n->rest.tls = 0;
+		/* a stand-in (the rigs'): REST and the gateway on one address, plain, or over TLS with
+		   SERVER_TLS=1 (the rig that checks the root certificates: tests/hatari/window) */
+		const char *st = n->h->setting("server_tls");
+		int tls = st && st[0] == '1';
+		split_addr(srv, n->rest.host, sizeof n->rest.host, &n->rest.port, tls ? 443 : 80);
+		n->rest.tls = tls;
 		dc_copy(n->gw_def, (int)sizeof n->gw_def, n->rest.host);
 		n->gw_def_port = n->rest.port;
-		n->gw_def_tls = 0;
+		n->gw_def_tls = tls;
 	} else {
 		snprintf(n->rest.host, sizeof n->rest.host, "discord.com");
 		n->rest.port = 443;

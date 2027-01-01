@@ -76,6 +76,12 @@ lc = $(shell basename $(1) | tr A-Z a-z)
 firebee: atari
 	python3 -I $(COMMON)/tools/mkfirebee.py --chdir atari --elf ../build/atari/echat.elf --outdir ../build/cf/ build/cf/ECHAT.PRG
 FBDIST  := build/cf/ECHAT.PRG $(COMMON)/tlsovl/tlsfb.ovl $(COMMON)/certs/CACERT.PEM binary/ECHAT.HYP binary/ECHAT.REF
+# what `dist` puts in each zip, by the same DIST/FBDIST/ICONS and lc rules (FireBee: tlsfb.ovl as tls.ovl), one
+# "zip/name" or "fb/name" a line: tests/zipcheck.py reads it (`make test-zip`), so it runs without hcp or a build
+zip-list:
+	@$(foreach f,$(DIST),echo zip/$(call lc,$(f));) $(foreach f,$(ICONS),echo zip/icons/$(call lc,$(f));) \
+	$(foreach f,$(patsubst %/tlsfb.ovl,%/tls.ovl,$(FBDIST)),echo fb/$(call lc,$(f));) $(foreach f,$(ICONS),echo fb/icons/$(call lc,$(f));) true
+
 dist: all help firebee
 	rm -rf dist
 	mkdir -p dist/zip/icons dist/fb/icons
@@ -208,7 +214,24 @@ test-log:
 test-discord-standin:
 	python3 -I tests/standin/test_discord_standin.py
 
-test: test-net test-tl test-mtp test-log test-discord-standin test-dc
+# both release zips hold cacert.pem (and the FireBee's tls.ovl is tlsfb.ovl renamed), and the code opens the
+# file names the zips and the guide give: tests/zipcheck.py (no hcp, no build)
+test-zip:
+	python3 -I tests/zipcheck.py
+
+test: test-net test-tl test-mtp test-log test-discord-standin test-dc test-zip
+
+# Discord over TLS in Hatari (needs hatari, Xvfb and the build: `make -C atari` first, so not in `make test`): a
+# throwaway test CA as CACERT.PEM beside ECHATT.PRG, the stand-in serving TLS for fake-discord.test; the service must
+# come online. One rig at a time. Usage: make test-rig-tls [RIGWORK=dir]. `test-rig-tls-unfixed ECHATT_PRG=a build
+# without the fix` is the same case failing as "no root certificates" said (tests/hatari/window/standin_rig.py)
+RIGWORK ?= build/rig
+test-rig-tls: atari
+	python3 tests/hatari/window/standin_rig.py $(RIGWORK) Falcon-4 --discord-tls
+
+test-rig-tls-unfixed:
+	@test -n "$(ECHATT_PRG)" || { echo "ECHATT_PRG=the ECHATT.PRG of a build without the fix"; exit 1; }
+	ECHATT_PRG=$(abspath $(ECHATT_PRG)) python3 tests/hatari/window/standin_rig.py $(RIGWORK) Falcon-4 --discord-tls-unfixed
 
 # the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
 # (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
@@ -226,4 +249,4 @@ clean:
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari firebee itest test test-dc test-discord-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari firebee itest test test-zip zip-list test-rig-tls test-rig-tls-unfixed test-dc test-discord-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE

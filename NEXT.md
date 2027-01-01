@@ -312,6 +312,13 @@ EChat becomes a multi-service client: Telegram and Discord connected at the same
   (both stand-ins, `discord_standin.py --world`: a second server, a second category and a direct message): the rail or its
   lack, Alt+1/2/Tab, the tree, a category folded and opened, a chat opened and a message sent, the picker, and Discord
   switched on and off in Settings with the window going back to Telegram alone.
+  **Discord over TLS, the root certificates (1 Jan 2027):** `standin_rig.py WORK --discord-tls Falcon-4` (`make test-rig-tls`):
+  a throwaway test CA (`tests/standin/mkcerts.py`, valid 2020-2040, fake name `fake-discord.test`, found through a small DNS of
+  the rig's own) as CACERT.PEM beside ECHATT.PRG, `discord_standin.py --tls-cert --tls-key` serving https and wss, the INF's
+  `SERVER_TLS=1`; the service must come online and ROOTS.DAT be made. `--discord-tls-unfixed` with `ECHATT_PRG` a build
+  without the fix (`make test-rig-tls-unfixed`) must show "no root certificates" and no chat. `make test-zip` (in `make test`,
+  `tests/zipcheck.py`): both release zips hold cacert.pem, the FireBee's tls.ovl is tlsfb.ovl renamed, and the code opens
+  cacert.pem and roots.dat.
   Left: a "+" square (Settings does it), the rail's link ring (the status bar has it), voice channels (not listed), the guild
   and the folds kept between starts, the service on show kept between starts, a heading's own keys (Left and Right are on
   the cursor's row), the list's unread bar on a heading.

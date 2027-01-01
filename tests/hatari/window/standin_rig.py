@@ -107,7 +107,9 @@ class Rig:
         self.seen = 0
         os.makedirs(self.hd, exist_ok=True)
         os.makedirs(self.shots, exist_ok=True)
-        shutil.copy(os.path.join(ROOT, "build", "atari", "ECHATT.PRG"), os.path.join(self.hd, "ECHAT.PRG"))
+        # ECHATT_PRG (the environment): another build of the program, e.g. the one without a fix, to see the rig fail
+        shutil.copy(os.environ.get("ECHATT_PRG") or os.path.join(ROOT, "build", "atari", "ECHATT.PRG"),
+                    os.path.join(self.hd, "ECHAT.PRG"))
         if not notls:
             shutil.copy(os.path.join(COMMON, "tlsovl", "tls.ovl"), os.path.join(self.hd, "tls.ovl"))
         # tls060.ovl beside it, as the package has it: tls_ovl.c takes it on a 68060 (_CPU 60, no _CF_, not a
@@ -1389,6 +1391,107 @@ def run_discord_toggle(work, spec, transport):
     return r.ok
 
 
+# ---- Discord over TLS: the root certificates (CACERT.PEM beside the program) checked against a test CA ----
+TLS_HOST = "fake-discord.test"          # the name the certificate carries (a fake: no one owns .test)
+
+
+def dns_standin():
+    """a DNS server of our own on 127.0.0.1 (UDP) that answers TLS_HOST with 127.0.0.1 and nothing else: the
+    Atari's lookups reach it through FAKESTNG's bridge (FAKESTING_DNS); (stop function, "127.0.0.1:port")"""
+    import socket
+    import threading
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    s.settimeout(0.3)
+    run = [True]
+
+    def serve():
+        while run[0]:
+            try:
+                q, a = s.recvfrom(512)
+            except OSError:
+                continue
+            if len(q) < 13:
+                continue
+            i = 12
+            name = []
+            while i < len(q) and q[i]:
+                name.append(q[i + 1:i + 1 + q[i]].decode("ascii", "replace").lower())
+                i += q[i] + 1
+            qtype = struct.unpack(">H", q[i + 1:i + 3])[0] if i + 3 <= len(q) else 0
+            question = q[12:i + 5]
+            ok = ".".join(name) == TLS_HOST
+            head = q[:2] + struct.pack(">HHHHH", 0x8180 if ok else 0x8183, 1, 1 if ok and qtype == 1 else 0, 0, 0)
+            ans = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + bytes([127, 0, 0, 1]) if ok and qtype == 1 else b""
+            s.sendto(head + question + ans, a)
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+
+    def stop():
+        run[0] = False
+        t.join()
+        s.close()
+    return stop, "127.0.0.1:%d" % s.getsockname()[1]
+
+
+def run_discord_tls(work, spec, transport, unfixed=False):
+    """Discord alone, over TLS to the stand-in (https and wss, a certificate of a throwaway test CA for
+    fake-discord.test), the test CA as CACERT.PEM beside the program and the token typed: the service must come
+    online (its chats listed), and ROOTS.DAT, the decoded roots, must then be made beside the program.
+    unfixed (for a build without the fix, ECHATT_PRG): the opposite, ECHAT.LOG says "no root certificates" and
+    no chat is ever listed. Only the fake token, localhost only."""
+    import mkcerts
+    w = os.path.join(work, spec.replace(":", "-") + "-standin-discord-tls")
+    shutil.rmtree(w, ignore_errors=True)
+    os.makedirs(w, exist_ok=True)
+    cacert, cert, key = mkcerts.make(os.path.join(w, "certs"), TLS_HOST)
+    dcp = subprocess.Popen([sys.executable, "-I", DC_STANDIN, "--port", "0", "--world", "--tls-cert", cert, "--tls-key", key,
+                            "--log", os.path.join(w, "discord-standin.log")], stdout=subprocess.PIPE, text=True)
+    dcport = int(dcp.stdout.readline().split()[-1])
+    stop_dns, dns = dns_standin()
+    os.environ["FAKESTING_DNS"] = dns           # the bridge (started by Rig.start) inherits it
+    inf = INF.replace("TELEGRAM=1\r\n", "TELEGRAM=0\r\nDISCORD=1\r\n").split("[TELEGRAM]")[0] + \
+        "[DISCORD]\r\nSERVER=%s:%d\r\nSERVER_TLS=1\r\n" % (TLS_HOST, dcport)
+    r = Rig(w, spec, transport, 0, inf)
+    shutil.copy(cacert, os.path.join(r.hd, "CACERT.PEM"))      # beside ECHAT.PRG, as the release zip has it
+    print("ECHATT on %s: Discord over TLS at %s:%d (%s), the test CA as CACERT.PEM%s" %
+          (r.m.describe(), TLS_HOST, dcport, "no fix: expected to fail" if unfixed else "with the fix", ""))
+    r.start()
+    try:
+        l = r.wait(lambda l: l.startswith("ECHAT ask token"), 300)
+        r.expect(l, "Discord asked for its token")
+        if l:
+            time.sleep(1)
+            r.type(DC_TOKEN)
+            r.key(RETURN)
+            rows = r.wait(lambda l: l.startswith("ECHAT row discord ") and l.endswith(" #hardware"), 90 if unfixed else 240)
+            logp = machines.ci_path(os.path.join(r.hd), "echat.log")
+            log = open(logp, errors="replace").read() if os.path.exists(logp) else ""
+            roots = os.path.exists(machines.ci_path(r.hd, "roots.dat"))
+            noroots = [x for x in log.splitlines() if "no root certificates" in x]
+            print("  ECHAT.LOG: %s" % (noroots[0].strip() if noroots else "no 'no root certificates' line"))
+            print("  roots.dat made: %s" % roots)
+            if unfixed:
+                r.expect(not rows, "no chat listed: the service never came online")
+                r.expect(noroots, "ECHAT.LOG says 'no root certificates'")
+                r.expect(not roots, "no ROOTS.DAT made (the path was never set)")
+            else:
+                r.expect(rows, "Discord came online over TLS: its chats listed (#hardware)")
+                r.expect(not noroots, "ECHAT.LOG has no 'no root certificates'")
+                r.expect(roots, "ROOTS.DAT made beside the program from CACERT.PEM")
+                r.shot("tls-online")
+        r.expect(r.p.poll() is None, "EChat still running")
+    finally:
+        r.stop()
+        dcp.terminate()
+        dcp.wait()
+        stop_dns()
+    for n in r.notes:
+        print("  " + n)
+    return r.ok
+
+
 def run_nostack(work, spec, transport):
     """The two causes that keep a service from starting, each told once in an alert with plain words (and the
     status line): no TCP/IP stack (no FAKESTNG in the machine) with Telegram and Discord both switched on, and
@@ -1482,6 +1585,12 @@ def main():
         specs = [s for s in specs if s != "--nostack"] or ["Falcon-4"]
         bad = [s for s in specs if not run_nostack(sys.argv[1], s, transport)]
         print("window with the stand-ins, no stack or no TLS.OVL: %s" % ("FAIL on " + ", ".join(bad) if bad else "PASS"))
+        sys.exit(1 if bad else 0)
+    if "--discord-tls" in specs or "--discord-tls-unfixed" in specs:   # Discord over TLS: the root certificates' case
+        unfixed = "--discord-tls-unfixed" in specs     # (with ECHATT_PRG = a build without the fix: must fail as told)
+        specs = [s for s in specs if not s.startswith("--discord-tls")] or ["Falcon-4"]
+        bad = [s for s in specs if not run_discord_tls(sys.argv[1], s, transport, unfixed)]
+        print("window with the stand-in, Discord over TLS%s: %s" % (" (no fix)" if unfixed else "", "FAIL on " + ", ".join(bad) if bad else "PASS"))
         sys.exit(1 if bad else 0)
     if "--discord" in specs:        # only DESIGN 15's scenario (Telegram and Discord together): --discord MACHINE...
         specs = [s for s in specs if s != "--discord"] or ["Falcon-4"]
