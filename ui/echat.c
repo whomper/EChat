@@ -563,6 +563,13 @@ static void set_logging(void)
 		snprintf(t, sizeof(t), "AES %04x, appl_getinfo(13) %d %d %d %d, %d planes, %d colors, NVDI %s",
 			 (unsigned)v, a, b, c, d, planes, ncolors, get_cookie(0x4E564449L) ? "yes" : "no");
 		elog(t);
+		/* the machine as the programs see it (a tester's FireBee or Vampire V4SA: which TLS file and which pq copy follow
+		   from these four; no name, no address) */
+		snprintf(t, sizeof(t), "machine _MCH %lx, _CPU %ld, _CF_ %s, 68080 %s, _SND %lx, screen %dx%d",
+			 (unsigned long)get_cookie(0x5F4D4348L), (long)get_cookie(0x5F435055L),
+			 get_cookie(0x5F43465FL) ? "yes" : "no", cpu_is_080() ? "yes" : "no",
+			 (unsigned long)get_cookie(0x5F534E44L), (int)scr_w, (int)scr_h);
+		elog(t);
 	} else
 		conn_logfile[0] = 0;
 }
