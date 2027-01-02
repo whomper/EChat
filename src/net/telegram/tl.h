@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * tl.h - Telegram's TL serialisation for EChat: reading what Telegram sends
+ * tl.h - Telegram's TL serialization for EChat: reading what Telegram sends
  * through the generated tables (tl_gen.c, tools/tlgen.py), writing calls.
  *
  * Everything read is network data: every length, count and flag is checked

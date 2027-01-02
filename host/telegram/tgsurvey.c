@@ -2,7 +2,7 @@
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
  * tgsurvey.c - a read-only look at a real account from the build machine,
- * on Telegram's main data centres, through EChat's adapter (net.h) as the
+ * on Telegram's main data centers, through EChat's adapter (net.h) as the
  * window drives it. It answers questions the design needs from real use
  * (how many of the chat's 'm' photos are progressive JPEGs, their sizes,
  * how long they take) and prints counts and timings only: never a name, a
@@ -175,7 +175,7 @@ static const char *h_setting(const char *name)
 	return "";
 }
 
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, 0, 0 };
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, 0, 0, 0 };
 
 /* ---------------- what is counted ---------------- */
 

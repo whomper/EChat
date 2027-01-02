@@ -40,6 +40,10 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
   A build must leave every tracked file unchanged and shows the version in `VERSION` as it is (there is
   no `-dev` label). Don't
   commit built programs, help files or certificates (`binary/`, `dist/`). Never reuse a number.
+- **Version numbers** (decided 2 Jan 2027; guidelines 1.9): two numbers, X.Y, the second running 0 to 99; no
+  third number. 0.8.1 was released with three and stands (never reuse or delete a number), but it is the
+  last: the next release is 0.9, then 0.10 ... 0.99, then 1.0. A fix release takes the next number and
+  says in one line what it fixes.
 - **Only formal releases leave the build machine.** The owner gets vX.Y releases made by the Release workflow from
   `main`, nothing else: no test builds, no CI artifacts, no builds from a branch.
   Work lands on `main`; to try a fix on real hardware, release it. If a release doesn't work, fix
@@ -103,7 +107,7 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
     of the owner's machines, and no quote of the owner's words (`standards/GITHUB-IDENTITY.md`, Commits: a reported fault
     becomes a case made from scratch; a decision is written as "decided <date>" and what it is)
 - **README:** keep the section order from the template (Highlights, Getting started, How it reaches the
-  servers, Building, Source, Tests, Licence, family footer). Use British English.
+  servers, Building, Source, Tests, License, family footer). Use US English (AERA-Atari guidelines 1.8).
 
 ## EChat
 

@@ -22,6 +22,8 @@ typedef struct {
 	char post;			/* a broadcast channel the account may post in (its creator, an
 					   admin with post_messages) */
 	char name[ECN_NAME];		/* a user's first and last name, a group's title */
+	uint64_t photo;			/* the profile photo's id (0: none): the picture's version */
+	unsigned char pdc;		/* its data center */
 } TG_PEER;
 
 /* a chat-list answer (messages.dialogs or messages.dialogsSlice) once its

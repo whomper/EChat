@@ -30,6 +30,7 @@ typedef struct {
 	int bot;		/* the author is a bot */
 	int type;		/* Discord's message type: 0 and 19 (a reply) are messages, the rest service lines */
 	char reply[DC_SNOW];	/* the message it answers (message_reference), "" none */
+	char avatar[36];	/* the author's avatar hash, "" none (a picture's version) */
 } DC_MX;
 
 /* one message object (a gateway MESSAGE_CREATE's d, an element of a history page) read at j: into *m (its

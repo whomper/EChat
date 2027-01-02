@@ -88,6 +88,10 @@ typedef struct {
 	   read at an offset; -1 when it can't be read. NULL: no files to send */
 	long (*file_size)(const char *path);
 	long (*file_read)(const char *path, long offset, void *buf, long n);
+	/* the screen's pens, as the program shows pictures (a Gateway asked for pens, GATEWAY-PROTOCOL 8.3): n
+	   colors (R G B, 0-255, by hardware register) into rgb, at most max of them; returns n, 0 when there are
+	   none. NULL: the host has none (docs/DESIGN-NOTE-GATEWAY-PALETTE.md) */
+	int (*palette)(unsigned char *rgb, int max);
 } ECN_HOST;
 
 /* ---------------- what comes back ---------------- */
@@ -101,9 +105,11 @@ enum {
 	ECN_EV_DELETED,			/* msg.chat, msg.id */
 	ECN_EV_READ,			/* the other side read up to msg.id in msg.chat */
 	ECN_EV_PHOTO,			/* a photo's bytes came: msg.chat, msg.id, msg.photo_w/h,
-					   data, len (a JPEG); code 1 the big one. data 0: it
-					   couldn't be fetched, and text says why. The core may
-					   keep data past the next poll without a copy: take_data */
+					   data, len (a JPEG, or with ECN_PHOTO_PENS in code the
+					   screen's pens as EWeb's EWPN file); code & ECN_PHOTO_BIG the
+					   big one. data 0: it couldn't be fetched, and text says why.
+					   The core may keep data past the next poll without a copy:
+					   take_data */
 	ECN_EV_WAIT,			/* the network asks for a pause: seconds */
 	ECN_EV_ERROR,			/* text, for an alert; code the network's */
 	ECN_EV_AD,			/* a sponsored message for a channel (Telegram's terms 3.3), to
@@ -122,10 +128,30 @@ enum {
 					   seconds its members, text its description; for none text says why */
 	ECN_EV_FOUND,			/* a result of search(): chat is its row (id, title, flags; a person's flags
 					   have no GROUP or CHANNEL); code 1: one of the account's own chats */
-	ECN_EV_FOUND_END		/* the search is answered: all its results came before this */
+	ECN_EV_FOUND_END,		/* the search is answered: all its results came before this */
+	ECN_EV_ICON			/* a picture's bytes came (get_icon, docs/DESIGN-ICONS.md): code what
+					   (ECN_ICON_...), msg.chat its id, hint its version (the text the row's icon
+					   field carries), data, len (a JPEG or PNG, up to 24 KB; core copies). data 0:
+					   there is none, or it couldn't be fetched (text says why, never shown) */
 };
+enum { ECN_ICON_CHAT = 1, ECN_ICON_SERVER = 2 };
+/* ECN_EV_PHOTO's code, bits */
+enum { ECN_PHOTO_BIG = 1, ECN_PHOTO_PENS = 2 };
 enum { ECN_LINK_CHAT = 1, ECN_LINK_INVITE, ECN_LINK_NONE };
 enum { ECN_PAGE_NEWEST, ECN_PAGE_OLDER, ECN_PAGE_NEWER };
+
+/* ECN_EV_ERROR's codes that a window tells apart without reading the words (a Gateway-linked network's link, DESIGN 16).
+   401 and 423 are the Gateway's own (unlinked on the phone; locked out); the rest are the adapter's, above 900 so that
+   no code the Gateway passes on (HTTP-like, GATEWAY-SIGNAL 6) can meet them. Any other error has its words alone */
+enum {
+	ECN_ERR_UNLINKED = 401, ECN_ERR_LOCKED = 423,
+	ECN_ERR_EXPIRED = 901,		/* the phone was not online for 30 days: the Gateway dropped the device */
+	ECN_ERR_LINK_TIMEOUT = 902,	/* the QR code was not scanned in time */
+	ECN_ERR_LINK_REFUSED = 903,	/* the phone refused the link */
+	ECN_ERR_LINK_LIMIT = 904,	/* the phone has its most linked devices */
+	ECN_ERR_LINK_FAILED = 905,	/* any other reason the link failed */
+	ECN_ERR_NOANSWER = 906		/* the Gateway does not answer */
+};
 
 typedef struct {
 	char id[ECN_ID];
@@ -140,6 +166,11 @@ typedef struct {
 	   and category come in the order the network shows them */
 	char guild[ECN_NAME];
 	char category[ECN_NAME];
+	/* pictures (DESIGN-ICONS.md): the version of this chat's picture (a tag that changes when the picture
+	   does and never otherwise: Telegram's photo id, Discord's avatar hash), "" none; for a row with a guild
+	   the guild's id and the version of its icon. Only compared and hashed by the core */
+	char icon[40];
+	char gid[24], gicon[40];
 } ECN_CHAT;
 /* CHANNEL: a broadcast channel (its posts have no sender of their own);
    READONLY: the account can't write in it (a channel it doesn't run) */
@@ -264,6 +295,10 @@ typedef struct {
 	   for each, then ECN_EV_FOUND_END; a search asked while another is on its way takes its place (the
 	   first's answer is dropped). NULL: the network has none */
 	int (*search)(ECN *n, const char *q);
+	/* a small picture of a chat's person or group (ECN_ICON_CHAT, id its row's) or of a guild (ECN_ICON_SERVER,
+	   id the row's gid): ECN_OK and ECN_EV_ICON follows (data 0 when there is none), or ECN_E_NOTSUP/ECN_E_STATE.
+	   The core asks lazily, one at a time, never faster than the network's rules (icons.c). NULL: none */
+	int (*get_icon)(ECN *n, int what, const char *id);
 } ECN_NET;
 enum { ECN_AD_VIEW = 1, ECN_AD_CLICK = 2 };
 enum { ECN_SET_MUTE = 1, ECN_SET_PIN = 2 };

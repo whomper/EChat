@@ -62,6 +62,7 @@ static char nf_buf[256];
 #include "tooltip.h"
 #include "dlgbuild.h"
 #include "settings.h"
+#include "keepview.h"
 #include "field.h"
 #include "charset.h"
 #include "ctime.h"
@@ -77,6 +78,8 @@ static char nf_buf[256];
 #include "scrfmt.h"
 #include "scrpens.h"
 #include "pic_ovl.h"
+#include "icons.h"
+#include "icons_gem.h"
 #include "dspjpeg.h"
 #include "coro.h"
 /* fontsel.h brings ui/ui.h's names for the shared blocks' drawing calls;
@@ -102,6 +105,8 @@ static char nf_buf[256];
 void tls_ovl_dsp(int ec, int use);
 int tls_ovl_load(char *err, int errlen);
 extern char tls_ovl_path[200];
+extern char tls_roots_cache[200];
+extern char conn_cacert[200];
 extern int tls_tz_minutes;		/* its clock's zone (tls_ovl.c) */
 
 
@@ -149,7 +154,7 @@ static short gdos_fonts = -1;		/* GDOS fonts loaded; -1 not yet */
    the "Hebrew in fonts" setting went in 2.11 (17 Nov 2026; HEBFONT=
    read once and dropped) */
 /* Write a log (Options, LOG= in ECHAT.INF): ECHAT.LOG (set_logging),
-   only when on; off until the user ticks it (the guidelines,
+   only when on; off until the user checks it (the guidelines,
    6.5: no log without its switch; 14 Nov 2026) */
 static short log_on;
 /* how the current font gets Hebrew: */
@@ -177,7 +182,7 @@ static short sb_user;			/* width set by dragging the divider, 0 = auto */
 static short over_divider;		/* mouse is over the divider (MU_M1) */
 static short px, pw;			/* chat pane x / width */
 /* the service rail (DESIGN 15, layout A): a column of the services' squares at the window's left,
-   on colour screens wide enough, while two or more services are on; the list starts at lstx */
+   on color screens wide enough, while two or more services are on; the list starts at lstx */
 #define RAIL_W 46
 static short rail_w, lstx;
 #define rail_y(k) ((short)(wy + 8 + (k) * 42))
@@ -210,10 +215,10 @@ static STATBAR sbar;
 #define MK_HEADER 0x10
 #define MK_BOLD   0x11
 #define MK_GREY   0x12		/* a service line ("Avi joined"), a photo's place */
-#define HEAD_FX   8		/* a date heading with too few colours for grey: underlined */
+#define HEAD_FX   8		/* a date heading with too few colors for gray: underlined */
 #define MK_CODE   0x13		/* a line of a code block, in blue */
 #define MK_INL    0x14		/* starts or ends inline code, in red */
-#define MK_CENTRE 0x15		/* a centred paragraph: a day's heading, a service line */
+#define MK_CENTRE 0x15		/* a centered paragraph: a day's heading, a service line */
 #define MK_ROLE   0x16		/* a message's paragraph: its role ('A' theirs, 'U' yours) follows */
 #define MK_PHOTO  0x17		/* a row of a photo's box: the row's number + 0x20 follows */
 #define MK_GAP    0x18		/* a gap between bubbles: its height in pixels follows (L_GAP) */
@@ -239,7 +244,7 @@ typedef struct {
 #define L_TYPE   0x0f
 #define L_INL    0x20		/* the line starts inside inline code */
 #define L_RTL    0x40		/* line of a right-to-left (Hebrew) paragraph */
-#define L_CENTRE 0x80		/* centred (MK_CENTRE) */
+#define L_CENTRE 0x80		/* centered (MK_CENTRE) */
 
 static LINE *lines;
 static short nlines, maxlines;
@@ -275,6 +280,7 @@ typedef struct {
 					   category (1 up; 0 none), indexes into gdt[] and cat[] */
 	short seq;			/* the order the service gave its rows in (a guild's channels) */
 	short agg;			/* a heading: the unread count of its rows */
+	unsigned long icon;		/* its picture's version, hashed (net.h's ECN_CHAT.icon), 0 none (docs/DESIGN-ICONS.md) */
 } ITEM;
 
 /* the rows, in a block that grows a step at a time as older chats come
@@ -292,12 +298,19 @@ static short nitems, list_top;
    them: items[0..nvis) is the list, the rest are rows not shown now (another
    service's, another guild's, a folded category's) and nitems the whole */
 static short nvis, nheads;
+/* pictures for chats and servers (docs/DESIGN-ICONS.md): the Settings check box (PICTURES= in ECHAT.INF), and whether
+   this screen can show them (icons_gem_init) */
+static short opt_pictures = 1, pic_ok;
+#define pic_show() (pic_ok && opt_pictures && icons_on())
+static void pic_view(void);
 #define MAXGD 24
 #define MAXCAT 96
 static struct {
 	short svc;
 	char name[ECN_NAME];
 	unsigned long used;		/* gd_clock when it was last picked (the picker lists the latest first) */
+	char gid[24];			/* the guild's id and the hash of its icon's version (ECN_CHAT.gid, gicon), for its picture */
+	unsigned long icon;
 } gdt[MAXGD];
 static short ngd;			/* guilds seen: a row's gi is the index + 1 */
 static struct {
@@ -309,6 +322,14 @@ static short ncat;
 static unsigned long gd_clock;
 static short seq_next;
 static short act_svc;			/* the service the list and the pane belong to (the rail's chosen square) */
+static KEEP_VIEW keep;			/* the view kept between starts (keepview.h): ECHAT.INF's LAST_SERVICE, LAST_CHANNEL */
+static short keep_pending;		/* the channel kept is to be found among the rows when they come */
+static short keep_open_due;		/* it came: shown and opened in the next turn that the list is in order */
+static void keep_note_svc(void);
+static void keep_note_chan(short sv, const char *id);
+static void keep_row(short sv, short i);
+static void keep_user(void);
+static void keep_turn(void);
 static char last_chat[ECHAT_SLOTS][ECN_ID];	/* each service's chat last open (kept while another service shows) */
 static short view_top[ECHAT_SLOTS];	/* and its list's top row */
 static short sel_gi[ECHAT_SLOTS];		/* each service's guild shown (gi), 0 until its first row */
@@ -317,7 +338,7 @@ static short lcur = -1;			/* keyboard cursor in the list */
 static short menu_target = -1;		/* item the open popup menu acts on */
 static short list_hold;			/* a press or a menu on the list: its rows don't move */
 static short resort_due;		/* a row changed: the list put in order when nothing holds it */
-static char notice[64];			/* a passing message (in grey, the header's right) */
+static char notice[64];			/* a passing message (in gray, the header's right) */
 static long notice_until;
 static short title_cut;			/* the chat title didn't fit */
 static short title_xr;			/* where the title area ends */
@@ -325,7 +346,7 @@ static char list_title[48] = "Chats";
 static char cur_id[ECN_ID];		/* the open chat: its id */
 static short cur_svc = -1;		/* and its service */
 static short cur_group;			/* a group: senders' names over their runs */
-static short cur_channel, cur_readonly;	/* a channel; one the account can't write in (its reply line greyed) */
+static short cur_channel, cur_readonly;	/* a channel; one the account can't write in (its reply line grayed) */
 static char chat_title[ECN_NAME];
 static char status[96] = "Starting...";
 static short online;
@@ -464,6 +485,36 @@ static struct {
 	char key[SVC_SETS][16], val[SVC_SETS][64];	/* its INF section, as read */
 } svc[NSVC];
 static short nsvc;			/* the services this build has */
+/* a service reached only through the Gateway and linked to a phone by a QR code (Signal: DESIGN 16): no phone
+   number, no "Direct", no DSP; its own words for the link, its pairing secret and its failures */
+static short svc_linked(short i)
+{
+	return !(svc[i].net->caps & ECN_CAP_DIRECT) && (svc[i].net->caps & ECN_CAP_GATEWAY);
+}
+
+/* a setting of service i's INF section ("SERVER"), "" where it has none; set: made or changed (8 at most) */
+static const char *svc_val(short i, const char *key)
+{
+	short k;
+	for (k = 0; k < svc[i].nset; k++)
+		if (!strcmp(svc[i].key[k], key))
+			return svc[i].val[k];
+	return "";
+}
+
+static void svc_set_val(short i, const char *key, const char *v)
+{
+	short k;
+	for (k = 0; k < svc[i].nset && strcmp(svc[i].key[k], key); k++)
+		;
+	if (k == svc[i].nset) {
+		if (k >= SVC_SETS)
+			return;
+		svc[i].nset++;
+		strlcpy_(svc[i].key[k], key, sizeof(svc[i].key[k]));
+	}
+	strlcpy_(svc[i].val[k], v, sizeof(svc[i].val[k]));
+}
 static short last_svc = -1;		/* the one that spoke last (the status line) */
 static long ticks;			/* turns of the event loop */
 static short net_started;		/* net_begin ran (after the first draw) */
@@ -510,8 +561,15 @@ static void set_logging(void)
 		conn_log_start(t);
 		if ((v >= 0x0400 || get_cookie(0x3F414749L)) && !appl_getinfo(13, &a, &b, &c, &d))
 			a = b = c = d = -1;	/* (asked only where it exists: ?AGI or AES 4) */
-		snprintf(t, sizeof(t), "AES %04x, appl_getinfo(13) %d %d %d %d, %d planes, %d colours, NVDI %s",
+		snprintf(t, sizeof(t), "AES %04x, appl_getinfo(13) %d %d %d %d, %d planes, %d colors, NVDI %s",
 			 (unsigned)v, a, b, c, d, planes, ncolors, get_cookie(0x4E564449L) ? "yes" : "no");
+		elog(t);
+		/* the machine as the programs see it (a tester's FireBee or Vampire V4SA: which TLS file and which pq copy follow
+		   from these four; no name, no address) */
+		snprintf(t, sizeof(t), "machine _MCH %lx, _CPU %ld, _CF_ %s, 68080 %s, _SND %lx, screen %dx%d",
+			 (unsigned long)get_cookie(0x5F4D4348L), (long)get_cookie(0x5F435055L),
+			 get_cookie(0x5F43465FL) ? "yes" : "no", cpu_is_080() ? "yes" : "no",
+			 (unsigned long)get_cookie(0x5F534E44L), (int)scr_w, (int)scr_h);
 		elog(t);
 	} else
 		conn_logfile[0] = 0;
@@ -563,10 +621,10 @@ static const MBAR_ITEM m_desk[] = {
 	{ "About EChat...", 0, C_ABOUT },
 	{ 0, 0, 0 }
 };
-/* File (DESIGN 5.2): Send photo... greyed while the open chat's service
+/* File (DESIGN 5.2): Send photo... grayed while the open chat's service
    can't send photos, Save photo as... while no photo is in the viewer;
    Close window and Next window, as EMail's, since the viewer is a second
-   window (MENUS 1.5), Next window greyed while it isn't open
+   window (MENUS 1.5), Next window grayed while it isn't open
    (file_menu_update). Close window on the chat's window quits */
 static const MBAR_ITEM m_file[] = {
 	{ "Send photo...", "^T", C_SENDPH },
@@ -591,7 +649,7 @@ static const MBAR_ITEM m_view[] = {
 	{ 0, 0, 0 }
 };
 /* the Chat menu (DESIGN 5.2) as far as the services do it: Mute and Pin
-   to top ticked as the open chat is, greyed while its service has no
+   to top checked as the open chat is, grayed while its service has no
    set_chat (chat_menu_update) */
 static const MBAR_ITEM m_chat[] = {
 	{ "Reply", "^R", C_REPLY },
@@ -626,7 +684,7 @@ static MBAR mb;
 static short n_on(void);
 
 /* the Service menu (DESIGN 15: the only way to another service on monochrome and small screens,
-   where there is no rail): a line for each service that is on, ticked as it is shown, with its
+   where there is no rail): a line for each service that is on, checked as it is shown, with its
    Alt key; Next service; Add a service... (Settings). Only while two or more are on, between Chat
    and Options, so one service alone has the menu bar 0.7 had */
 static MBAR_ITEM m_svc[ECHAT_SLOTS + 5];
@@ -655,7 +713,7 @@ static void nf_menu_at(int cmd, const char *name)
 		ix + 2 * sys_cw, iy + t[o].ob_height / 2);
 }
 
-/* Write a log's tick in Options, as log_on has it */
+/* Write a log's check mark in Options, as log_on has it */
 static void log_menu(void)
 {
 	short o = mbar_object(&mb, C_LOG);
@@ -724,7 +782,7 @@ static short menu_make(short live)
 	return 0;
 }
 
-/* the Service menu's tick on the service shown */
+/* the Service menu's check mark on the service shown */
 static void svc_menu_tick(void)
 {
 	short i;
@@ -1131,7 +1189,7 @@ static short has_heb(const char *s, short n)
 }
 
 /* Hebrew in a vector font: its own letters by index (NVDI's map mode 0),
- * or the system font's, one centred in each cell; the rest as usual */
+ * or the system font's, one centered in each cell; the rest as usual */
 static void heb_runs(short x, short y, const char *s, short n)
 {
 	short i = 0;
@@ -1171,9 +1229,9 @@ static void heb_runs(short x, short y, const char *s, short n)
    bold the fast way, the plain text ORed a pixel to the right (text_fx);
    other bold the plain text struck again a pixel to the right
    (text_bold_strike); the guidelines' Speed, text */
-/* what was the VDI's light effect (fx 2: greyed, dim, muted) is the
-   family's grey: theme.c's P_DIM where the screen has 16 colours or
-   more; with fewer, the text thinned to a dark grey as ClaudeST's
+/* what was the VDI's light effect (fx 2: grayed, dim, muted) is the
+   family's gray: theme.c's P_DIM where the screen has 16 colors or
+   more; with fewer, the text thinned to a dark gray as ClaudeST's
    (d4edac0d9): drawn, then the VDI's fill pattern 2 over its cells in
    white, transparent. Never the VDI's dotted light text, which is hard
    to read (decided 14 Dec 2026) */
@@ -1216,7 +1274,7 @@ static void text(short x, short y, const char *s, short n, short fx, short color
 	text_n(vh, x, y, s, n);
 	if (fast) {
 		text_fx(vh, x, y, s, n, fx, color);
-		vc_lcol = -1;	/* its underline sets the line's colour */
+		vc_lcol = -1;	/* its underline sets the line's color */
 	} else if (bold)
 		text_bold_strike(vh, x, y, s, n);
 	if (fast || bold)
@@ -1230,14 +1288,14 @@ static void text(short x, short y, const char *s, short n, short fx, short color
    leaves on white. Bold on it as text() puts it (text_fx, where it can:
    the list's names, the chat's title, a bold line). Everywhere else, and
    for any other text, it is text() */
-static short row_grey;			/* draw_row: the row's ground is a bubble's grey, not white */
+static short row_grey;			/* draw_row: the row's ground is a bubble's gray, not white */
 
 /* the cells x..x + w - 1 of row y (ch high) ORed with a bubble's ground
    pen g's planes (vro_cpyfm S_OR_D from a form of them, made once a pen:
    vr_trnfm): black text just written whole by text_plain, its cells'
-   ground white, is then black on the bubble's grey, the same pixels as
-   the grey filled and the text drawn on it transparent, which TOS's VDI
-   draws the slow way (5.1, decided 16 Dec 2026: theirs grey too). Only
+   ground white, is then black on the bubble's gray, the same pixels as
+   the gray filled and the text drawn on it transparent, which TOS's VDI
+   draws the slow way (5.1, decided 16 Dec 2026: theirs gray too). Only
    where pen 1 is every plane set and pen 0 none (the VDI's own order);
    0 where it can't */
 static MFDB gor[2];			/* the forms, for two pens (theirs and yours) */
@@ -1305,10 +1363,10 @@ static short ground_or(short x, short y, short w, short g)
 }
 
 static short row_ground;		/* draw_row: the bubble's ground pen, with row_grey */
-static short bub_pen[2] = { 8, 8 }, bub_ink = 1;	/* the bubbles' grounds and grey (bubble_pens) */
+static short bub_pen[2] = { 8, 8 }, bub_ink = 1;	/* the bubbles' grounds and gray (bubble_pens) */
 static void text_white(short x, short y, const char *s, short n, short fx, short color);
 
-/* a bubble's time, ticks or quoted words in its grey (bub_ink): black ones
+/* a bubble's time, check marks or quoted words in its gray (bub_ink): black ones
    as its words (text_white) */
 static void ink_text(short x, short y, const char *s, short n)
 {
@@ -1380,7 +1438,7 @@ static short text_bidi(short x, short y, const char *s, short n, short fx, short
 	return text_bidi_on(x, y, s, n, fx, color, right, 0);
 }
 
-/* the pens of TOS's standard colours (red 2 to dark grey 9), as the
+/* the pens of TOS's standard colors (red 2 to dark gray 9), as the
  * sixteen system pens hold them now (guideline 5.2): another palette,
  * NVDI's say, can have them elsewhere. Pens above 15 are never read:
  * others' pictures set them, whatever the VDI's table says */
@@ -1411,15 +1469,15 @@ static void pens_init(void)
 	}
 }
 
-/* EChat's own colours (5.1, decided 16 Dec 2026), after the family's six
+/* EChat's own colors (5.1, decided 16 Dec 2026), after the family's six
    (theme.h; the guidelines 5.2): theme_init gives each a pen, with 256
-   colours pens 16 up set to the RGB here (put back at exit and in
+   colors pens 16 up set to the RGB here (put back at exit and in
    crash_quit), with 16 the screen's own pen nearest want16 (a TT's 9 to 14
    are light where a Falcon's are dark). The family's blue (P_SEL) is also
    the unread badge, Send, a reply's quote bar and an avatar; the read
-   ticks' green an avatar too. Pane to ink are for 256 colours only */
+   check marks' green an avatar too. Pane to ink are for 256 colors only */
 enum {
-	P_TICK = P_BASE,	/* the read ticks; an avatar */
+	P_TICK = P_BASE,	/* the read check marks; an avatar */
 	P_AV_RED, P_AV_MAG, P_AV_CYAN, P_AV_OLIVE,	/* the avatars' other four */
 	P_PANE,			/* the chat pane's ground (256) */
 	P_THEIRS, P_YOURS,	/* the bubbles' grounds (256) */
@@ -1441,17 +1499,17 @@ static const THEME_ROLE echat_roles[P_END - P_BASE] = {
 	{ { 333, 333, 333 }, {   0,   0,   0 }, 1, 0 },	/* P_INK: #555555, 5.3:1 on yours */
 };
 
-/* the chat pane's ground: P_PANE with 256 colours, else white (pane_tint) */
+/* the chat pane's ground: P_PANE with 256 colors, else white (pane_tint) */
 static short pane_pen;
 
-/* the bubbles' grounds (5.1): theirs [0] and yours [1], and the grey of
-   their times, ticks and quoted lines. With 16 colours both VDI 8, the
+/* the bubbles' grounds (5.1): theirs [0] and yours [1], and the gray of
+   their times, check marks and quoted lines. With 16 colors both VDI 8, the
    palest there is, and the times black (VDI 9 on it can't be read). With
    256 (decided 16 Dec 2026) theirs white and yours pale green on the pane's
-   pale blue-grey, the times #555555: the theme's pens (above) */
+   pale blue-gray, the times #555555: the theme's pens (above) */
 /* (bub_pen, bub_ink: above, with text_white) */
 
-/* a colour's relative luminance (WCAG's), x 10000, from the VDI's 0..1000:
+/* a color's relative luminance (WCAG's), x 10000, from the VDI's 0..1000:
    a channel's curve at every 100, straight between */
 static long grey_lum(short v)
 {
@@ -1477,13 +1535,13 @@ static short reads_on_white(short p)
 	return (10000L + 500) * 10 >= (pen_lum(p) + 500) * 30;
 }
 
-/* the theme's roles for EChat (after planes): with 16 colours a role that
-   must be read on white (the ticks) or carry white letters (the avatars)
+/* the theme's roles for EChat (after planes): with 16 colors a role that
+   must be read on white (the check marks) or carry white letters (the avatars)
    but whose pen is too light for it (3:1: a Falcon's dark cyan and dark
    yellow are 2.8 and 2.5, a TT's green 1.4) takes black, P_TEXT (the dark
-   grey reads under white letters, but a sender's name in it not on a
-   bubble's grey); the ticks keep their two marks, an avatar its letter
-   (5.2: never colour alone) */
+   gray reads under white letters, but a sender's name in it not on a
+   bubble's gray); the check marks keep their two marks, an avatar its letter
+   (5.2: never color alone) */
 void statbar_colours(short ground, short ink_pen) __attribute__((weak));
 
 static void echat_theme(void)
@@ -1491,7 +1549,7 @@ static void echat_theme(void)
 	short i;
 	theme_init(ncolors >= 16, echat_roles, P_END - P_BASE);
 	/* the status bar blue with white words (decided 16 Dec 2026), where common has statbar_colours
-	   (the patch in the notes; weak, so until then the bar keeps the family's grey) */
+	   (the patch in the notes; weak, so until then the bar keeps the family's gray) */
 	if (statbar_colours)
 		statbar_colours(colour ? pen[P_SEL] : -1, 0);
 	pane_pen = 0;
@@ -1499,7 +1557,7 @@ static void echat_theme(void)
 	bub_ink = 1;
 	if (!colour)
 		return;
-	if (ncolors >= 256 && planes == 8) {	/* (past 8 planes the pens are not set: the 16 colours' look) */
+	if (ncolors >= 256 && planes == 8) {	/* (past 8 planes the pens are not set: the 16 colors' look) */
 		pane_pen = pen[P_PANE];
 		bub_pen[0] = pen[P_THEIRS];
 		bub_pen[1] = pen[P_YOURS];
@@ -1513,16 +1571,16 @@ static void echat_theme(void)
 		pen[P_DAY]);
 }
 
-/* the six colours of the avatars and of a group's senders (5.1): the
-   family's blue and the ticks' green among them */
+/* the six colors of the avatars and of a group's senders (5.1): the
+   family's blue and the check marks' green among them */
 static short av_pen(unsigned short k)
 {
 	static const unsigned char r[6] = { P_AV_RED, P_TICK, P_SEL, P_AV_CYAN, P_AV_MAG, P_AV_OLIVE };
 	return pen[r[k % 6]];
 }
 
-/* the selection bar: the family's one selection colour (theme.c, D42),
-   black in monochrome and four colours (theme's colour is 0 there) */
+/* the selection bar: the family's one selection color (theme.c, D42),
+   black in monochrome and four colors (theme's color is 0 there) */
 static short sel_pen(void)
 {
 	return colour ? pen[P_SEL] : 1;
@@ -1530,16 +1588,16 @@ static short sel_pen(void)
 
 static short accent(void)
 {
-	return ncolors >= 4 ? tos_pen[2] : 1;	/* red where we have colour, else black */
+	return ncolors >= 4 ? tos_pen[2] : 1;	/* red where we have color, else black */
 }
 
-/* code blocks in blue, as on claude.ai; four colours have no blue */
+/* code blocks in blue, as on claude.ai; four colors have no blue */
 static short code_colour(void)
 {
 	return ncolors >= 16 ? tos_pen[4] : ncolors >= 4 ? tos_pen[3] : 1;
 }
 
-/* inline code: red, the standard colours' nearest to claude.ai's
+/* inline code: red, the standard colors' nearest to claude.ai's
    burgundy, or underlined in black and white */
 static short inl_colour(void)
 {
@@ -1587,7 +1645,7 @@ static void blit_mask(unsigned short *m, short w, short h, short x, short y,
    transparent, from a one-bit mask made by the CPU and kept for the next
    of the same size: a VDI call each, as a box is, where the VDI's rounded
    box is a polygon of many. With s (n letters) and on TOS's own screen
-   (text_sys_form), the letters cut out of it, centred: the ground under
+   (text_sys_form), the letters cut out of it, centered: the ground under
    it shows through them (white letters on a white row, the blue's on the
    chosen row), the shape and its words one call; 1 then, else 0 (the
    caller draws the words) */
@@ -1742,13 +1800,13 @@ static void layout(void)
 
 	for (r = 0; r < SHOWN_MAX; r++)		/* the pane moves: all of it drawn */
 		shown[r].off = -1;
-	/* the rail: colour screens of 640 pixels or more, with two services on; none on monochrome and
+	/* the rail: color screens of 640 pixels or more, with two services on; none on monochrome and
 	   small screens, where the Service menu does its work */
 	rail_w = colour && ncolors >= 16 && ww >= 60 * cw && n_on() >= 2 ? RAIL_W : 0;
 	lstx = wx + rail_w;
 	wl = ww - rail_w;		/* the width the list and the chat share */
 
-	/* the list's rows two lines each (DESIGN 5.1); in colour an avatar
+	/* the list's rows two lines each (DESIGN 5.1); in color an avatar
 	   before them (draw_sidebar), the list that much wider */
 	lrow_h = 2 * ch + (ch >= 16 ? 6 : 3);
 	av = colour ? on_byte(lstx + lrow_h, lstx + cw) - on_byte(lstx + cw, lstx) : 0;
@@ -1839,9 +1897,9 @@ static PANEBAR *list_bar(void)
 	return &lbar;
 }
 
-/* grey words (DESIGN 5.1: times, service lines, the muted mark): the
-   family's P_DIM where the screen has 16 colours or more, else thinned
-   to a dark grey (text()'s fx 2) */
+/* gray words (DESIGN 5.1: times, service lines, the muted mark): the
+   family's P_DIM where the screen has 16 colors or more, else thinned
+   to a dark gray (text()'s fx 2) */
 static void grey_text(short x, short y, const char *s, short n)
 {
 	text(x, y, s, n, 2, 1);
@@ -1877,7 +1935,7 @@ static void tri(short x, short y, short down, short pen_)
 	}
 }
 
-/* the list's heading's words: white on the blue in colour, black on white in monochrome */
+/* the list's heading's words: white on the blue in color, black on white in monochrome */
 static void head_text(short x, short y, const char *s_, short n)
 {
 	if (colour)
@@ -1899,8 +1957,27 @@ static const char *list_head(void)
 	return list_title;
 }
 
+/* the list shown has changed (scrolled, put in another order, another service or server): the pictures wanted are
+   asked for again for the rows now in view and the title bar, and the wants that are not repeated are dropped
+   (icons_view), so that a scrolled-past picture is never fetched, and one in view waits its turn however long it is */
+static void pic_view(void)
+{
+	short i, gi;
+	if (!pic_show())
+		return;
+	icons_view();
+	for (i = 0; i < list_rows && list_top + i < nvis; i++) {
+		const ITEM *it = &items[list_top + i];
+		if (!it->heading && it->icon && lrow_h - 12 >= ICON_ROW)
+			icons_get(it->svc, ICON_CHAT, it->id, it->icon, ICON_ROW, i);
+	}
+	gi = act_svc >= 0 && act_svc < nsvc && svc_tree[act_svc] ? sel_gi[act_svc] : 0;
+	if (gi > 0 && gdt[gi - 1].icon && gdt[gi - 1].gid[0])
+		icons_get(act_svc, ICON_SERVER, gdt[gi - 1].gid, gdt[gi - 1].icon, ICON_HEAD, -1);
+}
+
 /* a tree's heading row (a category's or "direct messages"): a triangle, its name in bold, its
-   unread count on a badge while it is folded, on a grey band; y as an item's */
+   unread count on a badge while it is folded, on a gray band; y as an item's */
 static void draw_head_row(const ITEM *it, short x, short y, short lr)
 {
 	short y0 = y - 1, y1 = y + lrow_h - 3, ty = y0 + (y1 - y0 + 1 - ch) / 2, n = (short)strlen(it->label), k;
@@ -1920,7 +1997,7 @@ static void draw_head_row(const ITEM *it, short x, short y, short lr)
    bold and the time at the right, ClaudeST's diamond for a pinned chat
    before it; then the last message, the muted mark (the Atari's bell,
    0x0A) and the unread count. fg 0: the row is chosen, white on the
-   selection's colour; fast, on TOS's own screen in monochrome, black and
+   selection's color; fast, on TOS's own screen in monochrome, black and
    the row turned over after (ClaudeST's way, scr_xor) */
 static void draw_item_words(ITEM *it, short x, short y, short lr, short fg)
 {
@@ -1982,7 +2059,7 @@ second:
 	if (!row_visible(y2, y2 + ch - 1))
 		return;
 	if (it->unread > 0) {
-		/* "(3)", bold; in colour the count alone on a badge (below) */
+		/* "(3)", bold; in color the count alone on a badge (below) */
 		u[0] = '(';
 		strcpy(put_num(u + 1, (u16)(it->unread > 9999 ? 9999 : it->unread)), ")");
 		un = strlen(u);
@@ -2011,7 +2088,7 @@ second:
 	}
 	if (un && colour) {
 		/* the unread count on a round badge (5.1, decided 16 Dec 2026):
-		   white on the family's blue (grey while muted); on the chosen
+		   white on the family's blue (gray while muted); on the chosen
 		   row, the blue's on white */
 		short bx = lr + 1 - bw, ground = !fg ? 0 : it->muted ? pen[P_DIM] : pen[P_SEL];
 		if (!blit_shape(bx, y2, bw, ch, ground, u, un))
@@ -2031,7 +2108,7 @@ static void draw_sidebar(void)
 
 	short i, y;
 	short x = sx, lr = lbar.r.x - 3, lmaxc = (lr + 1 - x) / cw;	/* the rows' right */
-	/* in colour a round avatar before each row (5.1, decided 16 Dec
+	/* in color a round avatar before each row (5.1, decided 16 Dec
 	   2026), its words after it */
 	short ad = lrow_h - 12, ax = lstx + 6, wx0 = colour ? on_byte(lstx + lrow_h, sx) : sx;
 
@@ -2039,7 +2116,7 @@ static void draw_sidebar(void)
 	   blanked first, the bar flashed as it scrolled. What the clip
 	   doesn't touch isn't given to the VDI (a row's redraw: the boxes
 	   beside the bar and the edge's line, each a call of TOS's for
-	   nothing). In colour the heading's row the family's blue (5.1,
+	   nothing). In color the heading's row the family's blue (5.1,
 	   decided 16 Dec 2026), across the bar's column: the same fills */
 	if (colour) {
 		fill_in(lstx, wy, lstx + sb_w - 1, wy + title_h - 1, pen[P_SEL]);
@@ -2053,7 +2130,7 @@ static void draw_sidebar(void)
 		line(lstx + sb_w, wy, lstx + sb_w, status_y - 1, 1);
 
 	/* the list's heading, on the title's row, where ClaudeST has its
-	   brand: white on the blue in colour */
+	   brand: white on the blue in color */
 	if (row_visible(wy, wy + title_h)) {
 		const char *hd = list_head();
 		short n = strlen(hd), right = 0, tw_ = 0;
@@ -2081,7 +2158,20 @@ static void draw_sidebar(void)
 			n = lmaxc - (right ? right / cw + 1 : 0);
 		if (n < 0)
 			n = 0;
-		head_text(x, ty_, hd, n);
+		{
+			/* a server's icon before its name (a service with servers, DESIGN-ICONS.md): 16 pixels in the 3
+			   characters' place; the name is cut that much shorter when it needs the room */
+			const void *gp = 0;
+			short gi = act_svc >= 0 && act_svc < nsvc && svc_tree[act_svc] ? sel_gi[act_svc] : 0;
+			if (gi > 0 && gdt[gi - 1].icon && gdt[gi - 1].gid[0] && title_h >= ICON_HEAD + 2 && lmaxc >= 12 && pic_show())
+				gp = icons_get(act_svc, ICON_SERVER, gdt[gi - 1].gid, gdt[gi - 1].icon, ICON_HEAD, -1);
+			if (gp) {
+				short room = (short)(lmaxc - (right ? right / cw + 1 : 0) - 3);
+				icons_gem_draw(gp, ICON_HEAD, x + (3 * cw - ICON_HEAD) / 2, wy + (title_h - ICON_HEAD) / 2);
+				head_text((short)(x + 3 * cw), ty_, hd, n > room ? (room > 0 ? room : 0) : n);
+			} else
+				head_text(x, ty_, hd, n);
+		}
 		if (tw_)
 			head_text(lbar.r.x - 3 - 8 - tw_ * cw - cw / 2, ty_, rt, tw_);
 		if (right >= 8)
@@ -2127,8 +2217,8 @@ static void draw_sidebar(void)
 					fill(box[0], box[1], box[2], box[3], sel_pen());
 				if (colour && row_visible(y + (lrow_h - ad) / 2 - 2, y + (lrow_h + ad) / 2 - 2)) {
 					/* the avatar: the chat's first letter, white on one
-					   of six colours by its id (the chosen row's white
-					   with a blue letter); never the colour alone, its
+					   of six colors by its id (the chosen row's white
+					   with a blue letter); never the color alone, its
 					   letter tells it (5.2) */
 					const char *c = it->id;
 					unsigned short hsh = 0;
@@ -2142,7 +2232,15 @@ static void draw_sidebar(void)
 					l = *c ? *c : '?';
 					if (l >= 'a' && l <= 'z')
 						l = (char)(l - 'a' + 'A');
-					if (!blit_shape(ax, ay, ad, ad, sel ? 0 : av_pen(hsh), &l, 1))
+					/* the chat's own small picture, where it has one and it is in (DESIGN-ICONS.md): in place of the
+					   letter, the disc's white ring round it on a chosen row; the letter until it is */
+					const void *pic = it->icon && ad >= ICON_ROW && pic_show() ?
+							  icons_get(it->svc, ICON_CHAT, it->id, it->icon, ICON_ROW, i) : 0;
+					if (pic) {
+						if (sel)
+							blit_shape(ax, ay, ad, ad, 0, 0, 0);
+						icons_gem_draw(pic, ICON_ROW, ax + (ad - ICON_ROW) / 2, ay + (ad - ICON_ROW) / 2);
+					} else if (!blit_shape(ax, ay, ad, ad, sel ? 0 : av_pen(hsh), &l, 1))
 						text(ax + (ad - cw) / 2, ay + (ad - ch) / 2, &l, 1, 0, sel ? pen[P_SEL] : 0);
 				}
 				draw_item_words(it, wx0, y, lr, sel ? 0 : 1);
@@ -2152,7 +2250,7 @@ static void draw_sidebar(void)
 				frame(box[0], box[1], box[2], box[3], 1);
 			}
 			/* an unread chat: a bar at its left edge (5.1), the
-			   family's blue (theme's selection colour), black in
+			   family's blue (theme's selection color), black in
 			   monochrome; white over a chosen row */
 			if (it->unread > 0)
 				fill(lstx + 1, y - 1, lstx + 3, y + lrow_h - 3, sel ? 0 : colour ? pen[P_SEL] : 1);
@@ -2184,7 +2282,7 @@ static void draw_sidebar(void)
 }
 
 /* the service rail (DESIGN 15, layout A): a square for each service that is on, its first letter in
-   white on the service's colour (never the colour alone), the active one in a heavy frame, its
+   white on the service's color (never the color alone), the active one in a heavy frame, its
    unread count on a red badge at the square's corner. Drawn under redraw's clip */
 static short sq_pen(short i)
 {
@@ -2192,7 +2290,7 @@ static short sq_pen(short i)
 }
 
 /* the rail's unread count: white on a red box with a black edge, at a square's corner (a round
-   badge's letters are cut out of it, so they'd be the square's colour) */
+   badge's letters are cut out of it, so they'd be the square's color) */
 static void rail_badge(short xr, short y, long n)
 {
 	char u[8];
@@ -2250,7 +2348,7 @@ static void draw_title(void)
 	const char *t = notice[0] ? notice : !cur_id[0] ? 0 : cur_group ? "group" : cur_channel ? "channel" : 0;
 	short tl = t ? strlen(t) : 0;
 
-	/* in colour the family's blue, the words white (5.1, decided 16 Dec
+	/* in color the family's blue, the words white (5.1, decided 16 Dec
 	   2026): as the list's heading */
 	fill(px, wy, px + pw - 1, wy + title_h, colour ? pen[P_SEL] : 0);
 	maxc -= badge;
@@ -2258,9 +2356,17 @@ static void draw_title(void)
 	title_xr = xr - badge * cw;
 	if (n > maxc)
 		n = maxc;
+	/* a passing notice that would not fit beside the title takes the room from it (all of it when under 6
+	   letters would be left): it is there for a few seconds, the chat's name is in the list and its tooltip */
+	if (notice[0] && tl > maxc - n - 1 && tl < maxc) {
+		n = maxc - tl - 1;
+		if (n < 6)
+			n = 0;
+		title_cut = 1;
+	}
 	text_bidi_on(tx, ty0, chat_title, n, 1, colour ? 0 : 1, 0, !colour);
-	/* a passing notice, else "group" or "channel", right-aligned in grey
-	   (in colour white, not bold): whole, or not at all */
+	/* a passing notice, else "group" or "channel", right-aligned in gray
+	   (in color white, not bold): whole, or not at all */
 	if (t && tl <= maxc - n - 1) {
 		if (colour)
 			text(title_xr - (tl + 1) * cw, ty0, t, tl, 0, 0);
@@ -2304,8 +2410,8 @@ static short msg_at(long off)
 
 static int id_cmp(const char *a, const char *b);
 
-/* a message's last line: its time at the right in grey (5.1), and yours
-   ticked: \x08 (the Atari's check mark) sent, two read */
+/* a message's last line: its time at the right in gray (5.1), and yours
+   checked: \x08 (the Atari's check mark) sent, two read */
 static void draw_photo_row(short li, short y);
 static void ph_flush(void);
 static short ph_defer;
@@ -2326,11 +2432,11 @@ static void draw_time(short li, short y)
 	}
 	n = strlen(t);
 	if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16 && read && colour) {
-		/* read: the two ticks green (5.1, decided 16 Dec 2026), the
-		   time in the bubble's grey; sent's one tick as the time */
+		/* read: the two check marks green (5.1, decided 16 Dec 2026), the
+		   time in the bubble's gray; sent's one check mark as the time */
 		ink_text(msgs[m].bx2 - 7 - n * cw, y, t, n - 2);
 		text(msgs[m].bx2 - 7 - 2 * cw, y, t + n - 2, 2, 0, pen[P_TICK]);
-	} else if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16)	/* in its bubble, at the bottom right, its grey (bub_ink) */
+	} else if (msgs[m].bx2 > msgs[m].bx1 && ncolors >= 16)	/* in its bubble, at the bottom right, its gray (bub_ink) */
 		ink_text(msgs[m].bx2 - 7 - n * cw, y, t, n);
 	else if (msgs[m].bx2 > msgs[m].bx1)
 		grey_text(msgs[m].bx2 - 7 - n * cw, y, t, n);
@@ -2340,7 +2446,7 @@ static void draw_time(short li, short y)
 
 /* what a row shows beyond its text (draw_text's diff): whose message it
    is (a photo's box is the same text for every photo), and on its last
-   line the time and the ticks draw_time draws; 0 for a row of no message */
+   line the time and the check marks draw_time draws; 0 for a row of no message */
 static u16 row_meta(short li)
 {
 	short m;
@@ -2370,7 +2476,7 @@ static u16 row_meta(short li)
 	return h ? h : 1;
 }
 
-/* a group's sender's colour (5.1): one of six by the name, the same name
+/* a group's sender's color (5.1): one of six by the name, the same name
    always the same; black where there are too few (and underlined) */
 static short sender_pen(const char *name, short n)
 {
@@ -2384,18 +2490,18 @@ static short sender_pen(const char *name, short n)
 
 /* a message's bubble (5.1, decided 15 and 16 Dec 2026), the part of it
    between the screen's lines ya and yb, from top to bot (the gaps' lines
-   hold its ends; a text row's are past them). In colour both sides'
-   filled grey with no edge (bub_pen: bubble_ground); with fewer colours
+   hold its ends; a text row's are past them). In color both sides'
+   filled gray with no edge (bub_pen: bubble_ground); with fewer colors
    white with a black edge rounded at its corners, and yours a 2-pixel
    shadow at the right and the bottom. No text is ever drawn over a
    pattern */
 /* a box of a bubble's: black and white as fill() does them (the CPU's
-   on TOS's own screen), a colour by the VDI with its attributes set once a
+   on TOS's own screen), a color by the VDI with its attributes set once a
    band (bubble_band: each fill() set them again, two more traps a box) */
 static short bf_pen;
 static void photo_size(const MSG *m, short *w, short *h);
 /* a photo's box in the band (bubble_band): its ground not filled under the
-   picture, which covers it (yours' grey, 260 pixels a row wasted) */
+   picture, which covers it (yours' gray, 260 pixels a row wasted) */
 static short hole_x1, hole_x2, hole_y1, hole_y2 = -1;
 
 static void bf_box(short x1, short y1, short x2, short y2, short pen)
@@ -2417,7 +2523,7 @@ static void bf_box(short x1, short y1, short x2, short y2, short pen)
 	vr_recfl(vh, p);
 }
 
-/* a bubble in colour (5.1, decided 16 Dec 2026): its ground alone, no
+/* a bubble in color (5.1, decided 16 Dec 2026): its ground alone, no
    edge, from top to bot, a pixel off each end of its first and last rows
    for its corners; around its photo's box (hole_*), which the photo
    covers. The rows ya..yb of it */
@@ -2639,7 +2745,7 @@ static short line_links(short li, short *ca, short *cb, short *nth, long *a, lon
 	return 0;
 }
 
-/* a line's links drawn over its words: underlined, blue where there is colour */
+/* a line's links drawn over its words: underlined, blue where there is color */
 static void draw_links(short li, short x, short y, short fx)
 {
 	short ca, cb, nth = 0;
@@ -2686,8 +2792,8 @@ static short link_click(short mx, short my)
 	return 0;
 }
 
-/* a row of the sponsored message's box (5.1): framed, on the light grey
-   of a photo's place (white with fewer colours), its words a column in;
+/* a row of the sponsored message's box (5.1): framed, on the light gray
+   of a photo's place (white with fewer colors), its words a column in;
    the box's first and last rows hold its top and bottom edges */
 static void draw_ad_row(short li, short y)
 {
@@ -2696,7 +2802,7 @@ static void draw_ad_row(short li, short y)
 	short first = li == 0 || lines[li - 1].role != 'S', last = li + 1 >= nlines || lines[li + 1].role != 'S';
 	short y1 = first ? y + ch / 2 : y, y2 = last ? y + ch / 2 : y + ch - 1, n = l->len, type = l->kind & L_TYPE;
 	if (ncolors >= 16 && y2 - (last ? 1 : 0) >= y1 + (first ? 1 : 0))
-		fill(x1 + 1, y1 + (first ? 1 : 0), x2 - 1, y2 - (last ? 1 : 0), tos_pen[8]);	/* light grey */
+		fill(x1 + 1, y1 + (first ? 1 : 0), x2 - 1, y2 - (last ? 1 : 0), tos_pen[8]);	/* light gray */
 	line(x1, y1, x1, y2, 1);
 	line(x2, y1, x2, y2, 1);
 	if (first)
@@ -2741,14 +2847,14 @@ static void draw_ad_row(short li, short y)
 		NF_LINE("ECHAT ad at %d %d\n", (x1 + x2) / 2, y + ch / 2);	/* ("Sponsored": the rigs' click) */
 }
 
-/* the row's ground already filled white with its neighbours' (draw_text):
+/* the row's ground already filled white with its neighbors' (draw_text):
    draw_row doesn't fill it again */
 static short row_filled;
 static short row_hgt;			/* the row's height (draw_text's: a gap's is a few pixels) */
 static unsigned char band_done[SHOWN_MAX], prefill[SHOWN_MAX];
 static short row_msg[SHOWN_MAX];		/* draw_text: each row's bubble's message (bubble_of), once a draw */
 static u16 row_meta_of[SHOWN_MAX];		/* and its row_meta, where row_how worked it out */
-static unsigned char row_meta_known[SHOWN_MAX];	/* draw_text drew the row's part of its bubble with its neighbours':
+static unsigned char row_meta_known[SHOWN_MAX];	/* draw_text drew the row's part of its bubble with its neighbors':
 						   a gap's, 1 the bubble above it, 2 the one below */
 
 /* row r of the chat (line li) at y: from column col on when it only grew,
@@ -2815,7 +2921,7 @@ static void draw_row_in(short r, short li, short y, short col)
 	}
 	if ((l->kind & L_TYPE) == L_HEADER) {
 		/* a group's sender, at the top of their run's first bubble
-		   (5.1): bold, in one of six colours by the name, underlined
+		   (5.1): bold, in one of six colors by the name, underlined
 		   where there are too few */
 		const char *name = tb + l->off + 2;
 		short n = l->len - 2, maxn = m >= 0 ? bub_cols : cols;
@@ -2832,8 +2938,8 @@ static void draw_row_in(short r, short li, short y, short col)
 		return;
 	}
 	if (l->kind & L_CENTRE) {
-		/* a day's heading, a service line: centred, in grey; with 256
-		   colours a day's heading white on a pill (decided 16 Dec 2026) */
+		/* a day's heading, a service line: centered, in gray; with 256
+		   colors a day's heading white on a pill (decided 16 Dec 2026) */
 		short n = l->len > cols ? cols : l->len, x0 = tx + (cols - n) / 2 * cw;
 		if (pane_pen && n > 0 && msg_at(l->off) < 0) {
 			blit_shape(x0 - cw, y, (n + 2) * cw, ch, pen[P_DAY], 0, 0);
@@ -2857,8 +2963,8 @@ static void draw_row_in(short r, short li, short y, short col)
 	if ((l->kind & L_TYPE) == L_GREY && ncolors >= 16 && !bidi_has_rtl(tb + l->off, l->len)) {
 		if (m >= 0 && l->len && tb[l->off] == '\x03') {
 			/* a reply's quoted line in its bubble: the arrow dark
-			   grey, the words in the bubble's grey (black with 16
-			   colours: 5.1, decided 16 Dec 2026) */
+			   gray, the words in the bubble's gray (black with 16
+			   colors: 5.1, decided 16 Dec 2026) */
 			text(x, y, tb + l->off, 1, 0, tos_pen[9]);
 			ink_text(x + cw, y, tb + l->off + 1, l->len - 1);
 		} else if (m >= 0)
@@ -2994,8 +3100,8 @@ static short row_how(short r, short li, short *col, short white)
 
 /* rows a to b - 1 filled white from y1 (the first's top, or above it) to
    the last's bottom, but for each row's part skx1..skx2 (draw_text: your
-   bubble's, its edge and grey drawn over all of it) and the rows white
-   already (a chat's messages come after "Loading...": in 256 colours
+   bubble's, its edge and gray drawn over all of it) and the rows white
+   already (a chat's messages come after "Loading...": in 256 colors
    under NVDI their bubbles' rows were filled white again, 16 ms of a
    stock Falcon's for a chat with a photo); runs of rows alike one fill
    (or two, beside the bubble) */
@@ -3077,14 +3183,14 @@ static void draw_text(short from_row)
 		/* (the system font's rows don't reach into each other, under
 		   NVDI too: a row that showed nothing is white, its ground not
 		   filled again; a chat's messages come after "Loading..." were
-		   60 ms of a stock Falcon's in 256 colours under NVDI with each
+		   60 ms of a stock Falcon's in 256 colors under NVDI with each
 		   row's ground filled) */
 		if (text_diff && whole)
 			how[r] = (unsigned char)row_how(r, li, &how_col[r], plan || cur_font_id == 1);
 	}
 	/* a bubble's rows drawn whole together: its sides and ground once for
 	   them all, not a row at a time (each a few of the VDI's fills: some
-	   40 ms of a stock Falcon's in 16 colours for a chat with a photo); a
+	   40 ms of a stock Falcon's in 16 colors for a chat with a photo); a
 	   bubble drawn whole with both its gaps, at once (bubble_whole). Rows
 	   whose ground isn't filled with the others' (plan) have theirs filled
 	   first, all of them, then the bubbles drawn */
@@ -3126,13 +3232,13 @@ static void draw_text(short from_row)
 		}
 		/* the white under the rows: in plan, one fill for each run of
 		   rows drawn whole; else each bubble's rows' (and their gaps').
-		   Not under your bubble's rows in colour, whose edge and grey
-		   cover them, and its photo's box the hole in the grey (a
+		   Not under your bubble's rows in color, whose edge and gray
+		   cover them, and its photo's box the hole in the gray (a
 		   68030's fills are TOS's, each pixel the blitter's: there it
-		   was filled twice, white then grey). On TOS's own screen a tall
+		   was filled twice, white then gray). On TOS's own screen a tall
 		   one only, four rows or more: a fill more for a short one cost
 		   more than its white (a page of a pen pal's letters, 2 ms more
-		   of a stock Falcon's in 16 colours); NVDI's fills cost their
+		   of a stock Falcon's in 16 colors); NVDI's fills cost their
 		   pixels alone */
 		for (r = 0; r < SHOWN_MAX; r++) {
 			skx2[r] = -1;
@@ -3289,7 +3395,7 @@ static short blit_scroll(short n)
 		moved = orows - k;
 		/* (not the rows at the end that showed nothing, whose places are
 		   drawn anyway: a fill is half a move's time; a photo sent's rows
-		   were 70 ms of a stock Falcon's in 16 colours, its scroll 21) */
+		   were 70 ms of a stock Falcon's in 16 colors, its scroll 21) */
 		if (scroll_diff && orows <= SHOWN_MAX)
 			while (moved > 0 && shown[k + moved - 1].off == -2)
 				moved--;
@@ -3589,9 +3695,9 @@ static void draw_input(void)
 	if (send_y0 < y1)
 		send_y0 = y1;
 	{
-		/* in colour, while there is something to send, the family's
+		/* in color, while there is something to send, the family's
 		   blue with the word white (decided 16 Dec 2026): a box where
-		   the frame was; greyed as ever while there isn't */
+		   the frame was; grayed as ever while there isn't */
 		short can = inlen && cur_id[0] && !cur_readonly, blue = can && colour;
 		if (blue)
 			fill(send_x0, send_y0, send_x1, send_y1, pen[P_SEL]);
@@ -3602,7 +3708,7 @@ static void draw_input(void)
 	}
 	text(tx0, tyy, prompt, pl, cur_id[0] && cur_readonly ? 2 : 1, 1);
 	if (inlen == 0 || (cur_id[0] && cur_readonly)) {
-		/* a channel the account only reads: its words in grey, no cursor */
+		/* a channel the account only reads: its words in gray, no cursor */
 		const char *ph = !cur_id[0] ? "Pick a chat on the left" : cur_readonly ? "Only the channel's admins can post." :
 				 "Write a message...";
 		short n = strlen(ph);
@@ -3643,7 +3749,7 @@ static short rc_intersect(const short *a, short *b)
 	return x2 > x1 && y2 > y1;
 }
 
-/* redraw the parts in mask that intersect area, honouring the rect list */
+/* redraw the parts in mask that intersect area, honoring the rect list */
 static short tip_covers(short x, short y, short w, short h);
 static void hide_tip(void);
 
@@ -3958,7 +4064,7 @@ static char dm_fold[ECHAT_SLOTS];	/* a service's direct messages folded */
 static char gfold[MAXGD];		/* a guild's channels without a category folded */
 
 /* a row the list doesn't show now: another service's; in a service with servers another guild's,
-   or one of a folded group (direct messages, a category, a guild's uncategorised) */
+   or one of a folded group (direct messages, a category, a guild's uncategorized) */
 static short hidden_row(const ITEM *a)
 {
 	if (a->svc != act_svc)
@@ -4014,7 +4120,7 @@ static short items_grow(short n)
 
 /* the rows in order, the rows shown first and their headings among them (DESIGN 15): the old
    headings taken out, the rows sorted, and for the active service with servers a heading made for
-   each group of its rows (direct messages, a guild's uncategorised, each category: its name, its
+   each group of its rows (direct messages, a guild's uncategorized, each category: its name, its
    unread count) and put in its place by one pass from the end. nvis rows are the list's */
 static void order_items(void)
 {
@@ -4184,6 +4290,7 @@ static void resort(void)
 	if (list_top > 0 && list_top >= nvis)
 		list_top = nvis > 0 ? nvis - 1 : 0;
 	say_view();
+	pic_view();
 	resort_due = 0;
 	rs_rows = 1;
 	if (!shown || rs_count < 0 || list_due || (dirty & (D_LIST | D_SIDEBAR | D_WHOLE)) || sb_hidden) {
@@ -4271,6 +4378,8 @@ static short gd_find(short sv, const char *name)
 	gdt[ngd].svc = sv;
 	strlcpy_(gdt[ngd].name, name, sizeof(gdt[ngd].name));
 	gdt[ngd].used = 0;
+	gdt[ngd].gid[0] = 0;
+	gdt[ngd].icon = 0;
 	return (short)++ngd;
 }
 
@@ -4290,7 +4399,7 @@ static short cat_find(short gi, const char *name)
 }
 
 /* the unread count of service sv's chats, as the window's title counts them (muted ones only with
-   Also for muted chats ticked): the rail's badge */
+   Also for muted chats checked): the rail's badge */
 static short svc_unread(short sv)
 {
 	long n = 0;
@@ -4334,6 +4443,10 @@ static void take_chat(short sv, const ECN_CHAT *c)
 		short gl = (short)strlen(c->guild);
 		to_atari(c->guild, gname, sizeof(gname), 0);
 		it->gi = (u8)gd_find(sv, gname);
+		if (it->gi && c->gid[0]) {		/* (a picture of the server: its id, and its icon's version) */
+			strlcpy_(gdt[it->gi - 1].gid, c->gid, sizeof(gdt[0].gid));
+			gdt[it->gi - 1].icon = c->gicon[0] ? icons_hash(c->gicon) : 0;
+		}
 		svc_tree[sv] = 1;
 		if (!sel_gi[sv] && it->gi)
 			sel_gi[sv] = it->gi;
@@ -4355,6 +4468,7 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	it->channel = (c->flags & ECN_CHAT_CHANNEL) != 0;
 	it->readonly = (c->flags & ECN_CHAT_READONLY) != 0;
 	it->sup = (c->flags & ECN_CHAT_SUPER) != 0;
+	it->icon = c->icon[0] ? icons_hash(c->icon) : 0;
 	it->heading = 0;
 	it->changed = 1;
 	NF_LINE("ECHAT row %s %s %d %s\n", svc[sv].net->name, it->id, it->unread, it->label);
@@ -4363,6 +4477,7 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	else if (was >= 0 && it->unread > was)
 		new_msg_notice(i);	/* a new message in it (5.6) */
 	title_count();
+	keep_row(sv, i);
 	if (sv == cur_svc && !strcmp(it->id, cur_id)) {
 		if (strcmp(chat_title, it->label) || cur_group != it->group || cur_channel != it->channel) {
 			strlcpy_(chat_title, it->label, sizeof(chat_title));
@@ -4403,7 +4518,7 @@ static short chat_shown(short i)
 
 /* the window's title with the unread count (5.6): "EChat (3)", the
    messages of the chats that aren't muted (or of all, with Also for muted
-   chats ticked); set only when it changes */
+   chats checked); set only when it changes */
 static void title_count(void)
 {
 	char t[40], *p;
@@ -4448,7 +4563,7 @@ static void title_count(void)
 
 /* a new message in chat i: the bell, and BGEM.NG's notice where it runs,
    once for each chat until it is read; never for the chat on show, nor
-   for a muted one unless Also for muted chats is ticked */
+   for a muted one unless Also for muted chats is checked */
 static void new_msg_notice(short i)
 {
 	ITEM *it = &items[i];
@@ -4522,13 +4637,13 @@ static short find_msg(const char *id)
 
 /* ---- photos in the chat (DESIGN 3.5, 5.1): each in a box of its own
    rows, a one-pixel frame, at most 240 pixels wide (half as high where
-   the pixels are twice as tall: ST medium's 240 x 90); a grey ground until
+   the pixels are twice as tall: ST medium's 240 x 90); a gray ground until
    its bytes come. Asked for (get_photo, the 'm' size) when its box is
    drawn, not for every photo of the history; decoded once at the size
    shown (common's pic.c: TJpgDec at 1/2, 1/4 or 1/8 where it can) and
    made into the screen's own form as the media library's window makes its
    pictures (libgem.c's lp_make: dithered to the pens and blitted a pen at
-   a time, or the true colour screen's format); a cache of 8 (DESIGN's
+   a time, or the true color screen's format); a cache of 8 (DESIGN's
    memory table), let go when the chat is left ---- */
 
 #define PH_N 8
@@ -4543,6 +4658,7 @@ typedef struct {
 	long jlen;
 	long used;
 	short told;			/* its rig line printed */
+	short pens;			/* jpg holds the screen's pens, EWPN (ECN_PHOTO_PENS), not a JPEG */
 } PHOTO;
 static PHOTO photos[PH_N];
 /* the photo viewer's picture (DESIGN 5.3), its id "v:" and the message's */
@@ -4675,7 +4791,7 @@ static short v_win, v_wx, v_ww;	/* (the viewer's: below) */
    its form's rows start that many pixels into their first word, so the
    VDI's copy to the screen moves whole words, no shift (NVDI's copy with
    one was some 50 ms of a stock Falcon's for the viewer's 429 x 321 in 256
-   colours). 0 where the planes aren't the screen's words (true colour);
+   colors). 0 where the planes aren't the screen's words (true color);
    a window moved after shifts again. Not the chat's photos: a word more
    a row of each (their boxes start off the group) left a 4 MB Falcon under
    NVDI too little in one piece for the viewer's 429 x 321 */
@@ -4687,7 +4803,7 @@ static short ph_sx(const char *id, short w)
 }
 
 /* the decoded picture into the photo's form, the screen's own: in true
-   colour each pixel in its format (scrfmt.c, as libgem.c's lp_make); with
+   color each pixel in its format (scrfmt.c, as libgem.c's lp_make); with
    a palette dithered to the screen's registers (scrpens.c) and written
    into the planes, 16 pixels a word, then into the screen's form by the
    VDI (vr_trnfm, once): no pass a pen */
@@ -4713,7 +4829,7 @@ static short ph_make(const char *id, short w, short h, const PIC *p, const unsig
 	e = ph_entry(id);		/* still wanted? */
 	/* with a palette every word of the form is written (vr_trnfm, a band
 	   at a time, the rows' last pixels 0): no clearing first, which was
-	   17 ms of a stock Falcon's for the viewer's 572 x 429 in 256 colours */
+	   17 ms of a stock Falcon's for the viewer's 572 x 429 in 256 colors */
 	if (!e || e->w != w || e->h != h || !(e->form = planes <= 8 ? malloc((size_t)n) : calloc(1, (size_t)n)))
 		return 0;
 	e->wpl = wpl;
@@ -4821,7 +4937,7 @@ static void viewer_take(short sv, const ECN_EVENT *ev);
 static void ph_take(short sv, const ECN_EVENT *ev)
 {
 	PHOTO *e;
-	if (ev->code) {			/* the big one: the viewer's (5.3) */
+	if (ev->code & ECN_PHOTO_BIG) {	/* the big one: the viewer's (5.3) */
 		viewer_take(sv, ev);
 		return;
 	}
@@ -4833,7 +4949,7 @@ static void ph_take(short sv, const ECN_EVENT *ev)
 	if (!ev->data || ev->len <= 0 || !(e->jpg = malloc((size_t)ev->len))) {
 		char why[sizeof(ev->text)];
 		e->st = PH_FAILED;
-		/* why, as a passing notice (DESIGN 5.1's Notices); its box grey,
+		/* why, as a passing notice (DESIGN 5.1's Notices); its box gray,
 		   crossed */
 		to_atari(ev->data ? "Not enough memory for the photo" : ev->text[0] ? ev->text : "The photo didn't come",
 			 why, sizeof(why), 0);
@@ -4844,6 +4960,7 @@ static void ph_take(short sv, const ECN_EVENT *ev)
 	}
 	memcpy(e->jpg, ev->data, (size_t)ev->len);
 	e->jlen = ev->len;
+	e->pens = (ev->code & ECN_PHOTO_PENS) != 0;
 	e->st = PH_GOT;
 }
 
@@ -4892,7 +5009,7 @@ static struct {
 	char id[ECN_ID];
 	unsigned char *jpg;
 	long jlen;
-	short w, h, gen;
+	short w, h, gen, pens;		/* pens: jpg is the screen's pens (EWPN), not a JPEG */
 } ph_in;
 
 /* the photo's decode may hold the DSP (common's dspjpeg.c, its Dsp_Lock)
@@ -4962,12 +5079,12 @@ static void ph_ovl_load(void)
 		set_status(was);
 }
 
-/* the screen's colours by register (common's scrpens.c, EPDF's way): the
+/* the screen's colors by register (common's scrpens.c, EPDF's way): the
    dither's pens are then the registers, written straight into the planes.
    Made once and kept (its table of nearest pens with it: NEAR.DAT through
    PIC.OVL between starts). In turns of their own, no service stepped in
    them (ph_quiet): the registers read (scr_pens, 256 vq_color and their
-   divisions: some 45 ms of a stock Falcon's in 256 colours under NVDI),
+   divisions: some 45 ms of a stock Falcon's in 256 colors under NVDI),
    then the palette made (pic_pal_init: 20 ms); together, after a
    packet's work, they were a 95 ms turn. 1 once made */
 static unsigned long svc_ms;	/* this turn's services' step took (ui_turn) */
@@ -4981,7 +5098,7 @@ static short ph_pal_ready(void)
 		return 1;
 	/* (16 pens or fewer too: the palette's table of nearest pens cleared,
 	   32 KB, and a call sealed by the services in the same turn were
-	   55 ms of a stock Falcon's in 16 colours) */
+	   55 ms of a stock Falcon's in 16 colors) */
 	ph_quiet = 1;	/* (the next turn's step without the services' before it) */
 	if (stage == 0 || svc_ms >= 5) {
 		stage = stage ? stage : 1;	/* (this turn stepped them: nothing more in it) */
@@ -5096,6 +5213,77 @@ static PIC *ph_viewer_decode(short *w, short *h, unsigned char **pens, void **af
 	}
 }
 
+/* EWeb's EWPN pens (what a Gateway made for the palette it was sent, net.h's palette: this screen's) as a byte a pen,
+   w by h: the box exactly (*w, *h: a chat's photo, the pens stretched or squeezed to it by nearest pixel) or, with fit,
+   the pens' own size cut down, its shape kept, to the room (*w, *h) and no bigger (the viewer's); *w and *h are the size
+   made. 0: not pens for this screen (a header that is not EWPN's, more pens than the screen has, too short) or no memory.
+   The pens' bits are 1, 2, 4 or 8 a pixel, a row a whole number of bytes, high bits first (aerapens.c) */
+static unsigned char *ph_ewpn(const unsigned char *d, long n, short *w, short *h, short fit)
+{
+	short sw, sh, bits, rb, tw = *w, th = *h, x, y, sy = 0;
+	long err;
+	unsigned char *out, *o;
+	short *xmap;
+	if (n < 20 || memcmp(d, "EWPN", 4) || d[4] != 1 || planes > 8)
+		return 0;
+	bits = d[5];
+	if ((bits != 1 && bits != 2 && bits != 4 && bits != 8) || d[7] + 1 > (1 << planes))
+		return 0;
+	sw = (short)(d[8] << 8 | d[9]);
+	sh = (short)(d[10] << 8 | d[11]);
+	rb = (short)((sw * bits + 7) / 8);
+	if (sw < 1 || sh < 1 || n < 20 + (long)rb * sh)
+		return 0;
+	if (fit) {			/* no bigger than it is, and its shape kept (ST medium: its pixels are twice as tall) */
+		short eh = sys_ch < 16 ? (short)((sh + 1) / 2) : sh;
+		if (sw <= tw && eh <= th)
+			tw = sw, th = eh;
+		else if ((long)sw * th > (long)eh * tw)
+			th = (short)((long)eh * tw / sw);
+		else
+			tw = (short)((long)sw * th / eh);
+		if (tw < 1 || th < 1)
+			return 0;
+	}
+	out = malloc((size_t)tw * th);
+	xmap = malloc((size_t)tw * sizeof(short));
+	if (!out || !xmap) {
+		free(out);
+		free(xmap);
+		return 0;
+	}
+	err = 0;
+	for (x = 0, sy = 0; x < tw; x++) {		/* the source column of each: no division in the loops */
+		xmap[x] = sy;
+		for (err += sw; err >= tw; err -= tw)
+			sy++;
+	}
+	o = out;
+	err = 0;
+	for (y = 0, sy = 0; y < th; y++) {
+		const unsigned char *r = d + 20 + (long)sy * rb;
+		for (x = 0; x < tw; x++) {
+			short sx = xmap[x];
+			unsigned char v = r[sx * bits >> 3];
+			if (bits == 8)
+				*o++ = v;
+			else
+				*o++ = (unsigned char)((v >> (8 - bits - ((sx * bits) & 7))) & ((1 << bits) - 1));
+		}
+		for (err += sh; err >= th; err -= th)
+			sy++;
+		if ((y & 15) == 15 && pic_poll && !pic_poll()) {
+			free(out);
+			free(xmap);
+			return 0;
+		}
+	}
+	free(xmap);
+	*w = tw;
+	*h = th;
+	return out;
+}
+
 /* the photo decoded, dithered and made into the screen's form, on its
    own stack (ph_work started it). The DSP's dither is PIC.OVL's of the
    whole picture (pic_ovl_dither), its poll every 4 rows a turn's chance;
@@ -5150,7 +5338,19 @@ static void ph_job(void *arg)
 	/* (not when the DSP failed its check or stopped answering before:
 	   the 68030's decode then, and the services go on) */
 	ph_dsp_job = pic_dsp != 0 && strcmp(pic_dsp_state(), "68030");
-	if (ph_in.id[0] == 't' && ph_in.id[1] == ':') {
+	if (ph_in.pens) {
+		/* the Gateway made it for this screen's pens (net.h's palette): no decode and no dither, the pens as they
+		   are, to the box's size (a chat's photo) or no bigger than its window (the viewer's) */
+		pens = ph_ewpn(ph_in.jpg, ph_in.jlen, &w, &h, ph_in.id[0] == 'v');
+		if (pens && ph_in.id[0] == 'v' && (w != v_ph.w || h != v_ph.h)) {
+			v_ph.w = w;
+			v_ph.h = h;
+		}
+		if (!pens)
+			why = PIC_DAMAGED;
+		p = 0;
+		ph_dsp_job = 0;
+	} else if (ph_in.id[0] == 't' && ph_in.id[1] == ':') {
 		/* a thumbnail (DESIGN 3.5): at its own few pixels, then enlarged
 		   smoothly to the box, blurred as it should look */
 		long sw = 0, sh = 0;
@@ -5166,7 +5366,7 @@ static void ph_job(void *arg)
 	} else if (ph_in.id[0] == 'v') {
 		p = ph_viewer_decode(&w, &h, &pens, &after, &why);
 		if (p && (w != v_ph.w || h != v_ph.h)) {
-			v_ph.w = w;	/* (ph_make's check, the viewer's centring) */
+			v_ph.w = w;	/* (ph_make's check, the viewer's centering) */
 			v_ph.h = h;
 		}
 	} else
@@ -5270,6 +5470,8 @@ static void ph_work(void)
 				e = &photos[i];
 	if (!e)
 		return;
+	if (icons_gem_busy())
+		icons_gem_abort();	/* (a picture's job under way is put aside: the chat's photo comes first) */
 	if (!dsp_asked) {
 		dsp_asked = 1;
 		if (dspjpeg_present())
@@ -5308,6 +5510,7 @@ static void ph_work(void)
 	ph_in.w = e->w;
 	ph_in.h = e->h;
 	ph_in.gen = ph_gen;
+	ph_in.pens = e->pens;
 	e->jpg = 0;
 	if (!coro_start(ph_job, 0, ph_stack, PH_STACK)) {
 		e->jpg = ph_in.jpg;	/* (never: one job at a time, and this is it) */
@@ -5361,7 +5564,7 @@ static short v_draw_due;		/* its picture made: drawn in the next turn (viewer_dr
 /* the AES's first WM_REDRAW for the viewer as it opened, all of it drawn
    in the open's own turn since (viewer_open): left, as EMail's
    win_skip_open_redraw. The whole window filled white in a turn of its
-   own was 65 ms of a stock Falcon's in 16 colours with a service's step
+   own was 65 ms of a stock Falcon's in 16 colors with a service's step
    after it, 80 in 256 under NVDI. TOS's AES sends it a turn or two after
    the open: it is left until a key or a click comes (what could show
    something over the viewer) or half a second has gone (ui_turn) */
@@ -5554,6 +5757,7 @@ static void viewer_take(short sv, const ECN_EVENT *ev)
 		memcpy(v_jpg, ev->data, (size_t)ev->len);
 	v_ph.jpg = v_jpg;		/* the job's to read, the viewer's to keep (Save) */
 	v_jlen = v_ph.jlen = ev->len;
+	v_ph.pens = (ev->code & ECN_PHOTO_PENS) != 0;
 	v_ph.st = PH_GOT;
 	file_menu_update();
 	if (v_save_due) {
@@ -5577,7 +5781,7 @@ static void viewer_ready(short ok)
 	ph_quiet = 1;		/* (that turn without the services' step) */
 }
 
-/* the viewer's area (x, y, w, h) drawn: the picture centred on white,
+/* the viewer's area (x, y, w, h) drawn: the picture centered on white,
    until it comes the chat's size of it, or "Loading..." */
 static void viewer_redraw(short ax, short ay, short aw, short ah)
 {
@@ -5620,7 +5824,7 @@ static void viewer_redraw(short ax, short ay, short aw, short ah)
 				short cy2 = y + p->h - 1 < clip[3] ? y + p->h - 1 : clip[3];
 				/* white only around the picture, which covers the rest:
 				   the whole area filled first was 50 ms of a stock
-				   Falcon's in 256 colours under NVDI for the viewer's
+				   Falcon's in 256 colors under NVDI for the viewer's
 				   572 x 429 */
 				if (cx1 > cx2 || cy1 > cy2)
 					fill(clip[0], clip[1], clip[2], clip[3], 0);
@@ -5691,7 +5895,7 @@ static void viewer_redraw_but(const short *a, const short *b)
 /* the picture come: what changes drawn, not the whole window (the white
    round it stays): the picture's box, and where the chat's size of it and
    "Loading..." were. The window drawn whole by the AES's redraw for it
-   filled the white again, 85 ms of a stock Falcon's in 256 colours under
+   filled the white again, 85 ms of a stock Falcon's in 256 colors under
    NVDI, the picture's copy some half of it */
 static void viewer_draw_new(void)
 {
@@ -5853,6 +6057,10 @@ static void viewer_save(void)
 	char name[FP_NAMEW], path[FP_PATH + 16];
 	if (v_win < 0 || !v_msg[0])
 		return;
+	if (v_jpg && v_ph.pens) {	/* what came is pens for this screen, not a picture file */
+		say_notice("Can't save: made for this screen");
+		return;
+	}
 	if (!v_jpg) {
 		if (!v_save_due) {	/* once it has come; the title says so */
 			v_save_due = 1;
@@ -5986,7 +6194,7 @@ static void send_photo_file(void)
 	dirty |= D_INPUT;
 }
 
-/* File's items greyed as they can't be done now */
+/* File's items grayed as they can't be done now */
 static void file_menu_update(void)
 {
 	short o = mbar_object(&mb, C_SENDPH);
@@ -6003,25 +6211,25 @@ static void file_menu_update(void)
 /* a photo's box drawn in one piece rather than a row at a time (each
    row a fill or a copy of its own, each of which waits on a Falcon's
    blitter): draw_photo_row, while draw_text lets it (ph_defer), keeps its
-   sides and its picture's or grey's part pending, the next row of the
+   sides and its picture's or gray's part pending, the next row of the
    same box adds to them, and ph_flush draws them, at draw_text's end or
    before anything else needs them drawn. The same pixels either way */
 static struct {
 	short on;
 	short x, w, y1, y2;		/* the sides: x and x + w + 1, from y1 to y2 */
 	short iy1, iy2;			/* the inside's rows, -1: none yet */
-	PHOTO *p;			/* its picture (top: the picture's first row), else 0: grey */
+	PHOTO *p;			/* its picture (top: the picture's first row), else 0: gray */
 	short top, h, cx1, cx2;
-	short lab;			/* grey: its label (photo_label: 1 loading, 2 not loaded) */
+	short lab;			/* gray: its label (photo_label: 1 loading, 2 not loaded) */
 } ph_pend;
-static short ph_lab;			/* draw_photo_row: the label of the grey it adds (ph_add) */
+static short ph_lab;			/* draw_photo_row: the label of the gray it adds (ph_add) */
 
 /* the words in a photo's box with no picture in it yet (5.1, decided 16
    Dec 2026): "Loading the photo...", or "Loading..." in a narrower box,
    nothing in one narrower still; "Photo not loaded" once it failed or
-   was stopped (lab 2), else nothing. Centred, dark grey on the light
-   grey, black in mono on a white piece of the dots (no text over a
-   pattern). Drawn with the box's grey, where its rows are drawn: only
+   was stopped (lab 2), else nothing. centered, dark gray on the light
+   gray, black in mono on a white piece of the dots (no text over a
+   pattern). Drawn with the box's gray, where its rows are drawn: only
    when the box is drawn */
 static short photo_label(short x, short w, short top, short h, short iy1, short iy2, short lab)
 {
@@ -6074,14 +6282,14 @@ static void ph_flush(void)
 		pxy[7] = ph_pend.iy2;
 		vro_cpyfm(vh, 3, pxy, &src, &dst);	/* S_ONLY */
 	} else if (ncolors >= 16)
-		fill(ph_pend.x + 1, ph_pend.iy1, ph_pend.x + ph_pend.w, ph_pend.iy2, tos_pen[8]);	/* light grey */
+		fill(ph_pend.x + 1, ph_pend.iy1, ph_pend.x + ph_pend.w, ph_pend.iy2, tos_pen[8]);	/* light gray */
 	else {
 		short pxy[4];
 		pxy[0] = ph_pend.x + 1;
 		pxy[1] = ph_pend.iy1;
 		pxy[2] = ph_pend.x + ph_pend.w;
 		pxy[3] = ph_pend.iy2;
-		vsf_interior(vh, 2);	/* a grey of dots */
+		vsf_interior(vh, 2);	/* a gray of dots */
 		vsf_style(vh, 4);
 		vsf_color(vh, 1);
 		vr_recfl(vh, pxy);
@@ -6094,7 +6302,7 @@ static void ph_flush(void)
 }
 
 /* this row's part of the box (sides y1..y2, inside iy1..iy2, -1 none;
-   picture p or grey): added to what is pending where it goes on from it,
+   picture p or gray): added to what is pending where it goes on from it,
    else what is pending drawn first */
 static void ph_add(short x, short w, short y1, short y2, short iy1, short iy2, PHOTO *p, short top, short h,
 		   short cx1, short cx2)
@@ -6127,7 +6335,7 @@ static void ph_add(short x, short w, short y1, short y2, short iy1, short iy2, P
 }
 
 /* a row of a photo's box (line li at y): its frame's part, and the
-   picture's rows there, or the grey ground until it comes. The VDI's
+   picture's rows there, or the gray ground until it comes. The VDI's
    copy isn't clipped: cut to the clip here */
 static void draw_photo_row(short li, short y)
 {
@@ -6172,7 +6380,7 @@ static void draw_photo_row(short li, short y)
 		if ((t = ph_find(tid, 0, 0, 0)) != 0 && (!ph_busy || strcmp(ph_in.id, tid)))
 			ph_drop(t);	/* the photo came: its thumbnail not needed */
 	} else if (p->st != PH_FAILED && msgs[m].thumb) {
-		/* grey until it comes: the thumbnail, enlarged and blurred (3.5) */
+		/* gray until it comes: the thumbnail, enlarged and blurred (3.5) */
 		char tid[ECN_ID + 2];
 		PHOTO *t;
 		tid[0] = 't';
@@ -6256,14 +6464,14 @@ static void draw_photo_row(short li, short y)
 				top + 1 + h / 2);
 		}
 	} else if (ncolors >= 16)
-		fill(x + 1, iy1, x + w, iy2, tos_pen[8]);	/* light grey */
+		fill(x + 1, iy1, x + w, iy2, tos_pen[8]);	/* light gray */
 	else {
 		short pxy[4];
 		pxy[0] = x + 1;
 		pxy[1] = iy1;
 		pxy[2] = x + w;
 		pxy[3] = iy2;
-		vsf_interior(vh, 2);	/* a grey of dots */
+		vsf_interior(vh, 2);	/* a gray of dots */
 		vsf_style(vh, 4);
 		vsf_color(vh, 1);
 		vr_recfl(vh, pxy);
@@ -6510,13 +6718,13 @@ static void bubbles_lay(void)
 }
 
 /* the open chat's text made again from its messages (5.1): a day's
-   heading centred where the day changes, a group's sender over their run,
+   heading centered where the day changes, a group's sender over their run,
    a reply's quoted line, a photo's place, the words; then wrapped. The
    message at the top stays at the top, or the end stays in view */
 static void render_pane(void)
 {
 	short i, k, follow = at_bottom() && !newer_wait, top_m = -1, lastrun = -1, screen_top = top_line - pending_scroll;
-	short was_loading = loading_shown, into = 0, gap = 0, l, prev = 0;	/* prev: 1 a bubble, 2 a centred line */
+	short was_loading = loading_shown, into = 0, gap = 0, l, prev = 0;	/* prev: 1 a bubble, 2 a centered line */
 	char top_id[ECN_ID], mk[3];
 	long lastday = -0x7fffffffL, d;
 
@@ -6540,7 +6748,7 @@ static void render_pane(void)
 			}
 	loading_shown = 0;
 	/* the rows on the screen kept as they are where they show the same
-	   line (its text summed, whose message, its time and ticks: row_meta),
+	   line (its text summed, whose message, its time and check marks: row_meta),
 	   so that a message coming draws only what it changed, not the pane
 	   (85 ms on a Falcon) */
 	forget_shown();
@@ -6598,7 +6806,7 @@ static void render_pane(void)
 			lastrun = -1;
 			prev = 2;
 		}
-		if (m->flags & ECN_MSG_SERVICE) {	/* "Avi joined": centred, grey */
+		if (m->flags & ECN_MSG_SERVICE) {	/* "Avi joined": centered, gray */
 			const char *t = m->text ? m->text : "";
 			gap_para(prev == 1 ? 10 : 4);
 			m->beg = tlen;
@@ -6750,8 +6958,117 @@ static short settings_due;		/* Settings to open at this page + 1, after the turn
 static void settings_open(void);
 static short sd_first;
 static void secret_ready(void);
+static short secret_own;		/* the pairing secret asked for by Settings' button: Cancel leaves the link as it is */
 static void svc_keys_load(short i);
 static const char *svc_keys_file(short i);
+
+/* the link's trouble of a linked service (Signal: DESIGN 16), told from the adapter's events (its codes, ECN_ERR_...
+   in net.h) as the family's alerts, shown after the turn (a dialog may be up: its QR code closes first). All words
+   are proposed, the owner's to confirm (NEXT.md) */
+enum { LA_NONE, LA_UNLINKED, LA_EXPIRED, LA_TIMEOUT, LA_REFUSED, LA_LIMIT, LA_FAILED, LA_NOANSWER, LA_LOCKED, LA_PHONE };
+static short link_due, link_svc = -1, link_days;
+static void svc_drop_chats(short i);
+
+static short link_error(short i, const ECN_EVENT *ev)
+{
+	short k = LA_NONE;
+	switch (ev->code) {
+	case ECN_ERR_UNLINKED:
+		k = LA_UNLINKED;
+		break;
+	case ECN_ERR_EXPIRED:
+		k = LA_EXPIRED;
+		break;
+	case ECN_ERR_LOCKED:
+		k = LA_LOCKED;
+		break;
+	case ECN_ERR_LINK_TIMEOUT:
+		k = LA_TIMEOUT;
+		break;
+	case ECN_ERR_LINK_REFUSED:
+		k = LA_REFUSED;
+		break;
+	case ECN_ERR_LINK_LIMIT:
+		k = LA_LIMIT;
+		break;
+	case ECN_ERR_LINK_FAILED:
+		k = LA_FAILED;
+		break;
+	case ECN_ERR_NOANSWER:
+		k = LA_NOANSWER;
+		break;
+	}
+	if (k == LA_NONE)
+		return 0;
+	if (k == LA_TIMEOUT && qr_off[i]) {	/* a code the user let go (Cancel) running out: not worth an alert */
+		strcpy(svc[i].status, "Not signed in");
+		last_svc = i;
+		status_update();
+		return 1;
+	}
+	if (qr_open == i)
+		qr_end = 1;		/* the code's dialog closes (its idle), then the alert */
+	link_due = k;
+	link_svc = i;
+	return 1;
+}
+
+/* the alert for what link_error found, in the main loop: "Link"/"New code" asks the service for a QR code
+   again, the other button leaves it not signed in (Options > Account... links later) */
+static void link_alert(void)
+{
+	short k = link_due, i = link_svc, r = 2, again = 1;
+	const ECN_NET *n;
+	if (!k || i < 0 || i >= nsvc || !svc[i].acct)
+		return;
+	link_due = 0;
+	n = svc[i].net;
+	NF_LINE("ECHAT link alert %d\n", k);
+	switch (k) {
+	case LA_UNLINKED:
+		r = alert(1, "[2][EChat was unlinked from Signal|(on the phone or by the|Gateway). Link again?][ Link | Not now ]");
+		break;
+	case LA_EXPIRED:
+		r = alert(1, "[2][The phone was not opened for|30 days, so Signal unlinked|EChat. Link again?][ Link | Not now ]");
+		break;
+	case LA_TIMEOUT:
+		r = alert(1, "[2][The code ran out before it was|scanned.|Get a new code?][New code| Cancel ]");
+		break;
+	case LA_REFUSED:
+		r = alert(1, "[2][The phone refused to link|EChat. Get a new code?][New code| Cancel ]");
+		break;
+	case LA_LIMIT:
+		r = alert(1, "[2][The phone has too many linked|devices: remove one in Signal,|Settings > Linked devices.|Then get a new code?][New code| Cancel ]");
+		break;
+	case LA_FAILED:
+		r = alert(1, "[2][Linking to Signal failed.|Get a new code?][New code| Cancel ]");
+		break;
+	case LA_NOANSWER:
+		if (alert(1, "[3][The Gateway does not answer.|Is it running, and is its|address right?][Settings...| OK ]") == 1)
+			settings_due = i + 1;
+		return;
+	case LA_LOCKED:
+		alert(1, "[3][The Gateway has locked this|address out for a while.|Try again in a few minutes.][ OK ]");
+		return;
+	case LA_PHONE:
+		alert(1, "[1][The phone has not been opened|for %d days. Signal will|unlink EChat soon. Open|Signal on the phone.][ OK ]", link_days);
+		return;
+	}
+	if (k == LA_UNLINKED || k == LA_EXPIRED) {	/* the chats are gone with the link */
+		svc[i].signed_in = 0;
+		svc_drop_chats(i);
+		title_count();
+	}
+	if (r == again && svc[i].acct) {
+		qr_off[i] = 0;
+		n->sign_in(svc[i].acct, ECN_ASK_QR, "");
+		return;
+	}
+	qr_off[i] = 1;
+	strcpy(svc[i].status, "Not signed in");
+	last_svc = i;
+	status_update();
+}
 
 /* what a service said happened */
 static void net_event(short i, const ECN_EVENT *ev)
@@ -6761,6 +7078,20 @@ static void net_event(short i, const ECN_EVENT *ev)
 	switch (ev->type) {
 	case ECN_EV_STATUS:		/* its words, the dot green when online */
 		to_atari(ev->text, svc[i].status, sizeof(svc[i].status), 0);
+		if (svc_linked(i)) {
+			/* the Gateway's warning about the phone (H offline, GATEWAY-SIGNAL 4.1) in the family's words:
+			   short on the status line, an alert from 25 days (the device is dropped at 30) */
+			if (!strncmp(svc[i].status, "Phone not seen for ", 19)) {
+				short d = (short)atoi(svc[i].status + 19);
+				snprintf(svc[i].status, sizeof(svc[i].status), "The phone was not opened for %d days", d);
+				if (d >= 25 && !link_due) {
+					link_due = LA_PHONE;
+					link_svc = i;
+					link_days = d;
+				}
+			} else if (!strncmp(svc[i].status, "Phone seen again", 16))
+				strcpy(svc[i].status, svc[i].signed_in ? "Signed in" : "Online");
+		}
 		if (strncmp(svc[i].status, "Checking your password", 22))
 			pw_dismissed[i] = 0;
 		/* the green dot: connected ("Online"), or signed in on top of it;
@@ -6794,6 +7125,8 @@ static void net_event(short i, const ECN_EVENT *ev)
 		if (qr_open < 0 && pw_open < 0)	/* over a dialog: the window under it is drawn after */
 			flush_dirty();
 		NF_LINE("ECHAT alert %s\n", t);
+		if (svc_linked(i) && link_error(i, ev))
+			break;			/* its own alert, after the turn (link_alert) */
 		if (svc_keys_file(i) && !echat_hosts[i].setting("api_id")[0]) {
 			/* sign-in needs the user's own pair (DESIGN 4.6): Settings at
 			   the service's page, opened after this turn (not in its poll) */
@@ -6833,9 +7166,12 @@ static void net_event(short i, const ECN_EVENT *ev)
 		} else {
 			/* asked from the main loop, not from inside the services'
 			   turn (which a press or a dialog may be in) */
+			char lg[64];
 			ask_pending = ev->ask;
 			ask_svc = i;
 			to_atari(ev->hint, ask_hint, sizeof(ask_hint), 0);
+			snprintf(lg, sizeof(lg), "service %s: asks (kind %d)", svc[i].net->name, (int)ev->ask);
+			elog(lg);
 		}
 		break;
 	case ECN_EV_CHAT:
@@ -6845,6 +7181,9 @@ static void net_event(short i, const ECN_EVENT *ev)
 			ev->chat.flags & ECN_CHAT_READONLY ? " readonly" : "");
 		if (i == cur_svc && !strcmp(ev->chat.id, cur_id))
 			chat_menu_update();
+		break;
+	case ECN_EV_ICON:		/* a picture's bytes (or none): the cache's (icons.c) */
+		icons_got(i, ev->code, ev->msg.chat, ev->hint, ev->data, ev->data ? ev->len : 0);
 		break;
 	case ECN_EV_MESSAGE:
 		if (open)
@@ -6914,10 +7253,10 @@ static void net_event(short i, const ECN_EVENT *ev)
 			newer_wait = pane_due ? 2 : 0;
 		}
 		break;
-	case ECN_EV_READ:		/* yours read up to here: two ticks */
+	case ECN_EV_READ:		/* yours read up to here: two check marks */
 		if (open) {
 			strlcpy_(read_upto, ev->msg.id, sizeof(read_upto));
-			text_dirty_row = 0;	/* the rows whose ticks changed (row_meta) */
+			text_dirty_row = 0;	/* the rows whose check marks changed (row_meta) */
 			dirty |= D_TEXT;
 		}
 		break;
@@ -6928,6 +7267,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 	case ECN_EV_WAIT:		/* a pause asked for: its words, for its seconds */
 		to_atari(ev->text, wait_text, sizeof(wait_text), 0);
 		wait_until = tos_ms() + (unsigned long)(ev->seconds > 0 ? ev->seconds : 1) * 1000UL;
+		icons_wait(i, ev->seconds);	/* (no picture is asked of it for that long either) */
 		status_update();
 		break;
 	}
@@ -7180,10 +7520,14 @@ static void qr_dialog(short i, const char *title)
 {
 	static char line1[64];
 	const ECN_NET *n = svc[i].net;
-	short x, y, w, h, r, cancel, phone, rows, cols_ = 52, sc;
+	short x, y, w, h, r, cancel, phone = -1, rows, cols_ = 52, sc, lnk = svc_linked(i);
 	DLGB b;
 	if (qr_encode((const unsigned char *)qr_text, strlen(qr_text), qr_mod, &qr_size))
 		return;
+	if (lnk) {		/* the steps on the phone: two lines of the dialog's own (proposed words) */
+		cols_ = 62;
+		title = "Link EChat to Signal";
+	}
 	/* the box: the largest scale the screen leaves room for, 4 at most */
 	{
 		short room_h = desk_h - 11 * sys_ch, room_w = (cols_ - 4) * sys_cw, ew, eh;
@@ -7201,9 +7545,14 @@ static void qr_dialog(short i, const char *title)
 	snprintf(line1, sizeof(line1), "Scan this with %s on your phone:", n->title);
 	db_begin(&b, cols_, rows + 10);
 	signin_band(&b, cols_, title);
-	db_text(&b, 2, 2, line1);
-	/* the steps on the phone, in the network's words (the question's hint) */
-	db_text(&b, 2, 3, ask_hint);
+	if (lnk) {
+		db_text(&b, 2, 2, "On your phone open Signal, then Settings > Linked devices,");
+		db_text(&b, 2, 3, "choose Link new device and scan this code.");
+	} else {
+		db_text(&b, 2, 2, line1);
+		/* the steps on the phone, in the network's words (the question's hint) */
+		db_text(&b, 2, 3, ask_hint);
+	}
 	qr_area = db_add(&b, G_BOX, 0, 0, 0x00001100L, (cols_ - w) / 2, 5, w, rows);
 	qr_line_left = -1;
 	qr_tree = 0;
@@ -7211,8 +7560,12 @@ static void qr_dialog(short i, const char *title)
 	qr_line_obj = db_text(&b, 2, rows + 7, qr_line);
 	/* DESIGN 5.4's buttons: [ Use the number ] [ Cancel ], the number the
 	   default (Return), Cancel Esc's and Undo's */
-	phone = db_button(&b, cols_ - 30, rows + 7, 16, "Use the number", EXIT | DEFAULT);
-	cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT);
+	if (lnk)
+		cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT | DEFAULT);
+	else {
+		phone = db_button(&b, cols_ - 30, rows + 7, 16, "Use the number", EXIT | DEFAULT);
+		cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT);
+	}
 	/* a corner no one clicks: pressed by qr_idle when the dialog is to close */
 	qr_wake = db_add(&b, G_IBOX, TOUCHEXIT, 0, 0, cols_ - 1, rows + 9, 1, 1);
 	db_end(&b);
@@ -7229,9 +7582,11 @@ static void qr_dialog(short i, const char *title)
 	{
 		short ax, ay;
 		objc_offset(b.tree, qr_area, &ax, &ay);
-		objc_offset(b.tree, phone, &x, &y);
-		NF_LINE("ECHAT qr dialog %d %d %d %d phone %d %d\n", ax, ay, b.tree[qr_area].ob_width,
-			b.tree[qr_area].ob_height, x + b.tree[phone].ob_width / 2, y + b.tree[phone].ob_height / 2);
+		short bt = phone >= 0 ? phone : cancel;
+		objc_offset(b.tree, bt, &x, &y);
+		NF_LINE("ECHAT qr dialog %d %d %d %d %s %d %d\n", ax, ay, b.tree[qr_area].ob_width,
+			b.tree[qr_area].ob_height, phone >= 0 ? "phone" : "cancel", x + b.tree[bt].ob_width / 2,
+			y + b.tree[bt].ob_height / 2);
 	}
 	dlg_idle = qr_idle;
 	for (;;) {
@@ -7500,6 +7855,19 @@ again_phone:
 		break;
 	case ECN_ASK_TOKEN:		/* a bot's or an account's token (Discord's), masked as a password is */
 		snprintf(line2, sizeof(line2), "%s", ask_hint);
+		if (svc_linked(i)) {	/* Signal's: the Gateway's pairing secret (proposed words) */
+			db_begin(&b, 56, 12);
+			signin_band(&b, 56, title);
+			db_text(&b, 2, 2, "The Gateway's pairing secret (shown once");
+			db_text(&b, 2, 3, "when the Gateway was installed):");
+			if (ask_hint[0] && strncmp(ask_hint, "The Gateway's pairing secret", 28))	/* (the first ask's own is said above) */
+				db_text(&b, 2, 5, line2);
+			db_text(&b, 2, 7, "Secret");
+			field = db_framed(&b, db_pass(&b, 9, 7, a, 40, 95));
+			cancel = db_button(&b, 56 - 24, 10, 10, "Cancel", EXIT);
+			ok = db_button(&b, 56 - 12, 10, 10, "Sign in", EXIT | DEFAULT);
+			break;
+		}
 		db_begin(&b, 56, 11);
 		signin_band(&b, 56, title);
 		if ((n->caps & ECN_CAP_ACCOUNTS) && svc[i].kind) {
@@ -7529,6 +7897,19 @@ again_phone:
 		cancel = db_button(&b, 52 - 24, 10, 10, "Cancel", EXIT);
 		ok = db_button(&b, 52 - 12, 10, 10, "Sign up", EXIT | DEFAULT);
 		break;
+	case ECN_ASK_SERVER:		/* Signal: the Gateway's address is Settings' (its page), offered at once */
+		db_free(&b);
+		ask_say[0] = 0;
+		NF_LINE("ECHAT ask server %s\n", n->name);
+		if (alert(1, "[1][%s needs your Gateway's|address: its host, or|host:port (8880 if no port).][Settings...|Cancel]", n->title) == 1)
+			settings_due = i + 1;
+		else {
+			strcpy(svc[i].status, "No Gateway address");
+			last_svc = i;
+			status_update();
+		}
+		NF_LINE("ECHAT asked\n");
+		return;
 	default:			/* a QR code, a user name, a server: not yet */
 		db_free(&b);
 		ask_say[0] = 0;
@@ -7573,6 +7954,8 @@ again_phone:
 	}
 	if (r != ok || !a[0]) {
 		memset(a, 0, sizeof(a));
+		if (secret_own || (ask == ECN_ASK_TOKEN && svc[i].online))
+			return;			/* a new secret not given: the link goes on as it was */
 		strcpy(svc[i].status, "Not signed in");
 		last_svc = i;
 		status_update();
@@ -7687,13 +8070,14 @@ static void net_turn(void)
 	in_turn = 0;
 }
 
-/* TCP/IP, and TLS.OVL's crypto for a Direct service: once, the answer
-   kept (while TLS.OVL is missing every call would search the disk again) */
+/* TCP/IP: asked each time while there is none (the stack may be started
+   after EChat: the question is a cookie and a socket, cheap), then kept.
+   TLS.OVL's crypto for a Direct service: once, the answer kept (while
+   TLS.OVL is missing every call would search the disk again) */
 static short tcp_ok(void)
 {
-	static short done, ok;
-	if (!done) {
-		done = 1;
+	static short ok;
+	if (!ok) {
 		ok = net_init();
 		if (!ok)
 			set_status("Offline: no TCP/IP stack");
@@ -7711,6 +8095,10 @@ static short crypto_ready(void)
 	set_status("Loading TLS.OVL...");
 	flush_dirty();
 	inf_path(tls_ovl_path, sizeof(tls_ovl_path), "tls.ovl");
+	/* the root certificates a TLS connection (Discord's) checks the server against: CACERT.PEM
+	   beside ECHAT.PRG, and ROOTS.DAT, its decoded copy, made there the first time */
+	inf_path(conn_cacert, sizeof(conn_cacert), "cacert.pem");
+	inf_path(tls_roots_cache, sizeof(tls_roots_cache), "roots.dat");
 	err[0] = 0;
 	graf_mouse(BUSYBEE, 0);
 	crypto_ok = tls_ovl_load(err, sizeof(err)) && echat_crypto_ready();
@@ -7720,8 +8108,10 @@ static short crypto_ready(void)
 		flush_dirty();
 		if (err[0] && !strstr(err, "missing"))
 			alert(1, "[3][%s][ OK ]", err);
-		else
+		else {
+			NF_LINE("ECHAT alert TLS.OVL missing\n");
 			alert(1, "[3][EChat needs TLS.OVL 1.28 or later|beside ECHAT.PRG: copy it from|EChat's release.][ OK ]");
+		}
 	}
 	return crypto_ok;
 }
@@ -7762,19 +8152,68 @@ static void svc_keys_load(short i)
 	NF_LINE("ECHAT api %s\n", echat_api_isset(i) ? "set" : "not set");
 }
 
+/* the screen's pens for a Gateway asked for pens (net.h's palette): the registers' colors, by register (common's
+   scrpens.c, as the dither takes them), 0 past 8 planes. rgb has room for 256 */
+static int ui_palette(unsigned char *rgb, int max)
+{
+	if (max < 1 << planes)
+		return 0;
+	return planes <= 8 ? scr_pens(vh, planes, (unsigned char (*)[3])rgb) : 0;
+}
+
+/* what a Gateway is told of this machine in HELLO (GATEWAY-PROTOCOL 3.3, 8.1): its class from the cookies (_MCH: ST,
+   STE, TT, Falcon; a 68060 on a Falcon is a CT60), the pictures it wants (pens on a 68000, which cannot decode a JPEG
+   in any useful time; the 68020 and up decode their own), the pens' count and the biggest picture the screen shows.
+   Set before the INF's own keys, so a line in the INF ([SIGNAL] PICTURE=pens or jpeg) wins */
+static void svc_pictures_set(short i)
+{
+	long mch = get_cookie(0x5F4D4348L) >> 16, cpu = get_cookie(0x5F435055L);	/* '_MCH', '_CPU' */
+	char b[16];
+	echat_set(i, "machine", mch == 0 ? "st" : mch == 1 ? "ste" : mch == 2 ? "tt" : mch == 3 ? (cpu >= 60 ? "ct60" : "falcon") : "other");
+	if (cpu < 20 && planes <= 8) {
+		echat_set(i, "picture", "pens");
+		snprintf(b, sizeof(b), "%d", 1 << planes);
+		echat_set(i, "colors", b);
+	} else
+		echat_set(i, "picture", "jpeg");
+	snprintf(b, sizeof(b), "%dx%d", scr_w, scr_h);
+	echat_set(i, "maxpic", b);
+}
+
 /* service i started: its settings to the host, its account made and
    connected; events follow */
+static short nostack_told;	/* the "no network software" alert is shown once a session */
+
 static void svc_start(short i)
 {
 	short k;
+	char lg[64];
 	if (svc[i].acct || !svc[i].on)
 		return;
-	if (!tcp_ok())
+	snprintf(lg, sizeof(lg), "service %s: starting", svc[i].net->name);
+	elog(lg);
+	if (!tcp_ok()) {
+		snprintf(lg, sizeof(lg), "service %s: no TCP/IP stack", svc[i].net->name);
+		elog(lg);
+		/* in plain words, once a session: the status line alone is easy
+		   to miss, and a service that never starts looks like a fault */
+		if (!nostack_told) {
+			nostack_told = 1;
+			NF_LINE("ECHAT alert no network software for %s\n", svc[i].net->name);
+			alert(1, "[3][No network software (STinG|or MiNTnet) is running, so|%s can't connect.|Start it, then switch the|service on again.][ OK ]",
+			      svc[i].net->title);
+		}
 		return;
-	if ((svc[i].net->caps & ECN_CAP_DIRECT) && !svc[i].gateway && !crypto_ready())
+	}
+	if ((svc[i].net->caps & ECN_CAP_DIRECT) && !svc[i].gateway && !crypto_ready()) {
+		snprintf(lg, sizeof(lg), "service %s: TLS.OVL not loaded", svc[i].net->name);
+		elog(lg);
 		return;
+	}
 	secret_ready();
 	svc_keys_load(i);
+	if (svc[i].net->caps & ECN_CAP_GATEWAY)
+		svc_pictures_set(i);
 	for (k = 0; k < svc[i].nset; k++) {
 		char low[16];
 		short j;
@@ -7795,6 +8234,8 @@ static void svc_start(short i)
 		return;
 	}
 	svc[i].net->start(svc[i].acct);
+	snprintf(lg, sizeof(lg), "service %s: started", svc[i].net->name);
+	elog(lg);
 }
 
 /* service i stopped: its account let go, its chats out of the list */
@@ -7808,6 +8249,7 @@ static void svc_stop(short i)
 		svc[i].acct = 0;
 	}
 	svc[i].online = svc[i].signed_in = 0;
+	icons_drop(i);
 	svc_drop_chats(i);
 }
 
@@ -7838,6 +8280,7 @@ static void svc_drop_chats(short i)
 	order_items();
 	lcur = -1;
 	list_top = 0;
+	icons_view();
 	if (cur_svc == i)
 		close_chat();
 	if (ask_svc == i)
@@ -7984,6 +8427,8 @@ static short inf_setting(const char *l)
 		opt_muted = inf_num(&v) != 0;
 	} else if (inf_key(l, "NOTIFY", &v)) {
 		opt_notify = inf_num(&v) != 0;
+	} else if (inf_key(l, "PICTURES", &v)) {
+		opt_pictures = inf_num(&v) != 0;
 	} else if (inf_key(l, "NATFEATS", &v)) {
 		/* the emulator's console, for the test rigs only (common's
 		   nf.S): written back only when read */
@@ -8000,7 +8445,7 @@ static short inf_setting(const char *l)
 		strlcpy_(tz_name, v, sizeof(tz_name));
 	} else if (inf_key(l, "PHOTO_DIR", &v)) {
 		strlcpy_(send_dir, v, sizeof(send_dir));
-	} else
+	} else if (!kv_line(&keep, l))
 		return 0;
 	return 1;
 }
@@ -8041,7 +8486,7 @@ static short inf_sect_of(const char *l)
 }
 
 static const char *const inf_opts[] = {
-	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS"
+	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS", "PICTURES", "LAST_SERVICE", "LAST_CHANNEL"
 };
 #define INF_OPTS (short)(sizeof(inf_opts) / sizeof(inf_opts[0]))
 
@@ -8059,7 +8504,7 @@ static short inf_name(short sect, short k, char *name)
 	} else {
 		if (k > ((svc[sect - 2].net->caps & ECN_CAP_ACCOUNTS) ? 1 : 0))
 			return 0;
-		strcpy(name, k ? "ACCOUNT" : "DSP");
+		strcpy(name, k ? "ACCOUNT" : svc_linked(sect - 2) ? "SERVER" : "DSP");
 	}
 	return 1;
 }
@@ -8071,6 +8516,13 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 	short add = 1;
 	const char *s = 0;
 	u16 n = 0;
+	if (sect == 0 && k >= 11) {		/* the view kept (keepview.h), after PICTURES */
+		char name[24];
+		const char *kn;
+		short r = kv_value(&keep, (short)(k - 11), name, v, vn, &kn);
+		strlcpy_(note, kn, nn);
+		return r > 0;
+	}
 	if (sect == 1) {
 		snprintf(note, nn, "%s: 1 on, 0 off (Settings > Services)", svc[k].net->title);
 		snprintf(v, vn, "%d", svc[k].on);
@@ -8080,6 +8532,11 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 		strlcpy_(note, "bot: a bot's account; user: your own account (Settings > its page)", nn);
 		strlcpy_(v, svc[sect - 2].kind ? "user" : "bot", vn);
 		return 1;
+	}
+	if (sect >= 2 && svc_linked(sect - 2)) {	/* the Gateway's address */
+		strlcpy_(note, "the Gateway's address: host or host:port, 8880 when no port (Settings > its page)", nn);
+		strlcpy_(v, svc_val(sect - 2, "SERVER"), vn);
+		return v[0] != 0;
 	}
 	if (sect >= 2) {
 		strlcpy_(note, "the DSP for the key exchange: 1 on, 0 off (Settings > its page)", nn);
@@ -8110,13 +8567,14 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 		strlcpy_(v, tz_name, vn);
 		s = "the time zone, as Europe/London; empty = the system's TZ, else UTC";
 		break;
+	case 10: n = opt_pictures; s = "pictures for chats and servers (Settings > Pictures): 1 on, 0 off"; break;
 	default:
 		n = (u16)nf_on;
 		s = "the emulator's console, for the test rigs (1 on)";
 		add = nf_read;
 		break;
 	}
-	if ((k >= 1 && k <= 5) || k == 9)
+	if ((k >= 1 && k <= 5) || k == 9 || k == 10)
 		snprintf(v, vn, "%u", n);	/* a number */
 	strlcpy_(note, s, nn);
 	return add;
@@ -8359,6 +8817,7 @@ static void view_changed(void)
 	rs_count = -1;
 	list_due = rs_bar = 0;
 	say_view();
+	pic_view();
 	dirty |= D_SIDEBAR | D_LIST | D_RAIL | D_TITLE;
 	resort_due = 0;
 	svc_menu_tick();
@@ -8376,6 +8835,7 @@ static void svc_activate(short sv, short reopen)
 	view_top[act_svc] = list_top;
 	act_svc = sv;
 	list_top = view_top[sv];
+	keep_note_svc();
 	NF_LINE("ECHAT service %s\n", svc[sv].net->name);
 	view_changed();
 	if (!reopen)
@@ -8426,6 +8886,7 @@ static short item_reveal(short i)
 		view_top[act_svc] = list_top;
 		act_svc = sv;
 		list_top = view_top[sv];
+		keep_note_svc();
 	}
 	if (svc_tree[sv]) {
 		if (gi) {
@@ -8464,6 +8925,7 @@ static void guild_pick(short gi)
 	if (gi <= 0 || gi > ngd || gi == sel_gi[act_svc])
 		return;
 	sel_gi[act_svc] = gi;
+	keep_user();
 	gdt[gi - 1].used = ++gd_clock;
 	list_top = 0;
 	NF_LINE("ECHAT guild %s\n", gdt[gi - 1].name);
@@ -8560,6 +9022,7 @@ static void open_item_msg(short i, const char *msg)
 	it = &items[i];
 	sv = it->svc;
 	strlcpy_(last_chat[sv], it->id, sizeof(last_chat[sv]));
+	keep_note_chan(sv, it->id);
 	if (reply_id[0])
 		set_reply(-1);
 	free_msgs();
@@ -9186,6 +9649,7 @@ static void list_scrolled(short old)
 	GRECT m;
 	if (n == 0)
 		return;
+	pic_view();
 	lbar.top = list_top;
 	if (rs_bar || list_due) {
 		rs_bar = list_due = 0;	/* (the slider or the rows not yet drawn as they are: the whole list) */
@@ -9297,7 +9761,7 @@ static void chat_set(short i, short what)
 
 /* the right-click menu on a chat (DESIGN 5.2): Open, the double-click's
    action, first; Mark as read; Mute (Unmute) and Pin to top (Unpin),
-   greyed while the service has no set_chat */
+   grayed while the service has no set_chat */
 static void context_menu(short i, short x, short y)
 {
 	static const char *chat_menu[6];
@@ -9316,13 +9780,13 @@ static void context_menu(short i, short x, short y)
 	y1 = y0 + lrow_h;
 	chat_menu[0] = "Open";
 	chat_menu[1] = "Mark as read";
-	/* Mute and Pin to top ticked as the chat is, as the Chat menu has
-	   them (D14); greyed while its service can't, the tick kept
-	   (popup.c's "~\x08": greyed and ticked, as the menu bar shows it) */
+	/* Mute and Pin to top checked as the chat is, as the Chat menu has
+	   them (D14); grayed while its service can't, the check mark kept
+	   (popup.c's "~\x08": grayed and checked, as the menu bar shows it) */
 	chat_menu[2] = items[i].muted ? (can ? "\x08" "Mute" : "~\x08" "Mute") : can ? "Mute" : "~Mute";
 	chat_menu[3] = items[i].pinned ? (can ? "\x08" "Pin to top" : "~\x08" "Pin to top") :
 		       can ? "Pin to top" : "~Pin to top";
-	/* Delete chat..., and Leave... where it is a group or a channel (DESIGN 5.2): greyed while
+	/* Delete chat..., and Leave... where it is a group or a channel (DESIGN 5.2): grayed while
 	   the service can't; a supergroup or channel is left to be deleted */
 	chat_menu[4] = !can_del ? "~Delete chat..." : items[i].channel || items[i].sup ? "Leave and delete..." : "Delete chat...";
 	chat_menu[5] = !can_lv ? "~Leave..." : items[i].channel ? "Leave channel..." : "Leave group...";
@@ -9346,8 +9810,8 @@ static void context_menu(short i, short x, short y)
 		chat_leave(i);
 }
 
-/* the Chat menu's Mute and Pin to top: ticked as the open chat is,
-   greyed without one or while its service has no set_chat */
+/* the Chat menu's Mute and Pin to top: checked as the open chat is,
+   grayed without one or while its service has no set_chat */
 static void chat_menu_update(void)
 {
 	short i = cur_id[0] ? find_item(cur_svc, cur_id) : -1;
@@ -9558,7 +10022,7 @@ static void find_dialog(void)
 	got = find_run(&hooks, &pick);
 	dirty |= D_ALL;
 	if (!got) {
-		NF_LINE("ECHAT find cancelled\n");
+		NF_LINE("ECHAT find canceled\n");
 		return;
 	}
 	NF_LINE("ECHAT find pick %s %s\n", pick.id, pick.mine ? "mine" : "found");
@@ -9589,8 +10053,8 @@ static void ask_name(const char *label, char *out, short max, short visual)
 	}
 }
 
-/* Delete chat for a one-to-one chat: the family's box (as Keys' is built), with the tick "Also
-   delete for <name>"; Cancel is the default. 1: Delete, *both the tick */
+/* Delete chat for a one-to-one chat: the family's box (as Keys' is built), with the check box "Also
+   delete for <name>"; Cancel is the default. 1: Delete, *both the check box */
 static short delete_box(const char *label, short *both)
 {
 	DLGB b;
@@ -9632,7 +10096,7 @@ static short delete_box(const char *label, short *both)
 	return r == ok;
 }
 
-/* the chat's row i asked to be deleted: a one-to-one chat in the box, with its tick (for the
+/* the chat's row i asked to be deleted: a one-to-one chat in the box, with its check box (for the
    other side too); a group in an alert (the account leaves it, and its messages go); a supergroup
    or channel left to be deleted */
 static void chat_delete(short i)
@@ -9655,7 +10119,7 @@ static void chat_delete(short i)
 		go = alert(2, "[2][Delete the chat %s?|You leave the group, and its|messages go from your account.][Delete|Cancel]", nm) == 1;
 	}
 	if (!go) {
-		NF_LINE("ECHAT delete cancelled\n");
+		NF_LINE("ECHAT delete canceled\n");
 		return;
 	}
 	if (net->delete_chat(svc[it->svc].acct, it->id, both) == ECN_OK) {
@@ -9681,7 +10145,7 @@ static void chat_leave(short i)
 	else
 		go = alert(2, "[2][Leave the group %s?|You stop getting its messages.|You can join it again|if it lets you.][Leave|Cancel]", nm) == 1;
 	if (!go) {
-		NF_LINE("ECHAT leave cancelled\n");
+		NF_LINE("ECHAT leave canceled\n");
 		return;
 	}
 	if (net->leave(svc[it->svc].acct, it->id) == ECN_OK) {
@@ -9717,6 +10181,7 @@ static void chat_gone(short sv, const char *id)
 	lcur = -1;
 	if (list_top >= nvis)
 		list_top = nvis > 0 ? nvis - 1 : 0;
+	pic_view();
 	if (sv == cur_svc && !strcmp(id, cur_id)) {
 		close_chat();
 		chat_menu_update();
@@ -10265,11 +10730,88 @@ static void move_cursor(short d)
 		redraw_item_row(lcur);
 }
 
+/* ---- pictures for chats and servers (docs/DESIGN-ICONS.md): what icons.c asks of the window ---- */
+
+static int pic_ask(int sv, int what, const char *id)
+{
+	int r;
+	if (sv < 0 || sv >= nsvc || !svc[sv].acct || !svc[sv].net->get_icon)
+		return ICON_NOPE;
+	r = svc[sv].net->get_icon(svc[sv].acct, what, id);
+	return r == ECN_OK ? ICON_ASKED : r == ECN_E_NOTYET ? ICON_BUSY : ICON_NOPE;
+}
+
+static int pic_svc_ok(int sv)
+{
+	return sv >= 0 && sv < nsvc && svc[sv].acct && svc[sv].on && svc[sv].online && svc[sv].signed_in;
+}
+
+/* a service's pictures may be written to disk: all services' (the owner decided 28 Dec 2026 that Signal's too, like the others; DESIGN-ICONS.md 7) */
+static int pic_disk_ok(int sv)
+{
+	return sv >= 0 && sv < nsvc;
+}
+
+/* the least time between a service's requests: Discord's CDN gets the user's bot rules (no fast requests) */
+static long pic_gap(int sv)
+{
+	return sv >= 0 && sv < nsvc && !strcmp(svc[sv].net->name, "discord") ? 1500 : 600;
+}
+
+static void pic_redraw(int sv, int what, const char *id, int size)
+{
+	static long ready;
+	(void)size;
+	if (what == ICON_SERVER)
+		redraw(D_SIDEBAR, lstx, wy, sb_w, title_h);
+	else {
+		short k = find_item(sv, id);
+		if (k >= 0)
+			redraw_item_row(k);
+	}
+	NF_LINE("ECHAT icon ready %ld\n", ++ready);
+}
+
+/* no icon work while the window isn't the one in use: not on top or iconified, a drawing due, a photo in work or the
+   viewer open */
+static int pic_can_work(void)
+{
+	short top, d;
+	if (quit || win_icon || dirty || ph_busy || v_win >= 0)
+		return 0;
+	wind_get(0, WF_TOP, &top, &d, &d, &d);
+	return top == win;
+}
+
+static void pic_start(void)
+{
+	static char dir[200];
+	ICON_CFG c;
+	/* where there is room (color, 16 colors or more, the 8 x 16 font: the avatar's disc is 26 pixels) and a CPU for it
+	   (a 68020 or better, or a ColdFire): the ST family keeps its letters (DESIGN-ICONS.md 1) */
+	pic_ok = (short)(colour && ncolors >= 16 && sys_ch >= 16 && (get_cookie(0x5F435055L) >= 20 || get_cookie(0x5F43465FL)) &&
+			 icons_gem_init(vh, planes, ncolors));
+	memset(&c, 0, sizeof(c));
+	inf_path(dir, sizeof(dir), "ICONS");
+	c.dir = dir;
+	c.ms = pf_ms;
+	c.ask = pic_ask;
+	c.svc_ok = pic_svc_ok;
+	c.disk_ok = pic_disk_ok;
+	c.gap = pic_gap;
+	c.make = icons_gem_make;
+	c.abort = icons_gem_abort;
+	c.redraw = pic_redraw;
+	c.can_work = pic_can_work;
+	icons_init(&c, 32, opt_pictures && pic_ok);
+	NF_LINE("ECHAT pictures %s\n", pic_ok ? (opt_pictures ? "on" : "off") : "none");
+}
+
 /* Options > Settings... (^,): the family's dialog (common/ui/settings.c;
  * the guidelines, 6.1; ClaudeST's use of it): the list of pages at the
- * left, Cancel and OK at the bottom right. Services first: a tick for each
+ * left, Cancel and OK at the bottom right. Services first: a check box for each
  * service this build has, its own line under it; then a page for each,
- * with its connection: Direct, or through the Gateway (greyed until phase
+ * with its connection: Direct, or through the Gateway (grayed until phase
  * 1b), and the DSP for the key exchange. OK starts or stops what changed */
 static short sd_on[NSVC], sd_dsp[NSVC], sd_way[NSVC], sd_kind[NSVC], sd_kind_obj[NSVC], sd_page;
 /* the page Settings opens at (Account..., the pair's alert: the service's), then 0 */
@@ -10282,7 +10824,7 @@ static void sd_services(SETTINGS *s, short x, short y, void *user)
 {
 	short i;
 	(void)y; (void)user;
-	/* a tick each, no line under it: what a service is, is the guide's
+	/* a check box each, no line under it: what a service is, is the guide's
 	   Settings chapter's (the guidelines, 6.1: no explanations in Settings) */
 	sd_s = s;		/* (the rigs' line: sd_drawn) */
 	for (i = 0; i < nsvc; i++)
@@ -10296,12 +10838,43 @@ static void sd_services(SETTINGS *s, short x, short y, void *user)
 static char sd_id[16], sd_hash[40];
 static short sd_keys_svc = -1, sd_id_obj, sd_hash_obj;
 
+/* a linked service's (Signal's) page: its Gateway's address; its pairing secret is asked when it connects
+   (the sign-in dialog), never kept in the INF */
+static char sd_srv[NSVC][64];
+static short sd_srv_obj[NSVC], sd_sec_obj[NSVC];
+
+/* its button: the pairing secret's dialog (the one of signing in, "Sign in to Signal") at once, and the secret
+   the adapter keeps and links again with. A service that is off has no adapter to give it to */
+static void ask_sign_in(void);
+static void sd_secret(SETTINGS *s, void *user)
+{
+	short i = (short)(long)user;
+	(void)s;
+	if (i < 0 || i >= nsvc || !svc[i].acct) {
+		alert(1, "[1][%s is switched off.|Check it under Services,|press OK, then try again.][ OK ]", svc[i < 0 || i >= nsvc ? 0 : i].net->title);
+		return;
+	}
+	ask_pending = ECN_ASK_TOKEN;
+	ask_svc = i;
+	ask_hint[0] = 0;
+	secret_own = 1;
+	ask_sign_in();
+	secret_own = 0;
+}
+
 static void sd_service(SETTINGS *s, short x, short y, void *user)
 {
 	short i = sd_page++, g;
 	(void)y; (void)user;
 	if (i >= nsvc)
 		return;
+	if (svc_linked(i)) {
+		sd_s = s;
+		set_text(s, x, set_y(s, 0), "Gateway address");
+		sd_srv_obj[i] = set_long(s, x, set_y(s, 1), sd_srv[i], 34, 63, 0);
+		sd_sec_obj[i] = set_button(s, x, set_y(s, 3), 18, "Pairing secret...", sd_secret, (void *)(long)i);
+		return;
+	}
 	set_text(s, x, set_y(s, 0), "Connect:");
 	g = set_radio(s, x, set_y(s, 1), 9, sd_ways, 2, &sd_way[i]);
 	if (g)
@@ -10335,8 +10908,20 @@ static short all_of(const char *t, const char *set)
    characters; else the family's alert, at the field (ClaudeST's sd_check) */
 static int sd_check(SETTINGS *s, void *user)
 {
-	short bad = 0;
+	short bad = 0, k;
 	(void)user;
+	for (k = 0; k < nsvc; k++)
+		if (svc_linked(k) && sd_srv[k][0]) {
+			/* host or host:port: no blanks, a port of digits that fits */
+			char *c = strrchr(sd_srv[k], ':');
+			short ok = !strchr(sd_srv[k], ' ') && sd_srv[k][0] != ':' && (!c || (c[1] && strlen(c + 1) <= 5 && all_of(c + 1, "0123456789") && atol(c + 1) > 0 && atol(c + 1) < 65536));
+			if (!ok) {
+				alert(1, "[1][The Gateway's address is a|host name or number, with|:port if it is not 8880.][ OK ]");
+				set_show(s, k + 1);
+				set_focus(s, sd_srv_obj[k]);
+				return 0;
+			}
+		}
 	if (sd_keys_svc < 0 || (!sd_id[0] && !sd_hash[0]))
 		return 1;
 	if (!sd_id[0] || !all_of(sd_id, "0123456789") || atol(sd_id) <= 0 || strlen(sd_id) > 10) {
@@ -10366,7 +10951,7 @@ static void sd_drawn(OBJECT *tree, short band)
 		return;
 	for (i = 1; !(tree[i - 1].ob_flags & LASTOB); i++) {
 		short k;
-		for (k = 0; k < nsvc; k++)	/* (the Services page's ticks: DESIGN 15's rig switches a service on and off) */
+		for (k = 0; k < nsvc; k++)	/* (the Services page's check boxes: DESIGN 15's rig switches a service on and off) */
 			if (tree[i].ob_type == G_STRING && tree[i].ob_spec == (long)svc[k].net->title) {
 				objc_offset(tree, i, &ix, &iy);
 				NF_LINE("ECHAT settings service %s tick %d %d\n", svc[k].net->name, ix + 8, iy + 4);
@@ -10386,6 +10971,16 @@ static void sd_drawn(OBJECT *tree, short band)
 			objc_offset(tree, sd_kind_obj[i] + 1, &hx, &hy);
 			NF_LINE("ECHAT settings account %s tab %d %d bot %d %d own %d %d\n", svc[i].net->name, tx + 8, ty + 4, ix + 8,
 				iy + 4, hx + 8, hy + 4);
+		}
+	for (i = 0; i < nsvc; i++)
+		if (svc_linked(i)) {
+			objc_offset(tree, set_obj_tab(sd_s, i + 1), &tx, &ty);
+			objc_offset(tree, sd_srv_obj[i], &ix, &iy);
+			objc_offset(tree, set_obj_ok(sd_s), &hx, &hy);
+			NF_LINE("ECHAT settings gateway %s tab %d %d addr %d %d ok %d %d\n", svc[i].net->name, tx + 8, ty + 4,
+				ix + 8, iy + 4, hx + 8, hy + 4);
+			objc_offset(tree, sd_sec_obj[i], &ix, &iy);
+			NF_LINE("ECHAT settings secret %s button %d %d\n", svc[i].net->name, ix + 8, iy + 4);
 		}
 	if (sd_keys_svc < 0)
 		return;
@@ -10408,6 +11003,28 @@ static void sd_notices(SETTINGS *s, short x, short y, void *user)
 	set_tick(s, x, set_y(s, 2), "Also for muted chats", &sd_muted);
 }
 
+/* Settings > Pictures (DESIGN-ICONS.md 6): the check box, and the cache cleared after asking */
+static short sd_pic;
+
+static void sd_pic_clear(SETTINGS *s, void *user)
+{
+	(void)s; (void)user;
+	if (alert(2, "[2][Remove the saved pictures?|They are fetched again as|chats come into view.][Remove|Cancel]") == 1) {
+		icons_clear();
+		NF_LINE("ECHAT icon cache cleared\n");
+	}
+}
+
+static void sd_pictures(SETTINGS *s, short x, short y, void *user)
+{
+	short t;
+	(void)y; (void)user;
+	t = set_tick(s, x, set_y(s, 0), "Show pictures for chats", &sd_pic);
+	if (!pic_ok)
+		set_tick_enable(s, t, 0);	/* (this screen has no room for them) */
+	set_button(s, x, set_y(s, 2), 22, "Clear icon cache...", sd_pic_clear, 0);
+}
+
 static void settings_uncovered(short x, short y, short w, short h)
 {
 	redraw(D_ALL, x, y, w, h);
@@ -10415,7 +11032,7 @@ static void settings_uncovered(short x, short y, short w, short h)
 
 static void settings_open(void)
 {
-	static SET_PAGE pages[NSVC + 2];
+	static SET_PAGE pages[NSVC + 3];
 	SET_DEF d;
 	short ok, i, w = SET_PW, set_on = 0;
 
@@ -10431,6 +11048,11 @@ static void settings_open(void)
 	}
 	pages[nsvc + 1].name = "Notices";
 	pages[nsvc + 1].build = sd_notices;
+	pages[nsvc + 2].name = "Pictures";
+	pages[nsvc + 2].build = sd_pictures;
+	sd_pic = opt_pictures;
+	for (i = 0; i < nsvc; i++)
+		strlcpy_(sd_srv[i], svc_linked(i) ? svc_val(i, "SERVER") : "", sizeof(sd_srv[i]));
 	sd_bell = opt_bell;
 	sd_notify = opt_notify;
 	sd_muted = opt_muted;
@@ -10448,7 +11070,7 @@ static void settings_open(void)
 	memset(&d, 0, sizeof(d));
 	d.title = "Settings";
 	d.pages = pages;
-	d.npages = nsvc + 2;
+	d.npages = nsvc + 3;
 	d.page_w = w;
 	d.height = nsvc + 7 > 11 ? nsvc + 7 : 11;
 	if (i < nsvc && d.height < 16)
@@ -10491,6 +11113,20 @@ static void settings_open(void)
 		memset(sd_id, 0, sizeof(sd_id));
 		memset(sd_hash, 0, sizeof(sd_hash));
 	}
+	if (opt_pictures != sd_pic) {
+		opt_pictures = sd_pic;
+		icons_enable(opt_pictures && pic_ok);
+		dirty |= D_LIST;
+	}
+	for (i = 0; i < nsvc; i++)
+		if (svc_linked(i) && strcmp(sd_srv[i], svc_val(i, "SERVER"))) {
+			svc_set_val(i, "SERVER", sd_srv[i]);
+			echat_set(i, "server", sd_srv[i]);
+			if (svc[i].acct && svc[i].on && sd_on[i]) {
+				svc_stop(i);	/* the Gateway at its new address */
+				svc_start(i);
+			}
+		}
 	opt_bell = sd_bell;
 	opt_notify = sd_notify;
 	if (opt_muted != sd_muted) {
@@ -10571,9 +11207,11 @@ static void svc_sign_out(short i)
 	if (!svc[i].acct || !net->sign_out)
 		return;
 	NF_LINE("ECHAT ask sign out %s\n", net->name);
-	if (alert(2, "[2][Sign out of %s?|This Atari's keys and cache|for it are wiped: signing in|again needs a new code.][Sign out|Cancel]",
+	if (svc_linked(i) ? alert(2, "[2][Sign out of %s?|The Gateway forgets this|account and its messages.|Remove EChat in Signal,|Linked devices, on the phone.][Sign out|Cancel]",
+				  net->title) != 1 :
+	    alert(2, "[2][Sign out of %s?|This Atari's keys and cache|for it are wiped: signing in|again needs a new code.][Sign out|Cancel]",
 		  net->title) != 1) {
-		NF_LINE("ECHAT sign out cancelled\n");
+		NF_LINE("ECHAT sign out canceled\n");
 		return;
 	}
 	if (net->sign_out(svc[i].acct) != ECN_OK) {
@@ -10583,6 +11221,7 @@ static void svc_sign_out(short i)
 	NF_LINE("ECHAT signed out %s\n", net->name);
 	svc[i].signed_in = 0;
 	svc_drop_chats(i);
+	icons_clear();		/* its people's pictures too: the cache is wiped with the keys (DESIGN-ICONS.md 6) */
 	title_count();
 }
 
@@ -10596,6 +11235,10 @@ static void account_open(void)
 	for (i = 0; i < nsvc; i++)
 		if (svc[i].on && svc[i].acct && svc[i].online && !svc[i].signed_in) {
 			qr_off[i] = 0;
+			if (svc_linked(i)) {	/* no number: a new code to scan */
+				svc[i].net->sign_in(svc[i].acct, ECN_ASK_QR, "");
+				return;
+			}
 			ask_pending = ECN_ASK_PHONE;
 			ask_svc = i;
 			ask_hint[0] = 0;
@@ -10623,7 +11266,7 @@ static void account_open(void)
 
 /* what the services are doing stopped (DESIGN 5.2: Esc and Undo): each
    one's stop() (its photos' downloads dropped), the photo being decoded
-   stopped; the photos asked for stay grey until the chat is opened again */
+   stopped; the photos asked for stay gray until the chat is opened again */
 static void stop_work(void)
 {
 	short i;
@@ -11277,7 +11920,7 @@ static void ui_turn(unsigned long timer)
 	if (v_skip_redraw && ((ev.which & (MU_KEYBD | MU_BUTTON)) || pf_ms() - v_skip_at > 500))
 		v_skip_redraw = 0;	/* (the viewer's open's redraw drawn after all) */
 	if ((ev.which & MU_TIMER) && !about_ready && net_started && !dirty && ticks - last_user > 75) {
-		/* the About box's 256-colour icon map, made while idle
+		/* the About box's 256-color icon map, made while idle
 		   (common a769b86): its first opening finds it made. Not
 		   on the first timer event, which is still the start's (20
 		   ms slower on Falcon-4:256 with NVDI), nor soon after a key
@@ -11294,7 +11937,7 @@ static void ui_turn(unsigned long timer)
 		config_due = 0;	/* the send folder kept (send_photo) */
 		save_config();
 	} else if ((ev.which & MU_TIMER) && about_ready && !pens_found && !dirty && ticks - last_user > 75) {
-		/* the ribbon's pens (common's progbar_pens_step): on 256 colours
+		/* the ribbon's pens (common's progbar_pens_step): on 256 colors
 		   every pen asked of the VDI, 30 ms of a stock Falcon's under
 		   NVDI and 256 vq_color calls. 16 pens an idle turn (some 2 ms),
 		   after the About box's map, so that neither the start nor the
@@ -11307,6 +11950,8 @@ static void ui_turn(unsigned long timer)
 	tip_poll(ev.which);
 	if (ev.which & MU_MESAG)
 		handle_msg(msg);
+	if (ev.which & (MU_KEYBD | MU_BUTTON))
+		icons_activity();	/* (the pictures wait for a quiet spell, DESIGN-ICONS.md 4) */
 	if (ev.which & MU_KEYBD)
 		handle_key(ev.kstate, ev.kreturn);
 	if (ev.which & MU_M1) {
@@ -11357,6 +12002,8 @@ static void ui_turn(unsigned long timer)
 		resort();
 	else if (rs_bar && !list_hold)
 		resort_bar();
+	if (keep_open_due && !resort_due && !list_hold)
+		keep_turn();
 	if (ask_pending && !waiting())	/* (not during a wait: the service asks again after it) */
 		ask_sign_in();
 	{
@@ -11365,6 +12012,8 @@ static void ui_turn(unsigned long timer)
 			if (svc[k].acct && !strncmp(svc[k].status, "Checking your password", 22) && !pw_dismissed[k])
 				pw_dialog(k);
 	}
+	if (link_due && pw_open < 0 && qr_open < 0 && !ask_pending)
+		link_alert();
 	if (settings_due) {
 		sd_first = settings_due;
 		settings_due = 0;
@@ -11404,11 +12053,93 @@ static void ui_turn(unsigned long timer)
 				update_slider();
 				/* (never with a photo's slice, held the last turn
 				   or not: the two were 65 ms of a stock Falcon's in
-				   256 colours under NVDI as a sent photo's came) */
+				   256 colors under NVDI as a sent photo's came) */
 				ph_hold = 2;
 			}
 		}
 	}
+}
+
+/* ---- the view kept between starts (keepview.h); after the rest, as new functions go last ---- */
+
+/* the service shown changed: kept, written in an idle turn (and at the quit) */
+static void keep_note_svc(void)
+{
+	if (act_svc < 0 || act_svc >= nsvc)
+		return;
+	kv_set_service(&keep, svc[act_svc].net->name);
+	config_due = 1;
+}
+
+/* the user opened a chat or chose a server: the channel kept is theirs now, and what was kept for the
+   start is let go */
+static void keep_user(void)
+{
+	keep_pending = keep_open_due = 0;
+}
+
+/* chat id of service sv opened: in a service with servers it is the channel kept */
+static void keep_note_chan(short sv, const char *id)
+{
+	keep_user();
+	if (sv < 0 || sv >= nsvc || !svc_tree[sv])
+		return;
+	kv_set_chan(&keep, id);
+	config_due = 1;
+}
+
+/* row i of service sv came: the channel kept, when the service is on, gets its server and its place
+   (the list's turn opens it, once the rows are in order) */
+static void keep_row(short sv, short i)
+{
+	if (!keep_pending || !svc_tree[sv] || !svc[sv].on || !items[i].gi || !kv_is_chan(&keep, items[i].id))
+		return;
+	keep_pending = 0;
+	sel_gi[sv] = items[i].gi;
+	gdt[items[i].gi - 1].used = ++gd_clock;
+	strlcpy_(last_chat[sv], items[i].id, sizeof(last_chat[sv]));
+	keep_open_due = 1;
+}
+
+/* the channel kept has come and the list is in order: its server shown, and it opened where its
+   service is the one shown (else it waits as that service's last chat) */
+static void keep_turn(void)
+{
+	short sv, k;
+	keep_open_due = 0;
+	for (sv = 0; sv < nsvc && !(svc_tree[sv] && last_chat[sv][0] && kv_is_chan(&keep, last_chat[sv])); sv++)
+		;
+	if (sv >= nsvc)
+		return;
+	k = find_item(sv, last_chat[sv]);
+	if (k < 0)
+		return;
+	list_top = 0;
+	view_changed();
+	if (sv == act_svc && !(cur_svc == sv && cur_id[0])) {
+		k = find_item(sv, last_chat[sv]);
+		if (k >= 0)
+			open_item(k);
+		NF_LINE("ECHAT keep opened\n");
+	}
+}
+
+/* the start: the service kept becomes the one shown when it is on, else the default stays; the
+   channel kept is looked for among the rows (keep_row) */
+static void keep_start(void)
+{
+	const char *names[ECHAT_SLOTS];
+	short on[ECHAT_SLOTS], i, k;
+	for (i = 0; i < nsvc && i < ECHAT_SLOTS; i++) {
+		names[i] = svc[i].net->name;
+		on[i] = svc[i].on;
+	}
+	k = kv_service(&keep, names, on, i);
+	if (k >= 0) {
+		act_svc = k;
+		NF_LINE("ECHAT keep service %s\n", svc[k].net->name);
+	}
+	keep_pending = keep.chan[0] != 0;
 }
 
 int app_main(void)
@@ -11443,6 +12174,7 @@ int app_main(void)
 	svc_init();		/* the services this build has, before the INF names them */
 	load_config();		/* (its text kept: a save of the same writes nothing) */
 	act_fix();
+	keep_start();		/* the service kept, when it is on */
 	crash_install(home_dir, "EChat", APP_VERSION);
 	crash_cleanup = crash_quit;
 	crash_report = conn_log_append;	/* the report in ECHAT.LOG too */
@@ -11465,6 +12197,7 @@ int app_main(void)
 	scr_h = work_out[1] + 1;
 	ncolors = work_out[13];
 	pens_init();
+	echat_palette_set(ui_palette);	/* the pens a Gateway asked for pens is given */
 	if (!screen_check("EChat", scr_w)) {	/* not in ST low */
 		v_clsvwk(vh);
 		appl_exit();
@@ -11488,7 +12221,7 @@ int app_main(void)
 	svc_menu_tick();
 	nf_menu_at(C_ACCOUNT, "account");
 	{
-		chat_menu_update();	/* no chat open: Mute and Pin to top greyed */
+		chat_menu_update();	/* no chat open: Mute and Pin to top grayed */
 		file_menu_update();
 	}
 	menu_bar(mb.tree, 1);
@@ -11552,6 +12285,7 @@ int app_main(void)
 	}
 	layout();
 	set_divider_watch();
+	pic_start();		/* the pictures' cache and queue (DESIGN-ICONS.md): after the INF's PICTURES= is read */
 
 	begin_message('X', 0);
 	{
@@ -11575,12 +12309,25 @@ int app_main(void)
 			ph_hold = ph_held = 0;
 			ph_work();	/* a photo whose bytes came: decoded in turns */
 		}
+		if (!quit && !ph_busy)
+			icons_turn();	/* one step of the lazy pictures (its own rules say when) */
 	}
 	ph_end();		/* the photo in work, if any, ended and its stack freed */
+	{
+		/* the pictures' counts, for the log (never a name, an id or a version) */
+		long a, d, g, f, r;
+		char t[120];
+		icons_stats(&a, &d, &g, &f, &r);
+		if (a || d || f) {
+			snprintf(t, sizeof(t), "pictures: %ld asked for, %ld from disk, %ld received, %ld failed, %ld shown", a, d, g, f, r);
+			elog(t);
+		}
+	}
 
 	quit_step("EChat quits");
 	if (config_due)
 		save_config();	/* (what an idle turn hadn't written yet) */
+	NF_LINE("ECHAT quit\n");
 	{
 		/* the four longest stretches between event calls (common's
 		   gem.c): where a real machine waits (the guidelines' Speed) */
@@ -11627,13 +12374,15 @@ int app_main(void)
 	menu_bar(mb.tree, 0);
 	av_exit();
 	theme_exit();
+	icons_exit();
+	icons_gem_exit();
 	if (ph_pal_made) {
 		if (ph_ovl >= 0)
-			pic_ovl_near_save(&ph_pal, ph_near, ph_key);	/* its table, if it learnt more */
+			pic_ovl_near_save(&ph_pal, ph_near, ph_key);	/* its table, if it learned more */
 		pic_ovl_unload();
 		pic_pal_free(&ph_pal);
 	}
-	quit_step("colours, menu bar and AV given back");
+	quit_step("colors, menu bar and AV given back");
 	v_clsvwk(vh);
 	quit_step("VDI given back");
 	Mfree(tb);

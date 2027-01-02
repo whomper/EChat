@@ -7,7 +7,7 @@
  * Everything runs in slices from step(): the transport (tg_link.c) moves what
  * it can, the key exchange (mtp_key_step) does one piece, pq's factoring as
  * many steps as fit in the slice's time. The auth key is made once per data
- * centre and kept (the host's save, encrypted: G 7.2), so later starts go
+ * center and kept (the host's save, encrypted: G 7.2), so later starts go
  * straight to the encrypted session.
  *
  * After the key: MTProto's service messages (containers, rpc_result,
@@ -40,14 +40,14 @@ enum { S_IDLE, S_CONNECT, S_KEY, S_ONLINE, S_FAILED };
 #define REQS 8
 #define ACKS 64
 #define JOBS 4			/* big answers waiting to be read in slices */
-#define HOMEFILE "TGHOME"		/* the account's data centre, a byte */
+#define HOMEFILE "TGHOME"		/* the account's data center, a byte */
 
 /* a request sent and not answered: kept to send again (bad_server_salt,
    bad_msg_notification 16/17, a reconnect), resealed with the new salt,
    msg_id and seq_no */
 typedef struct {
 	uint64_t id;
-	uint64_t cid;			/* the container it went in (with acknowledgements), else id */
+	uint64_t cid;			/* the container it went in (with acknowledgments), else id */
 	int kind;
 	size_t n;
 	unsigned char body[256];
@@ -88,6 +88,7 @@ typedef struct {
 	char type[2];
 	int w[2], h[2];
 	uint32_t bytes[2];
+	char icon;			/* a profile photo (get_icon): peer's photo id in id, its location has no file reference */
 } PHOTO;
 #define PHOTOS 64
 #define WANTS 8			/* photos asked for and waiting their turn */
@@ -168,7 +169,7 @@ struct ECN {
 	/* photos: those seen (a ring), those asked for, the one coming */
 	PHOTO ph[PHOTOS];
 	int ph_next;
-	struct { char kind; uint64_t peer; uint32_t msg; int big; } want[WANTS];
+	struct { char kind; uint64_t peer; uint32_t msg; int big; char icon; } want[WANTS];
 	int nwant;
 	PHOTO dl;
 	int dl_on, dl_big, dl_conn;
@@ -346,7 +347,7 @@ static const char *key_file(int dc)
 	return name;
 }
 
-/* Telegram's data centres (help.getConfig's list later): the test ones and the main ones */
+/* Telegram's data centers (help.getConfig's list later): the test ones and the main ones */
 static const char *const dc_test[4] = { 0, "149.154.175.10", "149.154.167.40", "149.154.175.117" };
 static const char *const dc_main[6] = { 0, "149.154.175.53", "149.154.167.50", "149.154.175.100",
 					"149.154.167.91", "91.108.56.130" };
@@ -417,8 +418,8 @@ static int64_t t_now(void)
 
 /* one message sent: sealed (mtp_seal: a big one in slices, from the
    connection's turns, and only then given to the link; its ids and seq_no
-   are taken now). On HTTP the acknowledgements waiting go with it, in a
-   container: a POST of acknowledgements alone is held by Telegram as a long
+   are taken now). On HTTP the acknowledgments waiting go with it, in a
+   container: a POST of acknowledgments alone is held by Telegram as a long
    poll (25 s), and what follows on that link would wait behind it. *id is
    the message's id, *cid (may be NULL) the container's, which is what
    bad_server_salt names */
@@ -1031,7 +1032,7 @@ static void migrate(ECN *n, int dc)
 		n->h->save(HOMEFILE, &b, 1);
 	n->resend_code = 1;
 	n->home.state = S_CONNECT;
-	snprintf(t, sizeof t, "Moving to Telegram's data centre %d...", dc);
+	snprintf(t, sizeof t, "Moving to Telegram's data center %d...", dc);
 	status(n, t);
 }
 
@@ -1219,6 +1220,22 @@ static void photo_event(ECN *n, const PHOTO *p, int big, unsigned char *buf, lon
 		return;
 	}
 	memset(&ev, 0, sizeof ev);
+	if (p->icon) {			/* a profile photo: ECN_EV_ICON, its id (the version) as text */
+		char t[ECN_ID];
+		ev.type = ECN_EV_ICON;
+		ev.code = ECN_ICON_CHAT;
+		tg_chat_id(p->kind == 'b' ? 's' : p->kind, p->peer, ev.msg.chat);
+		tg_chat_id('#', p->id, t);
+		snprintf(ev.hint, sizeof ev.hint, "%s", t + 1);
+		ev.data = buf;
+		ev.len = buf ? len : 0;
+		if (!buf)
+			snprintf(ev.text, sizeof ev.text, "Telegram: %s.", why);
+		k = (n->qhead + n->qn) % QLEN;
+		push(n, &ev);
+		n->qtext[k] = (char *)buf;
+		return;
+	}
 	ev.type = ECN_EV_PHOTO;
 	tg_chat_id(p->kind, p->peer, ev.msg.chat);
 	snprintf(ev.msg.id, sizeof ev.msg.id, "%lu", (unsigned long)p->msg);
@@ -1237,6 +1254,8 @@ static void photo_event(ECN *n, const PHOTO *p, int big, unsigned char *buf, lon
 
 static void file_open(ECN *n, int dc);
 
+static int input_peer(ECN *n, TLW *w, const char *chat, char *kind, uint64_t *id);
+
 static void photo_part(ECN *n)
 {
 	unsigned char b[200];
@@ -1244,11 +1263,24 @@ static void photo_part(ECN *n)
 	tlw_init(&w, b, sizeof b);
 	tlw_int(&w, (uint32_t)TL_upload_getFile);
 	tlw_int(&w, 0);					/* flags: not precise, not via the CDN */
-	tlw_int(&w, (uint32_t)TL_inputPhotoFileLocation);
-	tlw_long(&w, n->dl.id);
-	tlw_long(&w, n->dl.hash);
-	tlw_bytes(&w, n->dl.ref, n->dl.reflen);
-	tlw_bytes(&w, &n->dl.type[n->dl_big], 1);
+	if (n->dl.icon) {			/* a profile photo: its peer and photo id, the small size (no file reference) */
+		char cid[ECN_ID], k;
+		uint64_t pid;
+		tg_chat_id(n->dl.kind == 'b' ? 's' : n->dl.kind, n->dl.peer, cid);
+		tlw_int(&w, (uint32_t)TL_inputPeerPhotoFileLocation);
+		tlw_int(&w, 0);				/* flags: not the big one */
+		if (input_peer(n, &w, cid, &k, &pid)) {
+			photo_failed(n, "that picture's person is not known");
+			return;
+		}
+		tlw_long(&w, n->dl.id);
+	} else {
+		tlw_int(&w, (uint32_t)TL_inputPhotoFileLocation);
+		tlw_long(&w, n->dl.id);
+		tlw_long(&w, n->dl.hash);
+		tlw_bytes(&w, n->dl.ref, n->dl.reflen);
+		tlw_bytes(&w, &n->dl.type[n->dl_big], 1);
+	}
 	tlw_long(&w, (uint64_t)n->dl_len);		/* offset */
 	tlw_int(&w, (uint32_t)PART);			/* limit */
 	if (w.err || conn_call(n, n->dl_conn == DL_FILE ? &n->file : &n->home, R_FILE, b, tlw_len(&w)))
@@ -1272,10 +1304,29 @@ static void photo_start(ECN *n)
 static void photo_next(ECN *n)
 {
 	while (!n->dl_on && n->nwant) {
-		PHOTO *p = photo_find(n, n->want[0].kind, n->want[0].peer, n->want[0].msg);
-		int big = n->want[0].big;
+		PHOTO *p, ip;
+		int big, at = 0;
+		while (at < n->nwant - 1 && n->want[at].icon)	/* the chat's photos first: a picture never delays one */
+			at++;
+		if (n->want[at].icon)
+			at = 0;
+		big = n->want[at].big;
+		if (n->want[at].icon) {
+			TG_PEER *pe = tg_peer(&n->peers, n->want[at].kind, n->want[at].peer);
+			memset(&ip, 0, sizeof ip);
+			if (pe && pe->photo) {
+				ip.kind = n->want[at].kind;
+				ip.peer = n->want[at].peer;
+				ip.id = pe->photo;
+				ip.dc = pe->pdc;
+				ip.icon = 1;
+				p = &ip;
+			} else
+				p = 0;
+		} else
+			p = photo_find(n, n->want[at].kind, n->want[at].peer, n->want[at].msg);
 		n->nwant--;
-		memmove(n->want, n->want + 1, sizeof n->want[0] * (size_t)n->nwant);
+		memmove(n->want + at, n->want + at + 1, sizeof n->want[0] * (size_t)(n->nwant - at));
 		if (!p)
 			continue;			/* gone from the ring meanwhile: asked again when shown */
 		n->dl = *p;
@@ -1383,7 +1434,7 @@ static void photo_error(ECN *n, int code, const char *msg)
 		n->dl_conn = DL_WAIT;
 		return;
 	}
-	if (!strncmp(msg, "FILE_REFERENCE_", 15) && !n->dl_refetched && photo_refetch(n) == 0)
+	if (!strncmp(msg, "FILE_REFERENCE_", 15) && !n->dl.icon && !n->dl_refetched && photo_refetch(n) == 0)
 		return;			/* the message asked for again; the photo starts over with its new reference */
 	photo_failed(n, !strncmp(msg, "FILE_REFERENCE_", 15) ? "that photo has to be asked for again" : msg);
 }
@@ -1418,6 +1469,10 @@ static void photo_answer(ECN *n, TLR *r)
 		}
 		n->dl_buf = b2;
 		n->dl_max = m;
+	}
+	if (n->dl.icon && len >= PART) {		/* a profile picture is one part: this is no small one */
+		photo_failed(n, "that picture is too big");
+		return;
 	}
 	memcpy(n->dl_buf + n->dl_len, d, len);
 	n->dl_len += (long)len;
@@ -2533,7 +2588,7 @@ static void file_failed(ECN *n, const char *why)
 	say(n, t);
 	file_close(n);
 	if (n->dl_on)
-		photo_failed(n, "the photo's data centre can't be reached");
+		photo_failed(n, "the photo's data center can't be reached");
 }
 
 static void conn_failed(ECN *n, CONN *c, const char *why)
@@ -2675,7 +2730,7 @@ static int conn_read(ECN *n, CONN *c, unsigned ms)
 		handle_body(n, c, body, blen, c->m.in_msg_id, c->m.in_seq, 0);
 		tg_link_drop(l);
 	}
-	/* the acknowledgements sealed (TLS.OVL's hash and cipher, some 10 ms
+	/* the acknowledgments sealed (TLS.OVL's hash and cipher, some 10 ms
 	   on a Falcon) in a turn that hasn't gone on a packet already, unless
 	   they pile up */
 	if (n->h->ms() - t0 >= ms / 2)
@@ -3447,7 +3502,7 @@ static void page_done(ECN *n, int tag, int rows)
 	}
 	n->hp[tag].cnt = 0;
 }
-/* a chat read up to a message: Telegram tells the other side (their ticks) and keeps the unread count */
+/* a chat read up to a message: Telegram tells the other side (their check marks) and keeps the unread count */
 static int tg_mark_read(ECN *n, const char *chat, const char *upto)
 {
 	unsigned char b[64];
@@ -3563,18 +3618,58 @@ static int tg_get_photo(ECN *n, const char *chat, const char *msg, int big)
 	for (i = 0; i < n->nwant; i++)
 		if (n->want[i].msg == id && n->want[i].peer == peer && n->want[i].kind == kind && n->want[i].big == big)
 			return ECN_OK;
-	if (n->nwant == WANTS) {			/* the oldest wish goes: the newest is what is on screen */
+	if (n->nwant == WANTS) {			/* the oldest wish goes (a picture's first): the newest is what is on screen */
+		int at = 0;
+		while (at < n->nwant - 1 && !n->want[at].icon)
+			at++;
+		if (!n->want[at].icon)
+			at = 0;
 		n->nwant--;
-		memmove(n->want, n->want + 1, sizeof n->want[0] * (size_t)n->nwant);
+		memmove(n->want + at, n->want + at + 1, sizeof n->want[0] * (size_t)(n->nwant - at));
 	}
 	n->want[n->nwant].kind = kind;
 	n->want[n->nwant].peer = peer;
 	n->want[n->nwant].msg = id;
 	n->want[n->nwant].big = big;
+	n->want[n->nwant].icon = 0;
 	n->nwant++;
 	photo_next(n);
 	return ECN_OK;
 }
+/* a profile photo's bytes (ECN_ICON_CHAT): the person's or group's small picture, after the chat's own photos;
+   ECN_EV_ICON follows. The location needs the photo id the chat's row carried and the peer's access hash */
+static int tg_get_icon(ECN *n, int what, const char *chat)
+{
+	char kind;
+	uint64_t peer;
+	TG_PEER *pe;
+	int i;
+	if (what != ECN_ICON_CHAT)
+		return ECN_E_NOTSUP;
+	if (n->home.state != S_ONLINE || !n->signed_in)
+		return ECN_E_STATE;
+	if (tg_chat_parse(chat, &kind, &peer))
+		return ECN_E_STATE;
+	pe = tg_peer(&n->peers, kind, peer);
+	if (!pe || !pe->photo || (kind != 'g' && !pe->hash))
+		return ECN_E_NOTSUP;
+	if (n->dl_on && n->dl.icon && n->dl.peer == peer && n->dl.kind == pe->kind)
+		return ECN_OK;
+	for (i = 0; i < n->nwant; i++)
+		if (n->want[i].icon && n->want[i].peer == peer && n->want[i].kind == pe->kind)
+			return ECN_OK;
+	if (n->nwant == WANTS)
+		return ECN_E_NOTYET;			/* (photos are waiting: the core asks again) */
+	n->want[n->nwant].kind = pe->kind;
+	n->want[n->nwant].peer = peer;
+	n->want[n->nwant].msg = 0;
+	n->want[n->nwant].big = 0;
+	n->want[n->nwant].icon = 1;
+	n->nwant++;
+	photo_next(n);
+	return ECN_OK;
+}
+
 #define UP_PART (32 * 1024L)		/* upload.saveFilePart's part (DESIGN 3.5) */
 #define UP_MAX (10 * 1024 * 1024L)	/* photos over 10 MB are refused */
 
@@ -4298,5 +4393,6 @@ const ECN_NET ecn_telegram = {
 	tg_take_data, tg_free_data, tg_open_newer, tg_ad,
 	tg_leave, tg_delete_chat,
 	tg_resolve, tg_join,
-	tg_search
+	tg_search,
+	tg_get_icon
 };

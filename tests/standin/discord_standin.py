@@ -61,12 +61,16 @@ usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
   --post-captcha     (with --user) the POSTs are answered 400 with captcha_key (a captcha is wanted)
   --extra-guilds N   (with --user) N more servers in the READY, 30 channels each, newer the higher the number
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
+  --icons            Studio Atari has an icon and Falcon Fan an avatar (hashes in the guild and the user objects); the CDN
+                     serves /icons/<guild>/<hash>.jpg and /avatars/<user>/<hash>.jpg (32-pixel JPEGs of a flat color
+                     and a disc: no real picture), no Authorization wanted (one sent is logged as a fault)
   --world            more to show a window (DESIGN 15's tree): a second category (Announcements, #news)
                      in the guild, a second guild "Retro Lab" (category Bench, #bench) and a direct
                      message pushed 1 s after the IDENTIFY (from falcon_fan, "Hello in a direct message.")
-  prints "discord-standin http PORT" when it listens (PORT 0 = any free port).
-  TLS is not done here; run behind a TLS terminator if a client insists (--tls
-  is reserved for that and refused for now).
+  --tls-cert CERT --tls-key KEY   serve TLS (TLS 1.2, Python's ssl) with that certificate chain and key
+                     instead of plain HTTP: the gateway's URLs say wss:// and the attachments' https:// (the rig
+                     that checks a client's root certificates makes a throwaway CA of its own: tests/hatari/window)
+  prints "discord-standin http PORT" (or "https PORT" with TLS) when it listens (PORT 0 = any free port).
 """
 import argparse
 import base64
@@ -74,6 +78,7 @@ import hashlib
 import json
 import re
 import socket
+import ssl
 import struct
 import sys
 import threading
@@ -84,7 +89,18 @@ from urllib.parse import urlparse, parse_qs
 
 TOKEN = "fake-bot-token"
 USER_TOKEN = "fake-user-token"     # --user: the person's own account's token (sent bare, as Authorization)
+TLS = False                # served over TLS (--tls-cert): the urls say wss:// and https://
 HOST = "127.0.0.1"          # "host:port" the attachments' urls name: set when the server listens (the urls say @@HOST@@)
+
+WS = "ws"                   # "wss" with TLS
+
+
+def fix_urls(text):
+    """the attachments' urls name this server: @@HOST@@ is its address (and its scheme https with TLS)"""
+    if TLS:
+        text = text.replace("http://@@HOST@@", "https://@@HOST@@")
+    return text.replace("@@HOST@@", HOST)
+
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -119,6 +135,8 @@ USERS = {
 }
 ME = {"id": ME_ID, "username": "spare_acct", "discriminator": "0", "global_name": "Spare Account",
       "avatar": None, "bot": False, "verified": True, "mfa_enabled": False, "flags": 0}
+ICON_G = "4f1c2a9e7b3d5a60918273645f0e1d2c"      # --icons: Studio Atari's icon hash, and Falcon Fan's avatar
+ICON_U = "b7e0d3c4a5961827f0e1d2c3b4a59687"
 BOT = {"id": BOT_ID, "username": "echat-standin", "discriminator": "0", "global_name": None,
        "avatar": None, "bot": True, "verified": True, "mfa_enabled": False, "flags": 0}
 
@@ -218,6 +236,10 @@ class State:
             self.messages[CH_GDM2] = [mk(600000000000000061, CH_GDM2, "100000000000000003", "Unnamed group.", 7)]
         self.files = {}         # uploaded: message id -> (filename, bytes)
         self.last_rest = None   # --user: when the last REST call came (their spacing is watched)
+        self.icon_gets = 0      # the CDN's pictures served (--icons)
+        icons = bool(getattr(OPTS, "icons", False))
+        USERS["100000000000000001"]["avatar"] = ICON_U if icons else None
+        GUILD["icon"] = ICON_G if icons else None
         self.limit_left = getattr(OPTS, "limit429", 0) or 0
         self.post429_left = getattr(OPTS, "post429", 0) or 0
         self.resume_invalid = getattr(OPTS, "resume_invalid", 0) or 0
@@ -350,7 +372,8 @@ class State:
             members = [{"user": BOT, "roles": [], "joined_at": snowflake_ts(T0)}]
         else:
             roles, members = self.roles(), self.members()
-        return {"id": gid, "name": name, "icon": None, "owner_id": USERS["100000000000000001"]["id"],
+        return {"id": gid, "name": name, "icon": ICON_G if gid == GUILD_ID and getattr(OPTS, "icons", False) else None,
+                "owner_id": USERS["100000000000000001"]["id"],
                 "member_count": 4, "large": False, "unavailable": False, "channels": self.channels(gid),
                 "members": [] if getattr(OPTS, "no_member", False) else members, "roles": roles,
                 "presences": [], "threads": [],
@@ -452,7 +475,7 @@ class Conn:
         return h + payload
 
     def send_json(self, obj):
-        raw = json.dumps(obj, separators=(",", ":")).replace("@@HOST@@", HOST).encode()
+        raw = fix_urls(json.dumps(obj, separators=(",", ":"))).encode()
         with self.wlock:
             if self.closed:
                 return
@@ -561,7 +584,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def _json(self, code, obj):
-        body = json.dumps(obj).replace("@@HOST@@", HOST).encode()
+        body = fix_urls(json.dumps(obj)).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -581,7 +604,34 @@ class H(BaseHTTPRequestHandler):
             return self.gateway(parse_qs(u.query))
         if u.path.startswith("/attachments/") or u.path.startswith("/proxy/attachments/"):
             return self.cdn(u)
+        if u.path.startswith("/icons/") or u.path.startswith("/avatars/"):
+            return self.icon_cdn(u)
         self.route("GET", u)
+
+    def icon_cdn(self, u):
+        """the CDN's small pictures (--icons): a guild's icon and a user's avatar, by id and hash"""
+        m = re.match(r"/(icons|avatars)/(\d+)/([0-9a-f]+)\.jpg$", u.path)
+        ok = (m and getattr(OPTS, "icons", False) and
+              ((m.group(1) == "icons" and m.group(2) == GUILD_ID and m.group(3) == ICON_G) or
+               (m.group(1) == "avatars" and m.group(2) == "100000000000000001" and m.group(3) == ICON_U)))
+        log("GET cdn icon -> %d%s" % (200 if ok else 404, " (Authorization sent!)" if self.headers.get("Authorization") else ""))
+        if not ok:
+            return self._json(404, {"message": "404: Not Found", "code": 0})
+        import io
+        from PIL import Image, ImageDraw
+        c = (200, 60, 90) if m.group(1) == "icons" else (60, 120, 220)
+        im = Image.new("RGB", (32, 32), c)
+        ImageDraw.Draw(im).ellipse((8, 6, 24, 22), fill=(255, 255, 255))
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=85)
+        data = b.getvalue()
+        with STATE.lock:
+            STATE.icon_gets += 1
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def cdn(self, u):
         """the CDN and its media proxy: no Authorization wanted (and one sent is logged as a fault of the client)"""
@@ -625,7 +675,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(404, {"message": "404: Not Found", "code": 0})
         p = re.sub(r"^/api(/v\d+)?", "", p)
         if method == "GET" and p == "/gateway":
-            return self._json(200, {"url": "ws://%s/" % self.headers.get("Host", "127.0.0.1")})
+            return self._json(200, {"url": "%s://%s/" % (WS, self.headers.get("Host", "127.0.0.1"))})
         if not self._auth():
             log("%s auth -> 401" % method)
             return
@@ -816,10 +866,10 @@ class H(BaseHTTPRequestHandler):
                               "guilds": [STATE.user_guild(g["id"]) for g in STATE.guilds()] + STATE.extra_guilds(),
                               "private_channels": STATE.private_channels(), "read_state": STATE.read_state(),
                               "merged_members": [], "session_id": sid,
-                              "resume_gateway_url": "ws://%s/" % self.headers.get("Host", "127.0.0.1")})
+                              "resume_gateway_url": "%s://%s/" % (WS, self.headers.get("Host", "127.0.0.1"))})
         else:
             s.event("READY", {"v": 10, "user": BOT, "guilds": [{"id": g["id"], "unavailable": True} for g in STATE.guilds()],
-                              "session_id": sid, "resume_gateway_url": "ws://%s/" % self.headers.get("Host", "127.0.0.1"),
+                              "session_id": sid, "resume_gateway_url": "%s://%s/" % (WS, self.headers.get("Host", "127.0.0.1")),
                               "application": {"id": BOT_ID, "flags": 0}, "shard": [0, 1]})
             for g in STATE.guilds():
                 s.event("GUILD_CREATE", STATE.guild_create(g["id"]))
@@ -868,6 +918,22 @@ class H(BaseHTTPRequestHandler):
         return s
 
 
+class TLSServer(ThreadingHTTPServer):
+    """the same server, each accepted socket wrapped in TLS (its handshake done in the connection's own thread)"""
+    ctx = None
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        return self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+
+
+def tls_context(cert, key):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2        # the Atari's TLS is 1.2
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
 def make_server(port=0, heartbeat_ms=41250, push_after=None, logfile=None, **more):
     """for the self-test: (server, port); the caller runs serve_forever in a thread"""
     global OPTS, LOGF, STATE
@@ -901,6 +967,7 @@ def main():
     ap.add_argument("--invalid-always", action="store_true")
     ap.add_argument("--post-check", action="store_true")
     ap.add_argument("--post-captcha", action="store_true")
+    ap.add_argument("--icons", action="store_true")
     ap.add_argument("--no-proxy", action="store_true")
     ap.add_argument("--perms", action="store_true")
     ap.add_argument("--no-member", action="store_true")
@@ -910,18 +977,24 @@ def main():
     ap.add_argument("--op7-after", type=float)
     ap.add_argument("--resume-invalid", type=int, default=0)
     ap.add_argument("--resume-invalid-true", type=int, default=0)
-    ap.add_argument("--tls", action="store_true", help="reserved: not implemented")
+    ap.add_argument("--tls-cert")
+    ap.add_argument("--tls-key")
     OPTS = ap.parse_args()
-    if OPTS.tls:
-        sys.exit("discord_standin: --tls is not implemented (plain HTTP only)")
+    if bool(OPTS.tls_cert) != bool(OPTS.tls_key):
+        sys.exit("discord_standin: --tls-cert and --tls-key go together")
     if OPTS.log:
         LOGF = open(OPTS.log, "a")
     STATE = State()
-    srv = ThreadingHTTPServer(("127.0.0.1", OPTS.port), H)
+    global HOST, TLS, WS
+    if OPTS.tls_cert:
+        TLSServer.ctx = tls_context(OPTS.tls_cert, OPTS.tls_key)
+        srv = TLSServer(("127.0.0.1", OPTS.port), H)
+        TLS, WS = True, "wss"
+    else:
+        srv = ThreadingHTTPServer(("127.0.0.1", OPTS.port), H)
     srv.daemon_threads = True
-    global HOST
     HOST = "127.0.0.1:%d" % srv.server_address[1]
-    print("discord-standin http %d" % srv.server_address[1], flush=True)
+    print("discord-standin %s %d" % ("https" if TLS else "http", srv.server_address[1]), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

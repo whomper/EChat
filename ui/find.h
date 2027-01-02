@@ -39,7 +39,7 @@ typedef struct {
 	void (*idle)(void);
 } FIND_HOOKS;
 
-/* the dialog: 1 when a row was picked (in *pick), 0 when it was cancelled */
+/* the dialog: 1 when a row was picked (in *pick), 0 when it was canceled */
 short find_run(const FIND_HOOKS *h, FIND_ROW *pick);
 /* a result from a service while the dialog is open (not one already shown), and its end */
 void find_add(const FIND_ROW *r);

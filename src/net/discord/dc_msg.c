@@ -188,12 +188,14 @@ static void out_line(OUT *o, const char *s)
 }
 
 /* a user object: its name, global_name first (what the people see) else username; and its id, bot */
-static void user_obj(JS *j, char *name, int nn, char *id, int bot_out[1])
+static void user_obj(JS *j, char *name, int nn, char *id, int bot_out[1], char *avatar)
 {
 	char key[24], g[ECN_NAME], u[ECN_NAME];
 	g[0] = u[0] = 0;
 	if (id)
 		id[0] = 0;
+	if (avatar)
+		avatar[0] = 0;
 	if (js_peek(j) != '{') {
 		js_skip(j);
 		return;
@@ -208,6 +210,8 @@ static void user_obj(JS *j, char *name, int nn, char *id, int bot_out[1])
 			js_str(j, id, DC_SNOW);
 		else if (!strcmp(key, "bot") && bot_out)
 			bot_out[0] = js_bool(j);
+		else if (!strcmp(key, "avatar") && avatar)
+			js_str(j, avatar, 36);
 		else
 			js_skip(j);
 	}
@@ -218,7 +222,7 @@ static void user_obj(JS *j, char *name, int nn, char *id, int bot_out[1])
 void dc_user_name(JS *j, char *name, int nn)
 {
 	char id[DC_SNOW];
-	user_obj(j, name, nn, id, 0);
+	user_obj(j, name, nn, id, 0, 0);
 }
 
 int dc_snow_cmp(const char *a, const char *b)
@@ -289,7 +293,7 @@ int dc_message_q(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_
 		}
 		else if (!strcmp(key, "author")) {
 			int bot[1] = { 0 };
-			user_obj(j, aname, sizeof aname, x->author, bot);
+			user_obj(j, aname, sizeof aname, x->author, bot, x->avatar);
 			x->bot = bot[0];
 		} else if (!strcmp(key, "referenced_message")) {
 			/* a reply: the message it answers, as one line */
@@ -301,7 +305,7 @@ int dc_message_q(JS *j, ECN_MSG *m, char *text, int tcap, const char *my_id, DC_
 				js_obj(j);
 				while (js_key(j, k2, sizeof k2)) {
 					if (!strcmp(k2, "author"))
-						user_obj(j, rn, sizeof rn, 0, 0);
+						user_obj(j, rn, sizeof rn, 0, 0, 0);
 					else if (!strcmp(k2, "content"))
 						js_str(j, rc, sizeof rc);
 					else

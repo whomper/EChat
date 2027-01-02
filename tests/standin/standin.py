@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 AERA | Erez Yaary
-"""standin.py - a stand-in Telegram data centre for EChat's rigs: MTProto 2.0's
+"""standin.py - a stand-in Telegram data center for EChat's rigs: MTProto 2.0's
 server side, on the TCP "intermediate" transport and the HTTP one, so the
 adapter and the window can be tested without an api_id or an account.
 
@@ -420,10 +420,54 @@ def restore_chats():
 
 
 
+# profile pictures (STANDIN_ICONS=1, the rigs'; off by default so that the speed rig has no lazy work): Ann's and
+# Tom's, and the club group's, each a small generated JPEG (a flat color and a white disc: no real picture)
+ICONS = [os.environ.get("STANDIN_ICONS") == "1"]
+ICON_PEOPLE = {2001: 9001, 2002: 9002}
+ICON_GROUP = {3001: 9100}       # the club group's id (GROUP[0]) -> its photo id
+ICON_COLOUR = {9001: (230, 120, 40), 9002: (40, 110, 200), 9100: (60, 160, 90)}
+ICON_CHANGED = {}               # photo id -> a newer id once the account "changed" the picture (the refresh's test)
+_icons = {}
+
+
+def icon_jpeg(photo_id):
+    """the small profile photo (160 x 160) of a photo id: a flat color, a white disc and a mark that differs per id"""
+    if photo_id not in _icons:
+        import io
+        from PIL import Image, ImageDraw
+        c = ICON_COLOUR.get(photo_id, (120, 120, 120))
+        im = Image.new("RGB", (160, 160), c)
+        d = ImageDraw.Draw(im)
+        d.ellipse((40, 30, 120, 110), fill=(255, 255, 255))
+        d.rectangle((20 + photo_id % 7 * 12, 120, 140, 150), fill=(255, 255, 255))
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=85)
+        _icons[photo_id] = b.getvalue()
+    return _icons[photo_id]
+
+
+def icon_photo_of(kind, pid):
+    """the photo id an account's peer has now (0: none)"""
+    if not ICONS[0]:
+        return 0
+    base = ICON_PEOPLE.get(pid, 0) if kind == "u" else ICON_GROUP.get(pid, 0) if kind == "g" else 0
+    return ICON_CHANGED.get(base, base)
+
+
+def photo_field(photo_id, dc=2):
+    """userProfilePhoto / chatPhoto (flags 0, photo_id, dc_id)"""
+    return i32(0x82d1f706) + i32(0) + i64(photo_id) + i32(dc)
+
+
+def chat_photo(photo_id):
+    return i32(0x1c6e1c11) + i32(0) + i64(photo_id) + i32(2) if photo_id else i32(C["chatPhotoEmpty"])
+
+
 def user_obj(uid, first, last, phone="", self_=False):
-    flags = 1 << 0 | 1 << 1 | 1 << 2 | (1 << 4 if phone else 0) | (1 << 10 if self_ else 0)
+    ph = icon_photo_of("u", uid)
+    flags = 1 << 0 | 1 << 1 | 1 << 2 | (1 << 4 if phone else 0) | (1 << 5 if ph else 0) | (1 << 10 if self_ else 0)
     return (i32(C["user"]) + i32(flags) + i32(0) + i64(uid) + i64(user_hash(uid)) + tlbytes(first.encode()) +
-            tlbytes(last.encode()) + (tlbytes(phone.encode()) if phone else b""))
+            tlbytes(last.encode()) + (tlbytes(phone.encode()) if phone else b"") + (photo_field(ph) if ph else b""))
 
 
 def peer_obj(kind, pid):
@@ -468,7 +512,7 @@ def users_chats(me, keys=()):
 
 def chats_and_users(me, keys=()):
     now = int(time.time())
-    chats = [i32(C["chat"]) + i32(0) + i64(GROUP[0]) + tlbytes(GROUP[1].encode()) + i32(C["chatPhotoEmpty"]) +
+    chats = [i32(C["chat"]) + i32(0) + i64(GROUP[0]) + tlbytes(GROUP[1].encode()) + chat_photo(icon_photo_of("g", GROUP[0])) +
              i32(4) + i32(now - 86400) + i32(1),
              channel_obj(CHANNEL[0], CHANNEL[1], False, now),
              channel_obj(ADMIN_CHANNEL[0], ADMIN_CHANNEL[1], True, now)]
@@ -585,7 +629,7 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, file=LOG, flush=True)
 
 
-# ---------------- the data centre ----------------
+# ---------------- the data center ----------------
 
 
 class DC:
@@ -1169,7 +1213,20 @@ class Session:
                 self.error(mid, 401, "AUTH_KEY_UNREGISTERED")
                 return
             r.int()                     # flags
-            if r.int() != 0x40181ffe:
+            loc = r.int()
+            if loc == 0x37257e99:       # inputPeerPhotoFileLocation: a profile photo (no file reference)
+                r.int()                 # its flags (big)
+                kind, who = read_input_peer(r)
+                photo_id = r.long()
+                offset, limit = r.long(), r.int()
+                if photo_id != icon_photo_of("u" if kind == "u" else kind, who) or not photo_id:
+                    self.error(mid, 400, "LOCATION_INVALID")
+                else:
+                    data = icon_jpeg(photo_id)[offset:offset + limit]
+                    self.dc.calls.append(("icon", offset, len(data), photo_id))
+                    self.result(mid, i32(0x096a18d5) + i32(0x007efe0e) + i32(int(time.time())) + tlbytes(data), pack=False)
+                return
+            if loc != 0x40181ffe:
                 raise ValueError("an InputFileLocation the stand-in doesn't know")
             pid, ph, ref, t = r.long(), r.long(), r.bytes(), r.bytes().decode()
             offset, limit = r.long(), r.int()

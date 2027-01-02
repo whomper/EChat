@@ -56,6 +56,7 @@ SCENARIOS = [
                    ("Authorization sent", 0, 0), ("GET cdn", 0, 0)]),
     ("photofallback", ["--no-proxy"], [("GET proxy missing -> 404", 1, 1), ("GET cdn attachment -> 200", 1, 1), ("Authorization sent", 0, 0)]),
     ("photofail", [], [("GET channels/:id/messages/:id -> 404", 1, 1), ("GET proxy", 0, 0), ("GET cdn", 0, 0)]),
+    ("icons", ["--icons", "--world"], [("GET cdn icon -> 200", 2, 2), ("GET cdn icon -> 404", 0, 0), ("Authorization sent", 0, 0)]),
     ("sendphoto", ["--perms"], [("POST channels/:id/messages (multipart) -> 200", 1, 1), ("-> 403", 0, 0),
                                  ("GET proxy attachment -> 200", 1, 1)]),
     ("noack", ["--heartbeat-ms", "300", "--no-ack"], [("gateway op 6", 1, 99)]),

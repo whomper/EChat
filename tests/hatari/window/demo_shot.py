@@ -76,7 +76,7 @@ def demo_data():
             (58, MAYA, False, 19, "On the Falcon itself? That's brilliant!", 57),
         ],
         ("g", 3001): [(41, NOA, False, 200, "Has anyone tried NVDI's new fonts?", 0),
-                      (42, BEN, False, 31, "Yes, they look great in 256 colours", 41)],
+                      (42, BEN, False, 31, "Yes, they look great in 256 colors", 41)],
         ("u", NOA): [(61, 0, True, 400, "Can you lend me the MIDI cable?", 0),
                      (62, NOA, False, 380, "Sure, I'll bring it on Saturday", 0)],
         ("u", BEN): [(71, BEN, False, 1500, "Thanks for the floppy images", 0),

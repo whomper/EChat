@@ -5,7 +5,7 @@
  * the User-Agent Discord asks for a bot, and
  * its rate limits kept simply: one request at a time on the kept connection, at least 100 ms apart (an account of
  * a person: 1 s apart, and 30 a minute at most), a 429's
- * retry_after honoured (no request goes before it), and a bucket that says it has nothing left holds the next
+ * retry_after honored (no request goes before it), and a bucket that says it has nothing left holds the next
  * request for a second (http.c gives no X-RateLimit-Reset-After, so the wait is a guess on the safe side).
  * A request blocks for its answer as http.c's calls do (its waits give the machine its turn: pf_idle).
  */
