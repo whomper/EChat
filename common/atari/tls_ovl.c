@@ -17,6 +17,7 @@
 #include "conn.h"
 #include "tls.h"
 #include "tlsovl.h"
+#include "../src/hwgate.h"
 #include "tlscrypto.h"
 #include "ovl.h"
 
@@ -121,7 +122,7 @@ int tls_ovl_load(char *err, int errlen)
 		return 0;
 	}
 	cpu = get_cookie(0x5F435055L);		/* _CPU: 0, 10, 20, 30, 40, 60 */
-	if (cpu < 20) {
+	if (!tls_cpu_ok(cpu, get_cookie(0x5F43465FL))) {	/* '_CF_': a ColdFire's _CPU is not the test */
 		str_copy(err, "a Direct connection needs a 68020 or better (a TT, a Falcon): "
 			 "use the Gateway", errlen);
 		return 0;

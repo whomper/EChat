@@ -18,6 +18,7 @@
 #include "plat.h"
 #include "../dsp/ec_prog.h"
 #include "../src/trail.h"
+#include "../src/hwgate.h"
 #ifdef TLS_TRAIL
 #include <stdio.h>
 void conn_log(const char *who, const char *dir, const char *text, long n);
@@ -36,7 +37,7 @@ long get_cookie(long id);
 
 int dspec_present(void)
 {
-	return (get_cookie(0x5F534E44L) & 8) != 0;	/* _SND: a DSP56001 */
+	return dsp_cookies_present(get_cookie(0x5F534E44L), get_cookie(0x5F43465FL));	/* _SND: a DSP56001, never on a ColdFire ('_CF_') */
 }
 
 static void pause_ms(unsigned long ms)

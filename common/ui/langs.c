@@ -992,7 +992,7 @@ static int send_set(langs *l)
 	}
 	conn_stop = 0;
 	if (!ok) {
-		alert(1, "[3][The languages can't be|changed: %s.|Change the ticks or cancel.][ OK ]", why);
+		alert(1, "[3][The languages can't be|changed: %s.|Change the choices or cancel.][ OK ]", why);
 		return 0;
 	}
 	l->job = job;
