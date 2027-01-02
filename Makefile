@@ -164,21 +164,36 @@ $(B)/itest_live: host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC
 	$(CC) $(SAN) -DTG_STANDIN $(HOSTINC) $(DC_INC) -o $@ host/telegram/mtplive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 # integration tests against local servers: the adapter and the stand-in DC, both transports
-itest: $(B)/itest_live $(B)/dclive
+itest: $(B)/itest_live $(B)/dclive $(B)/sglive
 	python3 tests/standin/itest.py $(B)/itest_live
 	python3 tests/discord/run.py $(B)/dclive
+	python3 tests/signal/run.py $(B)/sglive
 
 # ---- Discord: the adapter on the build machine, common's conn.c, http.c and ws.c over plain sockets (no TLS) ----
 DC = src/net/discord
-DC_SRC = $(DC)/dc_net.c $(DC)/dc_msg.c $(DC)/dc_rest.c $(DC)/dc_zlib.c $(DC)/dc_perm.c host/discord/hostplat.c \
+GW = src/net/gateway
+GW_SRC = $(GW)/gw_net.c $(GW)/gw_signal.c $(GW)/gw_wire.c $(GW)/gw_sha.c
+DC_SRC = $(GW_SRC) $(DC)/dc_net.c $(DC)/dc_msg.c $(DC)/dc_rest.c $(DC)/dc_zlib.c $(DC)/dc_perm.c host/discord/hostplat.c \
          $(COMMON)/src/ws.c $(COMMON)/src/conn.c $(COMMON)/src/tls_none.c $(COMMON)/src/http.c $(COMMON)/src/json.c \
          $(COMMON)/src/charset.c
 DC_INC = -I$(COMMON)/tests/connslice/stub -I$(DC)
-DC_HDR = $(wildcard $(DC)/*.h) $(COMMON)/src/ws.h $(COMMON)/src/json.h src/net/net.h
+DC_HDR = $(wildcard $(DC)/*.h $(GW)/*.h) $(COMMON)/src/ws.h $(COMMON)/src/json.h src/net/net.h
 
 # the adapter driven through net.h against tests/standin/discord_standin.py (tests/discord/run.py starts it)
 $(B)/dclive: host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(DC_HDR) $(B)/libbear.a | $(B)
 	$(CC) $(SAN) -Wno-unused-parameter $(HOSTINC) $(DC_INC) -o $@ host/discord/dclive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
+
+# the Signal adapter's helpers (SHA-256 and HMAC, the lines and escapes, the pairing secret as typed)
+$(B)/test_sg: tests/signal/test_sg.c $(GW)/gw_wire.c $(GW)/gw_sha.c $(GW)/gw.h | $(B)
+	$(CC) $(SAN) $(HOSTINC) -o $@ tests/signal/test_sg.c $(GW)/gw_wire.c $(GW)/gw_sha.c
+
+test-sg: $(B)/test_sg
+	python3 -I tests/signal/vec.py > $(B)/sgvec.txt
+	$(B)/test_sg $(B)/sgvec.txt
+
+# the adapter driven through net.h against tests/standin/signal_standin.py (tests/signal/run.py starts it)
+$(B)/sglive: host/signal/sglive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(DC_HDR) $(B)/libbear.a | $(B)
+	$(CC) $(SAN) -Wno-unused-parameter $(HOSTINC) $(DC_INC) -o $@ host/signal/sglive.c src/net/nets.c $(TG)/tg_net.c $(MTP_SRC) $(DC_SRC) $(B)/libbear.a
 
 # the message reader and the rest of what needs no network
 $(B)/test_dc: tests/discord/test_dc.c $(DC)/dc_msg.c $(DC)/dc_perm.c $(COMMON)/src/json.c $(COMMON)/src/charset.c $(COMMON)/src/util.c $(DC_HDR) | $(B)
@@ -219,8 +234,6 @@ test-discord-standin:
 test-zip:
 	python3 -I tests/zipcheck.py
 
-test: test-net test-tl test-mtp test-log test-discord-standin test-dc test-zip
-
 # Discord over TLS in Hatari (needs hatari, Xvfb and the build: `make -C atari` first, so not in `make test`): a
 # throwaway test CA as CACERT.PEM beside ECHATT.PRG, the stand-in serving TLS for fake-discord.test; the service must
 # come online. One rig at a time. Usage: make test-rig-tls [RIGWORK=dir]. `test-rig-tls-unfixed ECHATT_PRG=a build
@@ -232,6 +245,26 @@ test-rig-tls: atari
 test-rig-tls-unfixed:
 	@test -n "$(ECHATT_PRG)" || { echo "ECHATT_PRG=the ECHATT.PRG of a build without the fix"; exit 1; }
 	ECHATT_PRG=$(abspath $(ECHATT_PRG)) python3 tests/hatari/window/standin_rig.py $(RIGWORK) Falcon-4 --discord-tls-unfixed
+
+# the stand-in Signal Gateway (docs/GATEWAY-SIGNAL.md) against its own minimal client
+test-signal-standin:
+	python3 -I tests/standin/test_signal_standin.py
+
+# the pictures' cache and lazy queue (ui/icons.c: DESIGN-ICONS.md), against a fake clock, network and folder
+$(B)/test_icons: tests/icons/test_icons.c ui/icons.c ui/icons.h src/plat.h | $(B)
+	$(CC) $(SAN) -Isrc -Iui -o $@ tests/icons/test_icons.c ui/icons.c
+
+test-icons: $(B)/test_icons
+	$(B)/test_icons
+
+# the view kept between starts (ui/keepview.c): the INF lines' round trip and the fallbacks
+$(B)/test_keep: tests/keep/test_keep.c ui/keepview.c ui/keepview.h | $(B)
+	$(CC) $(SAN) -Iui -o $@ tests/keep/test_keep.c ui/keepview.c
+
+test-keep: $(B)/test_keep
+	$(B)/test_keep
+
+test: test-net test-tl test-mtp test-log test-discord-standin test-signal-standin test-dc test-sg test-icons test-keep test-zip
 
 # the network core as ColdFire code under qemu-m68k -cpu cfv4e (the FireBee), against the host's lines
 # (needs the cross compiler and qemu-user, so not in `make test`; tests/coldfire)
@@ -249,4 +282,4 @@ clean:
 	$(MAKE) -C tests/tgbench clean
 	$(MAKE) -C atari clean
 
-.PHONY: all atari firebee itest test test-zip zip-list test-rig-tls test-rig-tls-unfixed test-dc test-discord-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE
+.PHONY: all atari firebee itest test test-keep test-icons test-sg test-signal-standin test-zip zip-list test-rig-tls test-rig-tls-unfixed test-dc test-discord-standin test-cf check060 test-tl test-mtp test-net test-log clean dist help FORCE

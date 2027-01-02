@@ -195,6 +195,8 @@ static const char *h_setting(const char *name)
 
 static char phone[16];
 static int signed_in, wrong_given, asked_name, rows, rows_right, msgs, msgs_right, sent_back, answered, qr_seen;
+static int icons_asked, icons_ok, icons_wrong;
+static char icons_ver[16][2][48];
 static int by_qr, away, by_pw, pw_asked, pw_wrong, photos_asked, photos_ok, photo_big, named, waited, photo_failed, muted_seen, pinned_seen, set_asked, out_asked, out_seen, phone_after_out, photo_sent, sent_shown, ops_asked, gone_seen, link_step, link_seen, links_ok, find_step, found_n, found_mine, found_end;			/* MTPLIVE_QR=1: sign in by the QR code, not the number */
 
 /* MTPLIVE_PAGING=1 (the stand-in's long list, standin.many()): the chat list paged to its end, the
@@ -206,7 +208,7 @@ static int pg_n, pg_dups, pg_pages, pg_end, pg_phase, pg_ro_ok, pg_admin_ok, pg_
 static unsigned char pg_hist[PG_MAX + 1];
 static long pg_oldest;
 
-static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, h_file_size, h_file_read };
+static const ECN_HOST host = { h_open, h_read, h_write, h_close, ms_now, now_s, h_load, h_save, h_log, h_setting, 0, h_file_size, h_file_read, 0 };
 
 /* one start, until Online and what follows it, or an error; 0 when it got there */
 static int run(const char *what, unsigned long limit_ms)
@@ -256,6 +258,13 @@ static int run(const char *what, unsigned long limit_ms)
 				       ev.chat.flags & ECN_CHAT_GROUP ? "group " : "", ev.chat.unread, ev.chat.preview);
 				rows++;
 				listed = ms_now();
+				/* MTPLIVE_ICONS: each row with a picture asks for it (the stand-in's profile photos) */
+				if (getenv("MTPLIVE_ICONS") && ev.chat.icon[0] && icons_asked < 16 &&
+				    t->get_icon(n, ECN_ICON_CHAT, ev.chat.id) == ECN_OK) {
+					snprintf(icons_ver[icons_asked][0], 48, "%s", ev.chat.id);
+					snprintf(icons_ver[icons_asked][1], 48, "%s", ev.chat.icon);
+					icons_asked++;
+				}
 				/* the stand-in's: Atari Club pinned, a group, one unread, Tom's line */
 				if (!strcmp(ev.chat.title, "Atari Club") && ev.chat.flags & ECN_CHAT_PINNED &&
 				    ev.chat.flags & ECN_CHAT_GROUP && ev.chat.unread == 1 &&
@@ -364,6 +373,16 @@ static int run(const char *what, unsigned long limit_ms)
 						fclose(f);
 					}
 				}
+			} else if (ev.type == ECN_EV_ICON) {
+				int whole = ev.data && ev.len > 4 && ev.data[0] == 0xff && ev.data[1] == 0xd8 &&
+					    ev.data[ev.len - 2] == 0xff && ev.data[ev.len - 1] == 0xd9, i, right = 0;
+				for (i = 0; i < icons_asked; i++)
+					right |= !strcmp(icons_ver[i][0], ev.msg.chat) && !strcmp(icons_ver[i][1], ev.hint);
+				printf("  icon %s: %ld bytes%s, its version %s\n", ev.msg.chat, ev.len, whole ? ", a whole JPEG" : ", NOT a JPEG",
+				       right ? "as the row said" : "NOT as the row said");
+				icons_ok += whole && right && ev.code == ECN_ICON_CHAT;
+				icons_wrong += !whole || !right;
+				listed = ms_now();
 			} else if (ev.type == ECN_EV_AD) {
 				/* a channel's sponsored message: shown (told twice: reported once), then clicked */
 				printf("  sponsored in %s (#%s): %s / %s [%s] %s (%s)\n", ev.msg.chat, ev.msg.id, ev.ad.title,
@@ -606,6 +625,8 @@ static int run(const char *what, unsigned long limit_ms)
 				else if (gone_seen == 3 && step == 2)
 					step = t->delete_chat(n, "s4002", 0) == ECN_OK ? 3 : -1;
 				done = step < 0 || gone_seen >= 4;
+			} else if (getenv("MTPLIVE_ICONS")) {
+				done = 1;
 			} else if (getenv("MTPLIVE_STANDIN") && phase == 0) {
 				printf("  Ann's chat opened, and marked read\n");
 				t->open(n, "u2001", "", 20);
@@ -701,6 +722,10 @@ int main(int argc, char **argv)
 		      atoi(getenv("MTPLIVE_PAGING_CHATS")) : 0) || !pg_ro_ok || !pg_admin_ok || !pg_refused ||
 		      !pg_posted || !pg_post_back || !pg_live || pg_sender || !pg_start || gaps || pg_hist_dups ||
 		      pg_newer[0] != 40 || pg_newer[1] != 1020 || pg_newer_ok != 60 || pg_ads != 1 || pg_ad_ok != 1;
+	}
+	if (getenv("MTPLIVE_ICONS")) {		/* this run only asks for the profile pictures */
+		printf("icons: %d asked for, %d came whole with the versions the rows carried, %d wrong\n", icons_asked, icons_ok, icons_wrong);
+		bad = signed_in != 2 || icons_asked < 4 || icons_ok != icons_asked || icons_wrong;
 	}
 	if (getenv("MTPLIVE_SENDPHOTO")) {	/* this run only sends a photo */
 		printf("sending a photo: %s, its message %s\n", photo_sent > 0 ? "started" : "NOT started",

@@ -21,6 +21,7 @@ COMMON  ?= ../common
 O       := ../build/atari
 TG      := ../src/net/telegram
 DC      := ../src/net/discord
+GW      := ../src/net/gateway
 CFLAGS  := -m68000 -Os -fomit-frame-pointer -ffreestanding -fno-builtin -ffunction-sections -fdata-sections \
            -fno-pic -fno-pie -fno-tree-loop-distribute-patterns -fno-store-merging -fdisable-tree-bswap \
            -fno-asynchronous-unwind-tables -Wall -Wno-pointer-sign -DECHAT_TOS \
@@ -36,7 +37,7 @@ LDFLAGS := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(COMMON)/
 
 # the network core: the networks, Telegram's adapter and MTProto
 NET     := nets tg_net tg_chats tg_srp tg_thumb tg_link mtp mtp_keys mtp_pq mtp_pq_nw tl tl_gen \
-           dc_net dc_msg dc_rest dc_zlib dc_perm ws http json charset
+           dc_net dc_msg dc_rest dc_zlib dc_perm gw_net gw_signal gw_wire gw_sha ws http json charset
 # the Atari's: the host for the networks, files, TCP, TLS.OVL
 ATARI   := echat_host plat_tos libc tos net_tos sting tls_ovl ovl conn util secret ctime futil bigbuf inflate ll64
 OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI)))
@@ -44,11 +45,11 @@ OBJS    := $(addprefix $(O)/,crt0.o nf.o sting_s.o $(addsuffix .o,$(NET) $(ATARI
 # list; plat_tos.c is EChat's), and charset.c for the network's UTF-8
 UI      := cpucheck gem bidi crash help av alert dialog mbar popup aboutbox iconify winset clip dd fontsel panebar \
            text notify aboutline offdraw click hebkey arrowed theme tooltip dlgbuild field eye settings filepick \
-           dirlist fsel dirread gem_emu tz country find qr qrdraw \
+           dirlist fsel dirread gem_emu tz country find keepview qr qrdraw icons icons_gem \
            pic jpegdc tjpgd scrfmt scrpens pic_ovl dspjpeg bell progbar statbar
 PRGOBJS := $(addprefix $(O)/,crt0_prg.o nf.o sting_s.o crash_s.o echat.o version.o \
            $(addsuffix .o,$(NET) $(ATARI) $(UI)) coro_s.o bell_snd.o)
-HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(DC)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
+HDRS    := $(wildcard *.h ../src/*.h ../src/net/*.h $(TG)/*.h $(DC)/*.h $(GW)/*.h $(COMMON)/atari/*.h $(COMMON)/atari/include/*.h \
            $(COMMON)/src/*.h $(COMMON)/ui/*.h ../ui/*.h)
 
 all: $(O)/ECHAT.PRG $(O)/TGNET.TOS $(O)/ECHATT.PRG
@@ -123,6 +124,16 @@ $(O)/tgnet.elf: $(OBJS) $(O)/tgnet.o $(COMMON)/atari/link.ld
 $(O)/tgnet.o: ../tests/hatari/tgnet/tgnet.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# PALCHG.ACC (tests/hatari/window/palchg.c): the window rig's accessory that changes the screen's pens while EChat runs
+# (standin_rig.py --signal ... --only palette); not in `all`, never in a release
+palchg: $(O)/PALCHG.ACC
+$(O)/PALCHG.ACC: $(O)/palchg.elf $(COMMON)/tools/elf2tos.py
+	python3 $(COMMON)/tools/elf2tos.py $< $@
+$(O)/palchg.elf: $(addprefix $(O)/,crt0.o nf.o gem.o libc.o tos.o palchg.o) $(COMMON)/atari/link.ld
+	$(CC) $(LDFLAGS) -o $@ $(addprefix $(O)/,crt0.o nf.o gem.o libc.o tos.o palchg.o) -lgcc
+$(O)/palchg.o: ../tests/hatari/window/palchg.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
 # TLSBENCH.TOS (tests/aranym: a key exchange's costs through TLS.OVL's crypto, no network); not in `all`
 tlsbench: $(O)/TLSBENCH.TOS
 $(O)/TLSBENCH.TOS: $(O)/tlsbench.elf $(COMMON)/tools/elf2tos.py
@@ -139,6 +150,9 @@ $(O)/mtp.o $(O)/st/mtp.o: CFLAGS += -DMTP_PQ_NW
 # pq_begin takes it where echat_host.c's mc_pq_nowide says so)
 $(O)/mtp_pq_nw.o: $(TG)/mtp_pq.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -m68060 -DMTP_PQ_NW -c -o $@ $<
+$(O)/%.o: $(GW)/%.c $(HDRS) | $(O)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
 $(O)/%.o: $(DC)/%.c $(HDRS) | $(O)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(O)/%.o: $(TG)/%.c $(HDRS) | $(O)

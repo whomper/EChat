@@ -62,6 +62,7 @@ static char nf_buf[256];
 #include "tooltip.h"
 #include "dlgbuild.h"
 #include "settings.h"
+#include "keepview.h"
 #include "field.h"
 #include "charset.h"
 #include "ctime.h"
@@ -77,6 +78,8 @@ static char nf_buf[256];
 #include "scrfmt.h"
 #include "scrpens.h"
 #include "pic_ovl.h"
+#include "icons.h"
+#include "icons_gem.h"
 #include "dspjpeg.h"
 #include "coro.h"
 /* fontsel.h brings ui/ui.h's names for the shared blocks' drawing calls;
@@ -277,6 +280,7 @@ typedef struct {
 					   category (1 up; 0 none), indexes into gdt[] and cat[] */
 	short seq;			/* the order the service gave its rows in (a guild's channels) */
 	short agg;			/* a heading: the unread count of its rows */
+	unsigned long icon;		/* its picture's version, hashed (net.h's ECN_CHAT.icon), 0 none (docs/DESIGN-ICONS.md) */
 } ITEM;
 
 /* the rows, in a block that grows a step at a time as older chats come
@@ -294,12 +298,19 @@ static short nitems, list_top;
    them: items[0..nvis) is the list, the rest are rows not shown now (another
    service's, another guild's, a folded category's) and nitems the whole */
 static short nvis, nheads;
+/* pictures for chats and servers (docs/DESIGN-ICONS.md): the Settings check box (PICTURES= in ECHAT.INF), and whether
+   this screen can show them (icons_gem_init) */
+static short opt_pictures = 1, pic_ok;
+#define pic_show() (pic_ok && opt_pictures && icons_on())
+static void pic_view(void);
 #define MAXGD 24
 #define MAXCAT 96
 static struct {
 	short svc;
 	char name[ECN_NAME];
 	unsigned long used;		/* gd_clock when it was last picked (the picker lists the latest first) */
+	char gid[24];			/* the guild's id and the hash of its icon's version (ECN_CHAT.gid, gicon), for its picture */
+	unsigned long icon;
 } gdt[MAXGD];
 static short ngd;			/* guilds seen: a row's gi is the index + 1 */
 static struct {
@@ -311,6 +322,14 @@ static short ncat;
 static unsigned long gd_clock;
 static short seq_next;
 static short act_svc;			/* the service the list and the pane belong to (the rail's chosen square) */
+static KEEP_VIEW keep;			/* the view kept between starts (keepview.h): ECHAT.INF's LAST_SERVICE, LAST_CHANNEL */
+static short keep_pending;		/* the channel kept is to be found among the rows when they come */
+static short keep_open_due;		/* it came: shown and opened in the next turn that the list is in order */
+static void keep_note_svc(void);
+static void keep_note_chan(short sv, const char *id);
+static void keep_row(short sv, short i);
+static void keep_user(void);
+static void keep_turn(void);
 static char last_chat[ECHAT_SLOTS][ECN_ID];	/* each service's chat last open (kept while another service shows) */
 static short view_top[ECHAT_SLOTS];	/* and its list's top row */
 static short sel_gi[ECHAT_SLOTS];		/* each service's guild shown (gi), 0 until its first row */
@@ -465,6 +484,36 @@ static struct {
 	char key[SVC_SETS][16], val[SVC_SETS][64];	/* its INF section, as read */
 } svc[NSVC];
 static short nsvc;			/* the services this build has */
+/* a service reached only through the Gateway and linked to a phone by a QR code (Signal: DESIGN 16): no phone
+   number, no "Direct", no DSP; its own words for the link, its pairing secret and its failures */
+static short svc_linked(short i)
+{
+	return !(svc[i].net->caps & ECN_CAP_DIRECT) && (svc[i].net->caps & ECN_CAP_GATEWAY);
+}
+
+/* a setting of service i's INF section ("SERVER"), "" where it has none; set: made or changed (8 at most) */
+static const char *svc_val(short i, const char *key)
+{
+	short k;
+	for (k = 0; k < svc[i].nset; k++)
+		if (!strcmp(svc[i].key[k], key))
+			return svc[i].val[k];
+	return "";
+}
+
+static void svc_set_val(short i, const char *key, const char *v)
+{
+	short k;
+	for (k = 0; k < svc[i].nset && strcmp(svc[i].key[k], key); k++)
+		;
+	if (k == svc[i].nset) {
+		if (k >= SVC_SETS)
+			return;
+		svc[i].nset++;
+		strlcpy_(svc[i].key[k], key, sizeof(svc[i].key[k]));
+	}
+	strlcpy_(svc[i].val[k], v, sizeof(svc[i].val[k]));
+}
 static short last_svc = -1;		/* the one that spoke last (the status line) */
 static long ticks;			/* turns of the event loop */
 static short net_started;		/* net_begin ran (after the first draw) */
@@ -1420,7 +1469,7 @@ static void pens_init(void)
    the unread badge, Send, a reply's quote bar and an avatar; the read
    check marks' green an avatar too. Pane to ink are for 256 colors only */
 enum {
-	P_TICK = P_BASE,	/* the read ticks; an avatar */
+	P_TICK = P_BASE,	/* the read check marks; an avatar */
 	P_AV_RED, P_AV_MAG, P_AV_CYAN, P_AV_OLIVE,	/* the avatars' other four */
 	P_PANE,			/* the chat pane's ground (256) */
 	P_THEIRS, P_YOURS,	/* the bubbles' grounds (256) */
@@ -1900,6 +1949,25 @@ static const char *list_head(void)
 	return list_title;
 }
 
+/* the list shown has changed (scrolled, put in another order, another service or server): the pictures wanted are
+   asked for again for the rows now in view and the title bar, and the wants that are not repeated are dropped
+   (icons_view), so that a scrolled-past picture is never fetched, and one in view waits its turn however long it is */
+static void pic_view(void)
+{
+	short i, gi;
+	if (!pic_show())
+		return;
+	icons_view();
+	for (i = 0; i < list_rows && list_top + i < nvis; i++) {
+		const ITEM *it = &items[list_top + i];
+		if (!it->heading && it->icon && lrow_h - 12 >= ICON_ROW)
+			icons_get(it->svc, ICON_CHAT, it->id, it->icon, ICON_ROW, i);
+	}
+	gi = act_svc >= 0 && act_svc < nsvc && svc_tree[act_svc] ? sel_gi[act_svc] : 0;
+	if (gi > 0 && gdt[gi - 1].icon && gdt[gi - 1].gid[0])
+		icons_get(act_svc, ICON_SERVER, gdt[gi - 1].gid, gdt[gi - 1].icon, ICON_HEAD, -1);
+}
+
 /* a tree's heading row (a category's or "direct messages"): a triangle, its name in bold, its
    unread count on a badge while it is folded, on a gray band; y as an item's */
 static void draw_head_row(const ITEM *it, short x, short y, short lr)
@@ -2082,7 +2150,20 @@ static void draw_sidebar(void)
 			n = lmaxc - (right ? right / cw + 1 : 0);
 		if (n < 0)
 			n = 0;
-		head_text(x, ty_, hd, n);
+		{
+			/* a server's icon before its name (a service with servers, DESIGN-ICONS.md): 16 pixels in the 3
+			   characters' place; the name is cut that much shorter when it needs the room */
+			const void *gp = 0;
+			short gi = act_svc >= 0 && act_svc < nsvc && svc_tree[act_svc] ? sel_gi[act_svc] : 0;
+			if (gi > 0 && gdt[gi - 1].icon && gdt[gi - 1].gid[0] && title_h >= ICON_HEAD + 2 && lmaxc >= 12 && pic_show())
+				gp = icons_get(act_svc, ICON_SERVER, gdt[gi - 1].gid, gdt[gi - 1].icon, ICON_HEAD, -1);
+			if (gp) {
+				short room = (short)(lmaxc - (right ? right / cw + 1 : 0) - 3);
+				icons_gem_draw(gp, ICON_HEAD, x + (3 * cw - ICON_HEAD) / 2, wy + (title_h - ICON_HEAD) / 2);
+				head_text((short)(x + 3 * cw), ty_, hd, n > room ? (room > 0 ? room : 0) : n);
+			} else
+				head_text(x, ty_, hd, n);
+		}
 		if (tw_)
 			head_text(lbar.r.x - 3 - 8 - tw_ * cw - cw / 2, ty_, rt, tw_);
 		if (right >= 8)
@@ -2143,7 +2224,15 @@ static void draw_sidebar(void)
 					l = *c ? *c : '?';
 					if (l >= 'a' && l <= 'z')
 						l = (char)(l - 'a' + 'A');
-					if (!blit_shape(ax, ay, ad, ad, sel ? 0 : av_pen(hsh), &l, 1))
+					/* the chat's own small picture, where it has one and it is in (DESIGN-ICONS.md): in place of the
+					   letter, the disc's white ring round it on a chosen row; the letter until it is */
+					const void *pic = it->icon && ad >= ICON_ROW && pic_show() ?
+							  icons_get(it->svc, ICON_CHAT, it->id, it->icon, ICON_ROW, i) : 0;
+					if (pic) {
+						if (sel)
+							blit_shape(ax, ay, ad, ad, 0, 0, 0);
+						icons_gem_draw(pic, ICON_ROW, ax + (ad - ICON_ROW) / 2, ay + (ad - ICON_ROW) / 2);
+					} else if (!blit_shape(ax, ay, ad, ad, sel ? 0 : av_pen(hsh), &l, 1))
 						text(ax + (ad - cw) / 2, ay + (ad - ch) / 2, &l, 1, 0, sel ? pen[P_SEL] : 0);
 				}
 				draw_item_words(it, wx0, y, lr, sel ? 0 : 1);
@@ -2259,6 +2348,14 @@ static void draw_title(void)
 	title_xr = xr - badge * cw;
 	if (n > maxc)
 		n = maxc;
+	/* a passing notice that would not fit beside the title takes the room from it (all of it when under 6
+	   letters would be left): it is there for a few seconds, the chat's name is in the list and its tooltip */
+	if (notice[0] && tl > maxc - n - 1 && tl < maxc) {
+		n = maxc - tl - 1;
+		if (n < 6)
+			n = 0;
+		title_cut = 1;
+	}
 	text_bidi_on(tx, ty0, chat_title, n, 1, colour ? 0 : 1, 0, !colour);
 	/* a passing notice, else "group" or "channel", right-aligned in gray
 	   (in color white, not bold): whole, or not at all */
@@ -4185,6 +4282,7 @@ static void resort(void)
 	if (list_top > 0 && list_top >= nvis)
 		list_top = nvis > 0 ? nvis - 1 : 0;
 	say_view();
+	pic_view();
 	resort_due = 0;
 	rs_rows = 1;
 	if (!shown || rs_count < 0 || list_due || (dirty & (D_LIST | D_SIDEBAR | D_WHOLE)) || sb_hidden) {
@@ -4272,6 +4370,8 @@ static short gd_find(short sv, const char *name)
 	gdt[ngd].svc = sv;
 	strlcpy_(gdt[ngd].name, name, sizeof(gdt[ngd].name));
 	gdt[ngd].used = 0;
+	gdt[ngd].gid[0] = 0;
+	gdt[ngd].icon = 0;
 	return (short)++ngd;
 }
 
@@ -4335,6 +4435,10 @@ static void take_chat(short sv, const ECN_CHAT *c)
 		short gl = (short)strlen(c->guild);
 		to_atari(c->guild, gname, sizeof(gname), 0);
 		it->gi = (u8)gd_find(sv, gname);
+		if (it->gi && c->gid[0]) {		/* (a picture of the server: its id, and its icon's version) */
+			strlcpy_(gdt[it->gi - 1].gid, c->gid, sizeof(gdt[0].gid));
+			gdt[it->gi - 1].icon = c->gicon[0] ? icons_hash(c->gicon) : 0;
+		}
 		svc_tree[sv] = 1;
 		if (!sel_gi[sv] && it->gi)
 			sel_gi[sv] = it->gi;
@@ -4356,6 +4460,7 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	it->channel = (c->flags & ECN_CHAT_CHANNEL) != 0;
 	it->readonly = (c->flags & ECN_CHAT_READONLY) != 0;
 	it->sup = (c->flags & ECN_CHAT_SUPER) != 0;
+	it->icon = c->icon[0] ? icons_hash(c->icon) : 0;
 	it->heading = 0;
 	it->changed = 1;
 	NF_LINE("ECHAT row %s %s %d %s\n", svc[sv].net->name, it->id, it->unread, it->label);
@@ -4364,6 +4469,7 @@ static void take_chat(short sv, const ECN_CHAT *c)
 	else if (was >= 0 && it->unread > was)
 		new_msg_notice(i);	/* a new message in it (5.6) */
 	title_count();
+	keep_row(sv, i);
 	if (sv == cur_svc && !strcmp(it->id, cur_id)) {
 		if (strcmp(chat_title, it->label) || cur_group != it->group || cur_channel != it->channel) {
 			strlcpy_(chat_title, it->label, sizeof(chat_title));
@@ -4544,6 +4650,7 @@ typedef struct {
 	long jlen;
 	long used;
 	short told;			/* its rig line printed */
+	short pens;			/* jpg holds the screen's pens, EWPN (ECN_PHOTO_PENS), not a JPEG */
 } PHOTO;
 static PHOTO photos[PH_N];
 /* the photo viewer's picture (DESIGN 5.3), its id "v:" and the message's */
@@ -4822,7 +4929,7 @@ static void viewer_take(short sv, const ECN_EVENT *ev);
 static void ph_take(short sv, const ECN_EVENT *ev)
 {
 	PHOTO *e;
-	if (ev->code) {			/* the big one: the viewer's (5.3) */
+	if (ev->code & ECN_PHOTO_BIG) {	/* the big one: the viewer's (5.3) */
 		viewer_take(sv, ev);
 		return;
 	}
@@ -4845,6 +4952,7 @@ static void ph_take(short sv, const ECN_EVENT *ev)
 	}
 	memcpy(e->jpg, ev->data, (size_t)ev->len);
 	e->jlen = ev->len;
+	e->pens = (ev->code & ECN_PHOTO_PENS) != 0;
 	e->st = PH_GOT;
 }
 
@@ -4893,7 +5001,7 @@ static struct {
 	char id[ECN_ID];
 	unsigned char *jpg;
 	long jlen;
-	short w, h, gen;
+	short w, h, gen, pens;		/* pens: jpg is the screen's pens (EWPN), not a JPEG */
 } ph_in;
 
 /* the photo's decode may hold the DSP (common's dspjpeg.c, its Dsp_Lock)
@@ -5097,6 +5205,77 @@ static PIC *ph_viewer_decode(short *w, short *h, unsigned char **pens, void **af
 	}
 }
 
+/* EWeb's EWPN pens (what a Gateway made for the palette it was sent, net.h's palette: this screen's) as a byte a pen,
+   w by h: the box exactly (*w, *h: a chat's photo, the pens stretched or squeezed to it by nearest pixel) or, with fit,
+   the pens' own size cut down, its shape kept, to the room (*w, *h) and no bigger (the viewer's); *w and *h are the size
+   made. 0: not pens for this screen (a header that is not EWPN's, more pens than the screen has, too short) or no memory.
+   The pens' bits are 1, 2, 4 or 8 a pixel, a row a whole number of bytes, high bits first (aerapens.c) */
+static unsigned char *ph_ewpn(const unsigned char *d, long n, short *w, short *h, short fit)
+{
+	short sw, sh, bits, rb, tw = *w, th = *h, x, y, sy = 0;
+	long err;
+	unsigned char *out, *o;
+	short *xmap;
+	if (n < 20 || memcmp(d, "EWPN", 4) || d[4] != 1 || planes > 8)
+		return 0;
+	bits = d[5];
+	if ((bits != 1 && bits != 2 && bits != 4 && bits != 8) || d[7] + 1 > (1 << planes))
+		return 0;
+	sw = (short)(d[8] << 8 | d[9]);
+	sh = (short)(d[10] << 8 | d[11]);
+	rb = (short)((sw * bits + 7) / 8);
+	if (sw < 1 || sh < 1 || n < 20 + (long)rb * sh)
+		return 0;
+	if (fit) {			/* no bigger than it is, and its shape kept (ST medium: its pixels are twice as tall) */
+		short eh = sys_ch < 16 ? (short)((sh + 1) / 2) : sh;
+		if (sw <= tw && eh <= th)
+			tw = sw, th = eh;
+		else if ((long)sw * th > (long)eh * tw)
+			th = (short)((long)eh * tw / sw);
+		else
+			tw = (short)((long)sw * th / eh);
+		if (tw < 1 || th < 1)
+			return 0;
+	}
+	out = malloc((size_t)tw * th);
+	xmap = malloc((size_t)tw * sizeof(short));
+	if (!out || !xmap) {
+		free(out);
+		free(xmap);
+		return 0;
+	}
+	err = 0;
+	for (x = 0, sy = 0; x < tw; x++) {		/* the source column of each: no division in the loops */
+		xmap[x] = sy;
+		for (err += sw; err >= tw; err -= tw)
+			sy++;
+	}
+	o = out;
+	err = 0;
+	for (y = 0, sy = 0; y < th; y++) {
+		const unsigned char *r = d + 20 + (long)sy * rb;
+		for (x = 0; x < tw; x++) {
+			short sx = xmap[x];
+			unsigned char v = r[sx * bits >> 3];
+			if (bits == 8)
+				*o++ = v;
+			else
+				*o++ = (unsigned char)((v >> (8 - bits - ((sx * bits) & 7))) & ((1 << bits) - 1));
+		}
+		for (err += sh; err >= th; err -= th)
+			sy++;
+		if ((y & 15) == 15 && pic_poll && !pic_poll()) {
+			free(out);
+			free(xmap);
+			return 0;
+		}
+	}
+	free(xmap);
+	*w = tw;
+	*h = th;
+	return out;
+}
+
 /* the photo decoded, dithered and made into the screen's form, on its
    own stack (ph_work started it). The DSP's dither is PIC.OVL's of the
    whole picture (pic_ovl_dither), its poll every 4 rows a turn's chance;
@@ -5151,7 +5330,19 @@ static void ph_job(void *arg)
 	/* (not when the DSP failed its check or stopped answering before:
 	   the 68030's decode then, and the services go on) */
 	ph_dsp_job = pic_dsp != 0 && strcmp(pic_dsp_state(), "68030");
-	if (ph_in.id[0] == 't' && ph_in.id[1] == ':') {
+	if (ph_in.pens) {
+		/* the Gateway made it for this screen's pens (net.h's palette): no decode and no dither, the pens as they
+		   are, to the box's size (a chat's photo) or no bigger than its window (the viewer's) */
+		pens = ph_ewpn(ph_in.jpg, ph_in.jlen, &w, &h, ph_in.id[0] == 'v');
+		if (pens && ph_in.id[0] == 'v' && (w != v_ph.w || h != v_ph.h)) {
+			v_ph.w = w;
+			v_ph.h = h;
+		}
+		if (!pens)
+			why = PIC_DAMAGED;
+		p = 0;
+		ph_dsp_job = 0;
+	} else if (ph_in.id[0] == 't' && ph_in.id[1] == ':') {
 		/* a thumbnail (DESIGN 3.5): at its own few pixels, then enlarged
 		   smoothly to the box, blurred as it should look */
 		long sw = 0, sh = 0;
@@ -5167,7 +5358,7 @@ static void ph_job(void *arg)
 	} else if (ph_in.id[0] == 'v') {
 		p = ph_viewer_decode(&w, &h, &pens, &after, &why);
 		if (p && (w != v_ph.w || h != v_ph.h)) {
-			v_ph.w = w;	/* (ph_make's check, the viewer's centring) */
+			v_ph.w = w;	/* (ph_make's check, the viewer's centering) */
 			v_ph.h = h;
 		}
 	} else
@@ -5271,6 +5462,8 @@ static void ph_work(void)
 				e = &photos[i];
 	if (!e)
 		return;
+	if (icons_gem_busy())
+		icons_gem_abort();	/* (a picture's job under way is put aside: the chat's photo comes first) */
 	if (!dsp_asked) {
 		dsp_asked = 1;
 		if (dspjpeg_present())
@@ -5309,6 +5502,7 @@ static void ph_work(void)
 	ph_in.w = e->w;
 	ph_in.h = e->h;
 	ph_in.gen = ph_gen;
+	ph_in.pens = e->pens;
 	e->jpg = 0;
 	if (!coro_start(ph_job, 0, ph_stack, PH_STACK)) {
 		e->jpg = ph_in.jpg;	/* (never: one job at a time, and this is it) */
@@ -5555,6 +5749,7 @@ static void viewer_take(short sv, const ECN_EVENT *ev)
 		memcpy(v_jpg, ev->data, (size_t)ev->len);
 	v_ph.jpg = v_jpg;		/* the job's to read, the viewer's to keep (Save) */
 	v_jlen = v_ph.jlen = ev->len;
+	v_ph.pens = (ev->code & ECN_PHOTO_PENS) != 0;
 	v_ph.st = PH_GOT;
 	file_menu_update();
 	if (v_save_due) {
@@ -5854,6 +6049,10 @@ static void viewer_save(void)
 	char name[FP_NAMEW], path[FP_PATH + 16];
 	if (v_win < 0 || !v_msg[0])
 		return;
+	if (v_jpg && v_ph.pens) {	/* what came is pens for this screen, not a picture file */
+		say_notice("Can't save: made for this screen");
+		return;
+	}
 	if (!v_jpg) {
 		if (!v_save_due) {	/* once it has come; the title says so */
 			v_save_due = 1;
@@ -6751,8 +6950,117 @@ static short settings_due;		/* Settings to open at this page + 1, after the turn
 static void settings_open(void);
 static short sd_first;
 static void secret_ready(void);
+static short secret_own;		/* the pairing secret asked for by Settings' button: Cancel leaves the link as it is */
 static void svc_keys_load(short i);
 static const char *svc_keys_file(short i);
+
+/* the link's trouble of a linked service (Signal: DESIGN 16), told from the adapter's events (its codes, ECN_ERR_...
+   in net.h) as the family's alerts, shown after the turn (a dialog may be up: its QR code closes first). All words
+   are proposed, the owner's to confirm (NEXT.md) */
+enum { LA_NONE, LA_UNLINKED, LA_EXPIRED, LA_TIMEOUT, LA_REFUSED, LA_LIMIT, LA_FAILED, LA_NOANSWER, LA_LOCKED, LA_PHONE };
+static short link_due, link_svc = -1, link_days;
+static void svc_drop_chats(short i);
+
+static short link_error(short i, const ECN_EVENT *ev)
+{
+	short k = LA_NONE;
+	switch (ev->code) {
+	case ECN_ERR_UNLINKED:
+		k = LA_UNLINKED;
+		break;
+	case ECN_ERR_EXPIRED:
+		k = LA_EXPIRED;
+		break;
+	case ECN_ERR_LOCKED:
+		k = LA_LOCKED;
+		break;
+	case ECN_ERR_LINK_TIMEOUT:
+		k = LA_TIMEOUT;
+		break;
+	case ECN_ERR_LINK_REFUSED:
+		k = LA_REFUSED;
+		break;
+	case ECN_ERR_LINK_LIMIT:
+		k = LA_LIMIT;
+		break;
+	case ECN_ERR_LINK_FAILED:
+		k = LA_FAILED;
+		break;
+	case ECN_ERR_NOANSWER:
+		k = LA_NOANSWER;
+		break;
+	}
+	if (k == LA_NONE)
+		return 0;
+	if (k == LA_TIMEOUT && qr_off[i]) {	/* a code the user let go (Cancel) running out: not worth an alert */
+		strcpy(svc[i].status, "Not signed in");
+		last_svc = i;
+		status_update();
+		return 1;
+	}
+	if (qr_open == i)
+		qr_end = 1;		/* the code's dialog closes (its idle), then the alert */
+	link_due = k;
+	link_svc = i;
+	return 1;
+}
+
+/* the alert for what link_error found, in the main loop: "Link"/"New code" asks the service for a QR code
+   again, the other button leaves it not signed in (Options > Account... links later) */
+static void link_alert(void)
+{
+	short k = link_due, i = link_svc, r = 2, again = 1;
+	const ECN_NET *n;
+	if (!k || i < 0 || i >= nsvc || !svc[i].acct)
+		return;
+	link_due = 0;
+	n = svc[i].net;
+	NF_LINE("ECHAT link alert %d\n", k);
+	switch (k) {
+	case LA_UNLINKED:
+		r = alert(1, "[2][EChat was unlinked from Signal|(on the phone or by the|Gateway). Link again?][ Link | Not now ]");
+		break;
+	case LA_EXPIRED:
+		r = alert(1, "[2][The phone was not opened for|30 days, so Signal unlinked|EChat. Link again?][ Link | Not now ]");
+		break;
+	case LA_TIMEOUT:
+		r = alert(1, "[2][The code ran out before it was|scanned.|Get a new code?][New code| Cancel ]");
+		break;
+	case LA_REFUSED:
+		r = alert(1, "[2][The phone refused to link|EChat. Get a new code?][New code| Cancel ]");
+		break;
+	case LA_LIMIT:
+		r = alert(1, "[2][The phone has too many linked|devices: remove one in Signal,|Settings > Linked devices.|Then get a new code?][New code| Cancel ]");
+		break;
+	case LA_FAILED:
+		r = alert(1, "[2][Linking to Signal failed.|Get a new code?][New code| Cancel ]");
+		break;
+	case LA_NOANSWER:
+		if (alert(1, "[3][The Gateway does not answer.|Is it running, and is its|address right?][Settings...| OK ]") == 1)
+			settings_due = i + 1;
+		return;
+	case LA_LOCKED:
+		alert(1, "[3][The Gateway has locked this|address out for a while.|Try again in a few minutes.][ OK ]");
+		return;
+	case LA_PHONE:
+		alert(1, "[1][The phone has not been opened|for %d days. Signal will|unlink EChat soon. Open|Signal on the phone.][ OK ]", link_days);
+		return;
+	}
+	if (k == LA_UNLINKED || k == LA_EXPIRED) {	/* the chats are gone with the link */
+		svc[i].signed_in = 0;
+		svc_drop_chats(i);
+		title_count();
+	}
+	if (r == again && svc[i].acct) {
+		qr_off[i] = 0;
+		n->sign_in(svc[i].acct, ECN_ASK_QR, "");
+		return;
+	}
+	qr_off[i] = 1;
+	strcpy(svc[i].status, "Not signed in");
+	last_svc = i;
+	status_update();
+}
 
 /* what a service said happened */
 static void net_event(short i, const ECN_EVENT *ev)
@@ -6762,6 +7070,20 @@ static void net_event(short i, const ECN_EVENT *ev)
 	switch (ev->type) {
 	case ECN_EV_STATUS:		/* its words, the dot green when online */
 		to_atari(ev->text, svc[i].status, sizeof(svc[i].status), 0);
+		if (svc_linked(i)) {
+			/* the Gateway's warning about the phone (H offline, GATEWAY-SIGNAL 4.1) in the family's words:
+			   short on the status line, an alert from 25 days (the device is dropped at 30) */
+			if (!strncmp(svc[i].status, "Phone not seen for ", 19)) {
+				short d = (short)atoi(svc[i].status + 19);
+				snprintf(svc[i].status, sizeof(svc[i].status), "The phone was not opened for %d days", d);
+				if (d >= 25 && !link_due) {
+					link_due = LA_PHONE;
+					link_svc = i;
+					link_days = d;
+				}
+			} else if (!strncmp(svc[i].status, "Phone seen again", 16))
+				strcpy(svc[i].status, svc[i].signed_in ? "Signed in" : "Online");
+		}
 		if (strncmp(svc[i].status, "Checking your password", 22))
 			pw_dismissed[i] = 0;
 		/* the green dot: connected ("Online"), or signed in on top of it;
@@ -6795,6 +7117,8 @@ static void net_event(short i, const ECN_EVENT *ev)
 		if (qr_open < 0 && pw_open < 0)	/* over a dialog: the window under it is drawn after */
 			flush_dirty();
 		NF_LINE("ECHAT alert %s\n", t);
+		if (svc_linked(i) && link_error(i, ev))
+			break;			/* its own alert, after the turn (link_alert) */
 		if (svc_keys_file(i) && !echat_hosts[i].setting("api_id")[0]) {
 			/* sign-in needs the user's own pair (DESIGN 4.6): Settings at
 			   the service's page, opened after this turn (not in its poll) */
@@ -6849,6 +7173,9 @@ static void net_event(short i, const ECN_EVENT *ev)
 			ev->chat.flags & ECN_CHAT_READONLY ? " readonly" : "");
 		if (i == cur_svc && !strcmp(ev->chat.id, cur_id))
 			chat_menu_update();
+		break;
+	case ECN_EV_ICON:		/* a picture's bytes (or none): the cache's (icons.c) */
+		icons_got(i, ev->code, ev->msg.chat, ev->hint, ev->data, ev->data ? ev->len : 0);
 		break;
 	case ECN_EV_MESSAGE:
 		if (open)
@@ -6932,6 +7259,7 @@ static void net_event(short i, const ECN_EVENT *ev)
 	case ECN_EV_WAIT:		/* a pause asked for: its words, for its seconds */
 		to_atari(ev->text, wait_text, sizeof(wait_text), 0);
 		wait_until = tos_ms() + (unsigned long)(ev->seconds > 0 ? ev->seconds : 1) * 1000UL;
+		icons_wait(i, ev->seconds);	/* (no picture is asked of it for that long either) */
 		status_update();
 		break;
 	}
@@ -7184,10 +7512,14 @@ static void qr_dialog(short i, const char *title)
 {
 	static char line1[64];
 	const ECN_NET *n = svc[i].net;
-	short x, y, w, h, r, cancel, phone, rows, cols_ = 52, sc;
+	short x, y, w, h, r, cancel, phone = -1, rows, cols_ = 52, sc, lnk = svc_linked(i);
 	DLGB b;
 	if (qr_encode((const unsigned char *)qr_text, strlen(qr_text), qr_mod, &qr_size))
 		return;
+	if (lnk) {		/* the steps on the phone: two lines of the dialog's own (proposed words) */
+		cols_ = 62;
+		title = "Link EChat to Signal";
+	}
 	/* the box: the largest scale the screen leaves room for, 4 at most */
 	{
 		short room_h = desk_h - 11 * sys_ch, room_w = (cols_ - 4) * sys_cw, ew, eh;
@@ -7205,9 +7537,14 @@ static void qr_dialog(short i, const char *title)
 	snprintf(line1, sizeof(line1), "Scan this with %s on your phone:", n->title);
 	db_begin(&b, cols_, rows + 10);
 	signin_band(&b, cols_, title);
-	db_text(&b, 2, 2, line1);
-	/* the steps on the phone, in the network's words (the question's hint) */
-	db_text(&b, 2, 3, ask_hint);
+	if (lnk) {
+		db_text(&b, 2, 2, "On your phone open Signal, then Settings > Linked devices,");
+		db_text(&b, 2, 3, "choose Link new device and scan this code.");
+	} else {
+		db_text(&b, 2, 2, line1);
+		/* the steps on the phone, in the network's words (the question's hint) */
+		db_text(&b, 2, 3, ask_hint);
+	}
 	qr_area = db_add(&b, G_BOX, 0, 0, 0x00001100L, (cols_ - w) / 2, 5, w, rows);
 	qr_line_left = -1;
 	qr_tree = 0;
@@ -7215,8 +7552,12 @@ static void qr_dialog(short i, const char *title)
 	qr_line_obj = db_text(&b, 2, rows + 7, qr_line);
 	/* DESIGN 5.4's buttons: [ Use the number ] [ Cancel ], the number the
 	   default (Return), Cancel Esc's and Undo's */
-	phone = db_button(&b, cols_ - 30, rows + 7, 16, "Use the number", EXIT | DEFAULT);
-	cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT);
+	if (lnk)
+		cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT | DEFAULT);
+	else {
+		phone = db_button(&b, cols_ - 30, rows + 7, 16, "Use the number", EXIT | DEFAULT);
+		cancel = db_button(&b, cols_ - 12, rows + 7, 10, "Cancel", EXIT);
+	}
 	/* a corner no one clicks: pressed by qr_idle when the dialog is to close */
 	qr_wake = db_add(&b, G_IBOX, TOUCHEXIT, 0, 0, cols_ - 1, rows + 9, 1, 1);
 	db_end(&b);
@@ -7233,9 +7574,11 @@ static void qr_dialog(short i, const char *title)
 	{
 		short ax, ay;
 		objc_offset(b.tree, qr_area, &ax, &ay);
-		objc_offset(b.tree, phone, &x, &y);
-		NF_LINE("ECHAT qr dialog %d %d %d %d phone %d %d\n", ax, ay, b.tree[qr_area].ob_width,
-			b.tree[qr_area].ob_height, x + b.tree[phone].ob_width / 2, y + b.tree[phone].ob_height / 2);
+		short bt = phone >= 0 ? phone : cancel;
+		objc_offset(b.tree, bt, &x, &y);
+		NF_LINE("ECHAT qr dialog %d %d %d %d %s %d %d\n", ax, ay, b.tree[qr_area].ob_width,
+			b.tree[qr_area].ob_height, phone >= 0 ? "phone" : "cancel", x + b.tree[bt].ob_width / 2,
+			y + b.tree[bt].ob_height / 2);
 	}
 	dlg_idle = qr_idle;
 	for (;;) {
@@ -7504,6 +7847,19 @@ again_phone:
 		break;
 	case ECN_ASK_TOKEN:		/* a bot token (Discord's), masked as a password is */
 		snprintf(line2, sizeof(line2), "%s", ask_hint);
+		if (svc_linked(i)) {	/* Signal's: the Gateway's pairing secret (proposed words) */
+			db_begin(&b, 56, 12);
+			signin_band(&b, 56, title);
+			db_text(&b, 2, 2, "The Gateway's pairing secret (shown once");
+			db_text(&b, 2, 3, "when the Gateway was installed):");
+			if (ask_hint[0] && strncmp(ask_hint, "The Gateway's pairing secret", 28))	/* (the first ask's own is said above) */
+				db_text(&b, 2, 5, line2);
+			db_text(&b, 2, 7, "Secret");
+			field = db_framed(&b, db_pass(&b, 9, 7, a, 40, 95));
+			cancel = db_button(&b, 56 - 24, 10, 10, "Cancel", EXIT);
+			ok = db_button(&b, 56 - 12, 10, 10, "Sign in", EXIT | DEFAULT);
+			break;
+		}
 		db_begin(&b, 56, 11);
 		signin_band(&b, 56, title);
 		db_text(&b, 2, 2, n->about);
@@ -7528,6 +7884,19 @@ again_phone:
 		cancel = db_button(&b, 52 - 24, 10, 10, "Cancel", EXIT);
 		ok = db_button(&b, 52 - 12, 10, 10, "Sign up", EXIT | DEFAULT);
 		break;
+	case ECN_ASK_SERVER:		/* Signal: the Gateway's address is Settings' (its page), offered at once */
+		db_free(&b);
+		ask_say[0] = 0;
+		NF_LINE("ECHAT ask server %s\n", n->name);
+		if (alert(1, "[1][%s needs your Gateway's|address: its host, or|host:port (8880 if no port).][Settings...|Cancel]", n->title) == 1)
+			settings_due = i + 1;
+		else {
+			strcpy(svc[i].status, "No Gateway address");
+			last_svc = i;
+			status_update();
+		}
+		NF_LINE("ECHAT asked\n");
+		return;
 	default:			/* a QR code, a user name, a server: not yet */
 		db_free(&b);
 		ask_say[0] = 0;
@@ -7572,6 +7941,8 @@ again_phone:
 	}
 	if (r != ok || !a[0]) {
 		memset(a, 0, sizeof(a));
+		if (secret_own || (ask == ECN_ASK_TOKEN && svc[i].online))
+			return;			/* a new secret not given: the link goes on as it was */
 		strcpy(svc[i].status, "Not signed in");
 		last_svc = i;
 		status_update();
@@ -7768,6 +8139,34 @@ static void svc_keys_load(short i)
 	NF_LINE("ECHAT api %s\n", echat_api_isset(i) ? "set" : "not set");
 }
 
+/* the screen's pens for a Gateway asked for pens (net.h's palette): the registers' colors, by register (common's
+   scrpens.c, as the dither takes them), 0 past 8 planes. rgb has room for 256 */
+static int ui_palette(unsigned char *rgb, int max)
+{
+	if (max < 1 << planes)
+		return 0;
+	return planes <= 8 ? scr_pens(vh, planes, (unsigned char (*)[3])rgb) : 0;
+}
+
+/* what a Gateway is told of this machine in HELLO (GATEWAY-PROTOCOL 3.3, 8.1): its class from the cookies (_MCH: ST,
+   STE, TT, Falcon; a 68060 on a Falcon is a CT60), the pictures it wants (pens on a 68000, which cannot decode a JPEG
+   in any useful time; the 68020 and up decode their own), the pens' count and the biggest picture the screen shows.
+   Set before the INF's own keys, so a line in the INF ([SIGNAL] PICTURE=pens or jpeg) wins */
+static void svc_pictures_set(short i)
+{
+	long mch = get_cookie(0x5F4D4348L) >> 16, cpu = get_cookie(0x5F435055L);	/* '_MCH', '_CPU' */
+	char b[16];
+	echat_set(i, "machine", mch == 0 ? "st" : mch == 1 ? "ste" : mch == 2 ? "tt" : mch == 3 ? (cpu >= 60 ? "ct60" : "falcon") : "other");
+	if (cpu < 20 && planes <= 8) {
+		echat_set(i, "picture", "pens");
+		snprintf(b, sizeof(b), "%d", 1 << planes);
+		echat_set(i, "colors", b);
+	} else
+		echat_set(i, "picture", "jpeg");
+	snprintf(b, sizeof(b), "%dx%d", scr_w, scr_h);
+	echat_set(i, "maxpic", b);
+}
+
 /* service i started: its settings to the host, its account made and
    connected; events follow */
 static short nostack_told;	/* the "no network software" alert is shown once a session */
@@ -7800,6 +8199,8 @@ static void svc_start(short i)
 	}
 	secret_ready();
 	svc_keys_load(i);
+	if (svc[i].net->caps & ECN_CAP_GATEWAY)
+		svc_pictures_set(i);
 	for (k = 0; k < svc[i].nset; k++) {
 		char low[16];
 		short j;
@@ -7833,6 +8234,7 @@ static void svc_stop(short i)
 		svc[i].acct = 0;
 	}
 	svc[i].online = svc[i].signed_in = 0;
+	icons_drop(i);
 	svc_drop_chats(i);
 }
 
@@ -7863,6 +8265,7 @@ static void svc_drop_chats(short i)
 	order_items();
 	lcur = -1;
 	list_top = 0;
+	icons_view();
 	if (cur_svc == i)
 		close_chat();
 	if (ask_svc == i)
@@ -8009,6 +8412,8 @@ static short inf_setting(const char *l)
 		opt_muted = inf_num(&v) != 0;
 	} else if (inf_key(l, "NOTIFY", &v)) {
 		opt_notify = inf_num(&v) != 0;
+	} else if (inf_key(l, "PICTURES", &v)) {
+		opt_pictures = inf_num(&v) != 0;
 	} else if (inf_key(l, "NATFEATS", &v)) {
 		/* the emulator's console, for the test rigs only (common's
 		   nf.S): written back only when read */
@@ -8025,7 +8430,7 @@ static short inf_setting(const char *l)
 		strlcpy_(tz_name, v, sizeof(tz_name));
 	} else if (inf_key(l, "PHOTO_DIR", &v)) {
 		strlcpy_(send_dir, v, sizeof(send_dir));
-	} else
+	} else if (!kv_line(&keep, l))
 		return 0;
 	return 1;
 }
@@ -8066,7 +8471,7 @@ static short inf_sect_of(const char *l)
 }
 
 static const char *const inf_opts[] = {
-	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS"
+	"FONT", "LOG", "BELL", "NOTIFY", "NOTIFY_MUTED", "PANES", "PHOTO_DIR", "WINDOW", "TZ", "NATFEATS", "PICTURES", "LAST_SERVICE", "LAST_CHANNEL"
 };
 #define INF_OPTS (short)(sizeof(inf_opts) / sizeof(inf_opts[0]))
 
@@ -8084,7 +8489,7 @@ static short inf_name(short sect, short k, char *name)
 	} else {
 		if (k)
 			return 0;
-		strcpy(name, "DSP");
+		strcpy(name, svc_linked(sect - 2) ? "SERVER" : "DSP");
 	}
 	return 1;
 }
@@ -8096,10 +8501,22 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 	short add = 1;
 	const char *s = 0;
 	u16 n = 0;
+	if (sect == 0 && k >= 11) {		/* the view kept (keepview.h), after PICTURES */
+		char name[24];
+		const char *kn;
+		short r = kv_value(&keep, (short)(k - 11), name, v, vn, &kn);
+		strlcpy_(note, kn, nn);
+		return r > 0;
+	}
 	if (sect == 1) {
 		snprintf(note, nn, "%s: 1 on, 0 off (Settings > Services)", svc[k].net->title);
 		snprintf(v, vn, "%d", svc[k].on);
 		return 1;
+	}
+	if (sect >= 2 && svc_linked(sect - 2)) {	/* the Gateway's address */
+		strlcpy_(note, "the Gateway's address: host or host:port, 8880 when no port (Settings > its page)", nn);
+		strlcpy_(v, svc_val(sect - 2, "SERVER"), vn);
+		return v[0] != 0;
 	}
 	if (sect >= 2) {
 		strlcpy_(note, "the DSP for the key exchange: 1 on, 0 off (Settings > its page)", nn);
@@ -8130,13 +8547,14 @@ static short inf_value(short sect, short k, char *v, short vn, char *note, short
 		strlcpy_(v, tz_name, vn);
 		s = "the time zone, as Europe/London; empty = the system's TZ, else UTC";
 		break;
+	case 10: n = opt_pictures; s = "pictures for chats and servers (Settings > Pictures): 1 on, 0 off"; break;
 	default:
 		n = (u16)nf_on;
 		s = "the emulator's console, for the test rigs (1 on)";
 		add = nf_read;
 		break;
 	}
-	if ((k >= 1 && k <= 5) || k == 9)
+	if ((k >= 1 && k <= 5) || k == 9 || k == 10)
 		snprintf(v, vn, "%u", n);	/* a number */
 	strlcpy_(note, s, nn);
 	return add;
@@ -8375,6 +8793,7 @@ static void view_changed(void)
 	rs_count = -1;
 	list_due = rs_bar = 0;
 	say_view();
+	pic_view();
 	dirty |= D_SIDEBAR | D_LIST | D_RAIL | D_TITLE;
 	resort_due = 0;
 	svc_menu_tick();
@@ -8392,6 +8811,7 @@ static void svc_activate(short sv, short reopen)
 	view_top[act_svc] = list_top;
 	act_svc = sv;
 	list_top = view_top[sv];
+	keep_note_svc();
 	NF_LINE("ECHAT service %s\n", svc[sv].net->name);
 	view_changed();
 	if (!reopen)
@@ -8442,6 +8862,7 @@ static short item_reveal(short i)
 		view_top[act_svc] = list_top;
 		act_svc = sv;
 		list_top = view_top[sv];
+		keep_note_svc();
 	}
 	if (svc_tree[sv]) {
 		if (gi) {
@@ -8480,6 +8901,7 @@ static void guild_pick(short gi)
 	if (gi <= 0 || gi > ngd || gi == sel_gi[act_svc])
 		return;
 	sel_gi[act_svc] = gi;
+	keep_user();
 	gdt[gi - 1].used = ++gd_clock;
 	list_top = 0;
 	NF_LINE("ECHAT guild %s\n", gdt[gi - 1].name);
@@ -8576,6 +8998,7 @@ static void open_item_msg(short i, const char *msg)
 	it = &items[i];
 	sv = it->svc;
 	strlcpy_(last_chat[sv], it->id, sizeof(last_chat[sv]));
+	keep_note_chan(sv, it->id);
 	if (reply_id[0])
 		set_reply(-1);
 	free_msgs();
@@ -9202,6 +9625,7 @@ static void list_scrolled(short old)
 	GRECT m;
 	if (n == 0)
 		return;
+	pic_view();
 	lbar.top = list_top;
 	if (rs_bar || list_due) {
 		rs_bar = list_due = 0;	/* (the slider or the rows not yet drawn as they are: the whole list) */
@@ -9574,7 +9998,7 @@ static void find_dialog(void)
 	got = find_run(&hooks, &pick);
 	dirty |= D_ALL;
 	if (!got) {
-		NF_LINE("ECHAT find cancelled\n");
+		NF_LINE("ECHAT find canceled\n");
 		return;
 	}
 	NF_LINE("ECHAT find pick %s %s\n", pick.id, pick.mine ? "mine" : "found");
@@ -9671,7 +10095,7 @@ static void chat_delete(short i)
 		go = alert(2, "[2][Delete the chat %s?|You leave the group, and its|messages go from your account.][Delete|Cancel]", nm) == 1;
 	}
 	if (!go) {
-		NF_LINE("ECHAT delete cancelled\n");
+		NF_LINE("ECHAT delete canceled\n");
 		return;
 	}
 	if (net->delete_chat(svc[it->svc].acct, it->id, both) == ECN_OK) {
@@ -9697,7 +10121,7 @@ static void chat_leave(short i)
 	else
 		go = alert(2, "[2][Leave the group %s?|You stop getting its messages.|You can join it again|if it lets you.][Leave|Cancel]", nm) == 1;
 	if (!go) {
-		NF_LINE("ECHAT leave cancelled\n");
+		NF_LINE("ECHAT leave canceled\n");
 		return;
 	}
 	if (net->leave(svc[it->svc].acct, it->id) == ECN_OK) {
@@ -9733,6 +10157,7 @@ static void chat_gone(short sv, const char *id)
 	lcur = -1;
 	if (list_top >= nvis)
 		list_top = nvis > 0 ? nvis - 1 : 0;
+	pic_view();
 	if (sv == cur_svc && !strcmp(id, cur_id)) {
 		close_chat();
 		chat_menu_update();
@@ -10281,6 +10706,83 @@ static void move_cursor(short d)
 		redraw_item_row(lcur);
 }
 
+/* ---- pictures for chats and servers (docs/DESIGN-ICONS.md): what icons.c asks of the window ---- */
+
+static int pic_ask(int sv, int what, const char *id)
+{
+	int r;
+	if (sv < 0 || sv >= nsvc || !svc[sv].acct || !svc[sv].net->get_icon)
+		return ICON_NOPE;
+	r = svc[sv].net->get_icon(svc[sv].acct, what, id);
+	return r == ECN_OK ? ICON_ASKED : r == ECN_E_NOTYET ? ICON_BUSY : ICON_NOPE;
+}
+
+static int pic_svc_ok(int sv)
+{
+	return sv >= 0 && sv < nsvc && svc[sv].acct && svc[sv].on && svc[sv].online && svc[sv].signed_in;
+}
+
+/* a service's pictures may be written to disk: all services' (the owner decided 28 Dec 2026 that Signal's too, like the others; DESIGN-ICONS.md 7) */
+static int pic_disk_ok(int sv)
+{
+	return sv >= 0 && sv < nsvc;
+}
+
+/* the least time between a service's requests: Discord's CDN gets the user's bot rules (no fast requests) */
+static long pic_gap(int sv)
+{
+	return sv >= 0 && sv < nsvc && !strcmp(svc[sv].net->name, "discord") ? 1500 : 600;
+}
+
+static void pic_redraw(int sv, int what, const char *id, int size)
+{
+	static long ready;
+	(void)size;
+	if (what == ICON_SERVER)
+		redraw(D_SIDEBAR, lstx, wy, sb_w, title_h);
+	else {
+		short k = find_item(sv, id);
+		if (k >= 0)
+			redraw_item_row(k);
+	}
+	NF_LINE("ECHAT icon ready %ld\n", ++ready);
+}
+
+/* no icon work while the window isn't the one in use: not on top or iconified, a drawing due, a photo in work or the
+   viewer open */
+static int pic_can_work(void)
+{
+	short top, d;
+	if (quit || win_icon || dirty || ph_busy || v_win >= 0)
+		return 0;
+	wind_get(0, WF_TOP, &top, &d, &d, &d);
+	return top == win;
+}
+
+static void pic_start(void)
+{
+	static char dir[200];
+	ICON_CFG c;
+	/* where there is room (colour, 16 colours or more, the 8 x 16 font: the avatar's disc is 26 pixels) and a CPU for it
+	   (a 68020 or better, or a ColdFire): the ST family keeps its letters (DESIGN-ICONS.md 1) */
+	pic_ok = (short)(colour && ncolors >= 16 && sys_ch >= 16 && (get_cookie(0x5F435055L) >= 20 || get_cookie(0x5F43465FL)) &&
+			 icons_gem_init(vh, planes, ncolors));
+	memset(&c, 0, sizeof(c));
+	inf_path(dir, sizeof(dir), "ICONS");
+	c.dir = dir;
+	c.ms = pf_ms;
+	c.ask = pic_ask;
+	c.svc_ok = pic_svc_ok;
+	c.disk_ok = pic_disk_ok;
+	c.gap = pic_gap;
+	c.make = icons_gem_make;
+	c.abort = icons_gem_abort;
+	c.redraw = pic_redraw;
+	c.can_work = pic_can_work;
+	icons_init(&c, 32, opt_pictures && pic_ok);
+	NF_LINE("ECHAT pictures %s\n", pic_ok ? (opt_pictures ? "on" : "off") : "none");
+}
+
 /* Options > Settings... (^,): the family's dialog (common/ui/settings.c;
  * the guidelines, 6.1; ClaudeST's use of it): the list of pages at the
  * left, Cancel and OK at the bottom right. Services first: a check box for each
@@ -10311,12 +10813,43 @@ static void sd_services(SETTINGS *s, short x, short y, void *user)
 static char sd_id[16], sd_hash[40];
 static short sd_keys_svc = -1, sd_id_obj, sd_hash_obj;
 
+/* a linked service's (Signal's) page: its Gateway's address; its pairing secret is asked when it connects
+   (the sign-in dialog), never kept in the INF */
+static char sd_srv[NSVC][64];
+static short sd_srv_obj[NSVC], sd_sec_obj[NSVC];
+
+/* its button: the pairing secret's dialog (the one of signing in, "Sign in to Signal") at once, and the secret
+   the adapter keeps and links again with. A service that is off has no adapter to give it to */
+static void ask_sign_in(void);
+static void sd_secret(SETTINGS *s, void *user)
+{
+	short i = (short)(long)user;
+	(void)s;
+	if (i < 0 || i >= nsvc || !svc[i].acct) {
+		alert(1, "[1][%s is switched off.|Check it under Services,|press OK, then try again.][ OK ]", svc[i < 0 || i >= nsvc ? 0 : i].net->title);
+		return;
+	}
+	ask_pending = ECN_ASK_TOKEN;
+	ask_svc = i;
+	ask_hint[0] = 0;
+	secret_own = 1;
+	ask_sign_in();
+	secret_own = 0;
+}
+
 static void sd_service(SETTINGS *s, short x, short y, void *user)
 {
 	short i = sd_page++, g;
 	(void)y; (void)user;
 	if (i >= nsvc)
 		return;
+	if (svc_linked(i)) {
+		sd_s = s;
+		set_text(s, x, set_y(s, 0), "Gateway address");
+		sd_srv_obj[i] = set_long(s, x, set_y(s, 1), sd_srv[i], 34, 63, 0);
+		sd_sec_obj[i] = set_button(s, x, set_y(s, 3), 18, "Pairing secret...", sd_secret, (void *)(long)i);
+		return;
+	}
 	set_text(s, x, set_y(s, 0), "Connect:");
 	g = set_radio(s, x, set_y(s, 1), 9, sd_ways, 2, &sd_way[i]);
 	if (g)
@@ -10346,8 +10879,20 @@ static short all_of(const char *t, const char *set)
    characters; else the family's alert, at the field (ClaudeST's sd_check) */
 static int sd_check(SETTINGS *s, void *user)
 {
-	short bad = 0;
+	short bad = 0, k;
 	(void)user;
+	for (k = 0; k < nsvc; k++)
+		if (svc_linked(k) && sd_srv[k][0]) {
+			/* host or host:port: no blanks, a port of digits that fits */
+			char *c = strrchr(sd_srv[k], ':');
+			short ok = !strchr(sd_srv[k], ' ') && sd_srv[k][0] != ':' && (!c || (c[1] && strlen(c + 1) <= 5 && all_of(c + 1, "0123456789") && atol(c + 1) > 0 && atol(c + 1) < 65536));
+			if (!ok) {
+				alert(1, "[1][The Gateway's address is a|host name or number, with|:port if it is not 8880.][ OK ]");
+				set_show(s, k + 1);
+				set_focus(s, sd_srv_obj[k]);
+				return 0;
+			}
+		}
 	if (sd_keys_svc < 0 || (!sd_id[0] && !sd_hash[0]))
 		return 1;
 	if (!sd_id[0] || !all_of(sd_id, "0123456789") || atol(sd_id) <= 0 || strlen(sd_id) > 10) {
@@ -10390,6 +10935,16 @@ static void sd_drawn(OBJECT *tree, short band)
 			NF_LINE("ECHAT settings notices tab %d %d bell %d %d\n", tx + 8, ty + 4, ix + 8, iy + 4);
 			break;
 		}
+	for (i = 0; i < nsvc; i++)
+		if (svc_linked(i)) {
+			objc_offset(tree, set_obj_tab(sd_s, i + 1), &tx, &ty);
+			objc_offset(tree, sd_srv_obj[i], &ix, &iy);
+			objc_offset(tree, set_obj_ok(sd_s), &hx, &hy);
+			NF_LINE("ECHAT settings gateway %s tab %d %d addr %d %d ok %d %d\n", svc[i].net->name, tx + 8, ty + 4,
+				ix + 8, iy + 4, hx + 8, hy + 4);
+			objc_offset(tree, sd_sec_obj[i], &ix, &iy);
+			NF_LINE("ECHAT settings secret %s button %d %d\n", svc[i].net->name, ix + 8, iy + 4);
+		}
 	if (sd_keys_svc < 0)
 		return;
 	objc_offset(tree, set_obj_tab(sd_s, sd_keys_svc + 1), &tx, &ty);
@@ -10411,6 +10966,28 @@ static void sd_notices(SETTINGS *s, short x, short y, void *user)
 	set_tick(s, x, set_y(s, 2), "Also for muted chats", &sd_muted);
 }
 
+/* Settings > Pictures (DESIGN-ICONS.md 6): the check box, and the cache cleared after asking */
+static short sd_pic;
+
+static void sd_pic_clear(SETTINGS *s, void *user)
+{
+	(void)s; (void)user;
+	if (alert(2, "[2][Remove the saved pictures?|They are fetched again as|chats come into view.][Remove|Cancel]") == 1) {
+		icons_clear();
+		NF_LINE("ECHAT icon cache cleared\n");
+	}
+}
+
+static void sd_pictures(SETTINGS *s, short x, short y, void *user)
+{
+	short t;
+	(void)y; (void)user;
+	t = set_tick(s, x, set_y(s, 0), "Show pictures for chats", &sd_pic);
+	if (!pic_ok)
+		set_tick_enable(s, t, 0);	/* (this screen has no room for them) */
+	set_button(s, x, set_y(s, 2), 22, "Clear icon cache...", sd_pic_clear, 0);
+}
+
 static void settings_uncovered(short x, short y, short w, short h)
 {
 	redraw(D_ALL, x, y, w, h);
@@ -10418,7 +10995,7 @@ static void settings_uncovered(short x, short y, short w, short h)
 
 static void settings_open(void)
 {
-	static SET_PAGE pages[NSVC + 2];
+	static SET_PAGE pages[NSVC + 3];
 	SET_DEF d;
 	short ok, i, w = SET_PW, set_on = 0;
 
@@ -10433,6 +11010,11 @@ static void settings_open(void)
 	}
 	pages[nsvc + 1].name = "Notices";
 	pages[nsvc + 1].build = sd_notices;
+	pages[nsvc + 2].name = "Pictures";
+	pages[nsvc + 2].build = sd_pictures;
+	sd_pic = opt_pictures;
+	for (i = 0; i < nsvc; i++)
+		strlcpy_(sd_srv[i], svc_linked(i) ? svc_val(i, "SERVER") : "", sizeof(sd_srv[i]));
 	sd_bell = opt_bell;
 	sd_notify = opt_notify;
 	sd_muted = opt_muted;
@@ -10449,7 +11031,7 @@ static void settings_open(void)
 	memset(&d, 0, sizeof(d));
 	d.title = "Settings";
 	d.pages = pages;
-	d.npages = nsvc + 2;
+	d.npages = nsvc + 3;
 	d.page_w = w;
 	d.height = nsvc + 7 > 11 ? nsvc + 7 : 11;
 	if (i < nsvc && d.height < 16)
@@ -10492,6 +11074,20 @@ static void settings_open(void)
 		memset(sd_id, 0, sizeof(sd_id));
 		memset(sd_hash, 0, sizeof(sd_hash));
 	}
+	if (opt_pictures != sd_pic) {
+		opt_pictures = sd_pic;
+		icons_enable(opt_pictures && pic_ok);
+		dirty |= D_LIST;
+	}
+	for (i = 0; i < nsvc; i++)
+		if (svc_linked(i) && strcmp(sd_srv[i], svc_val(i, "SERVER"))) {
+			svc_set_val(i, "SERVER", sd_srv[i]);
+			echat_set(i, "server", sd_srv[i]);
+			if (svc[i].acct && svc[i].on && sd_on[i]) {
+				svc_stop(i);	/* the Gateway at its new address */
+				svc_start(i);
+			}
+		}
 	opt_bell = sd_bell;
 	opt_notify = sd_notify;
 	if (opt_muted != sd_muted) {
@@ -10554,9 +11150,11 @@ static void svc_sign_out(short i)
 	if (!svc[i].acct || !net->sign_out)
 		return;
 	NF_LINE("ECHAT ask sign out %s\n", net->name);
-	if (alert(2, "[2][Sign out of %s?|This Atari's keys and cache|for it are wiped: signing in|again needs a new code.][Sign out|Cancel]",
+	if (svc_linked(i) ? alert(2, "[2][Sign out of %s?|The Gateway forgets this|account and its messages.|Remove EChat in Signal,|Linked devices, on the phone.][Sign out|Cancel]",
+				  net->title) != 1 :
+	    alert(2, "[2][Sign out of %s?|This Atari's keys and cache|for it are wiped: signing in|again needs a new code.][Sign out|Cancel]",
 		  net->title) != 1) {
-		NF_LINE("ECHAT sign out cancelled\n");
+		NF_LINE("ECHAT sign out canceled\n");
 		return;
 	}
 	if (net->sign_out(svc[i].acct) != ECN_OK) {
@@ -10566,6 +11164,7 @@ static void svc_sign_out(short i)
 	NF_LINE("ECHAT signed out %s\n", net->name);
 	svc[i].signed_in = 0;
 	svc_drop_chats(i);
+	icons_clear();		/* its people's pictures too: the cache is wiped with the keys (DESIGN-ICONS.md 6) */
 	title_count();
 }
 
@@ -10579,6 +11178,10 @@ static void account_open(void)
 	for (i = 0; i < nsvc; i++)
 		if (svc[i].on && svc[i].acct && svc[i].online && !svc[i].signed_in) {
 			qr_off[i] = 0;
+			if (svc_linked(i)) {	/* no number: a new code to scan */
+				svc[i].net->sign_in(svc[i].acct, ECN_ASK_QR, "");
+				return;
+			}
 			ask_pending = ECN_ASK_PHONE;
 			ask_svc = i;
 			ask_hint[0] = 0;
@@ -11290,6 +11893,8 @@ static void ui_turn(unsigned long timer)
 	tip_poll(ev.which);
 	if (ev.which & MU_MESAG)
 		handle_msg(msg);
+	if (ev.which & (MU_KEYBD | MU_BUTTON))
+		icons_activity();	/* (the pictures wait for a quiet spell, DESIGN-ICONS.md 4) */
 	if (ev.which & MU_KEYBD)
 		handle_key(ev.kstate, ev.kreturn);
 	if (ev.which & MU_M1) {
@@ -11340,6 +11945,8 @@ static void ui_turn(unsigned long timer)
 		resort();
 	else if (rs_bar && !list_hold)
 		resort_bar();
+	if (keep_open_due && !resort_due && !list_hold)
+		keep_turn();
 	if (ask_pending && !waiting())	/* (not during a wait: the service asks again after it) */
 		ask_sign_in();
 	{
@@ -11348,6 +11955,8 @@ static void ui_turn(unsigned long timer)
 			if (svc[k].acct && !strncmp(svc[k].status, "Checking your password", 22) && !pw_dismissed[k])
 				pw_dialog(k);
 	}
+	if (link_due && pw_open < 0 && qr_open < 0 && !ask_pending)
+		link_alert();
 	if (settings_due) {
 		sd_first = settings_due;
 		settings_due = 0;
@@ -11394,6 +12003,88 @@ static void ui_turn(unsigned long timer)
 	}
 }
 
+/* ---- the view kept between starts (keepview.h); after the rest, as new functions go last ---- */
+
+/* the service shown changed: kept, written in an idle turn (and at the quit) */
+static void keep_note_svc(void)
+{
+	if (act_svc < 0 || act_svc >= nsvc)
+		return;
+	kv_set_service(&keep, svc[act_svc].net->name);
+	config_due = 1;
+}
+
+/* the user opened a chat or chose a server: the channel kept is theirs now, and what was kept for the
+   start is let go */
+static void keep_user(void)
+{
+	keep_pending = keep_open_due = 0;
+}
+
+/* chat id of service sv opened: in a service with servers it is the channel kept */
+static void keep_note_chan(short sv, const char *id)
+{
+	keep_user();
+	if (sv < 0 || sv >= nsvc || !svc_tree[sv])
+		return;
+	kv_set_chan(&keep, id);
+	config_due = 1;
+}
+
+/* row i of service sv came: the channel kept, when the service is on, gets its server and its place
+   (the list's turn opens it, once the rows are in order) */
+static void keep_row(short sv, short i)
+{
+	if (!keep_pending || !svc_tree[sv] || !svc[sv].on || !items[i].gi || !kv_is_chan(&keep, items[i].id))
+		return;
+	keep_pending = 0;
+	sel_gi[sv] = items[i].gi;
+	gdt[items[i].gi - 1].used = ++gd_clock;
+	strlcpy_(last_chat[sv], items[i].id, sizeof(last_chat[sv]));
+	keep_open_due = 1;
+}
+
+/* the channel kept has come and the list is in order: its server shown, and it opened where its
+   service is the one shown (else it waits as that service's last chat) */
+static void keep_turn(void)
+{
+	short sv, k;
+	keep_open_due = 0;
+	for (sv = 0; sv < nsvc && !(svc_tree[sv] && last_chat[sv][0] && kv_is_chan(&keep, last_chat[sv])); sv++)
+		;
+	if (sv >= nsvc)
+		return;
+	k = find_item(sv, last_chat[sv]);
+	if (k < 0)
+		return;
+	list_top = 0;
+	view_changed();
+	if (sv == act_svc && !(cur_svc == sv && cur_id[0])) {
+		k = find_item(sv, last_chat[sv]);
+		if (k >= 0)
+			open_item(k);
+		NF_LINE("ECHAT keep opened\n");
+	}
+}
+
+/* the start: the service kept becomes the one shown when it is on, else the default stays; the
+   channel kept is looked for among the rows (keep_row) */
+static void keep_start(void)
+{
+	const char *names[ECHAT_SLOTS];
+	short on[ECHAT_SLOTS], i, k;
+	for (i = 0; i < nsvc && i < ECHAT_SLOTS; i++) {
+		names[i] = svc[i].net->name;
+		on[i] = svc[i].on;
+	}
+	k = kv_service(&keep, names, on, i);
+	if (k >= 0) {
+		act_svc = k;
+		NF_LINE("ECHAT keep service %s\n", svc[k].net->name);
+	}
+	keep_pending = keep.chan[0] != 0;
+}
+
 int app_main(void)
 {
 	short work_out[57], dx, dy, dw, dh, wbox, hbox;
@@ -11426,6 +12117,7 @@ int app_main(void)
 	svc_init();		/* the services this build has, before the INF names them */
 	load_config();		/* (its text kept: a save of the same writes nothing) */
 	act_fix();
+	keep_start();		/* the service kept, when it is on */
 	crash_install(home_dir, "EChat", APP_VERSION);
 	crash_cleanup = crash_quit;
 	crash_report = conn_log_append;	/* the report in ECHAT.LOG too */
@@ -11448,6 +12140,7 @@ int app_main(void)
 	scr_h = work_out[1] + 1;
 	ncolors = work_out[13];
 	pens_init();
+	echat_palette_set(ui_palette);	/* the pens a Gateway asked for pens is given */
 	if (!screen_check("EChat", scr_w)) {	/* not in ST low */
 		v_clsvwk(vh);
 		appl_exit();
@@ -11535,6 +12228,7 @@ int app_main(void)
 	}
 	layout();
 	set_divider_watch();
+	pic_start();		/* the pictures' cache and queue (DESIGN-ICONS.md): after the INF's PICTURES= is read */
 
 	begin_message('X', 0);
 	{
@@ -11558,12 +12252,25 @@ int app_main(void)
 			ph_hold = ph_held = 0;
 			ph_work();	/* a photo whose bytes came: decoded in turns */
 		}
+		if (!quit && !ph_busy)
+			icons_turn();	/* one step of the lazy pictures (its own rules say when) */
 	}
 	ph_end();		/* the photo in work, if any, ended and its stack freed */
+	{
+		/* the pictures' counts, for the log (never a name, an id or a version) */
+		long a, d, g, f, r;
+		char t[120];
+		icons_stats(&a, &d, &g, &f, &r);
+		if (a || d || f) {
+			snprintf(t, sizeof(t), "pictures: %ld asked for, %ld from disk, %ld received, %ld failed, %ld shown", a, d, g, f, r);
+			elog(t);
+		}
+	}
 
 	quit_step("EChat quits");
 	if (config_due)
 		save_config();	/* (what an idle turn hadn't written yet) */
+	NF_LINE("ECHAT quit\n");
 	{
 		/* the four longest stretches between event calls (common's
 		   gem.c): where a real machine waits (the guidelines' Speed) */
@@ -11610,6 +12317,8 @@ int app_main(void)
 	menu_bar(mb.tree, 0);
 	av_exit();
 	theme_exit();
+	icons_exit();
+	icons_gem_exit();
 	if (ph_pal_made) {
 		if (ph_ovl >= 0)
 			pic_ovl_near_save(&ph_pal, ph_near, ph_key);	/* its table, if it learned more */

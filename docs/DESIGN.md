@@ -23,9 +23,11 @@ AERA-Gateway's docs/SERVICES.md. Every figure says whether it was **measured** (
 
 | 11 | The api_id (decided 13 Dec 2026) | **Each user brings their own api_id and api_hash**, from my.telegram.org, typed into Settings' Telegram page and kept encrypted on the Atari with its keys. A release carries none. Section 4.6 |
 | 12 | Other machines (decided 16 Dec 2026) | **Planned, built only on the owner's order, by the family's rules (ATARI-APP-GUIDELINES 7.4, 6.5; TEST-MATRIX)**: the 68060 first (ECHAT.PRG free of 64-bit mulu.l/divu.l and MOVEP, checked by `make check060` (common's mkfirebee.py has no --68060 now); a V4SA's 68080 told by cpu_is_080() and given the 68030 files), then the FireBee as a native ColdFire package of its own (echat-x.y-firebee.zip: mkfirebee.py's rules, tlsfb.ovl, no PIC.OVL: it is never loaded where `_CF_` is set). **The 68040** (Milan040, Afterburner040) is unverified and not a supported row: it runs the 68030 build (`tls_ovl.c` picks `tls060.ovl` only on `_CPU` 60 or more, kept so by the hub), and a tester with a real 040 decides. ARAnyM's 68040 gave this much, and no more: both TLS files load and compute the right answers, `tls060.ovl` is about 4 times slower there (six 2048-bit exponentiations in 1.5 to 1.9 s against 0.39 to 0.46 s), and ARAnyM's 040 executes the 64-bit `mulu.l` natively without a trap, so it can't show a real 040's support package. No speed pairs on these machines: they are only faster than the stock ones. NEXT.md, "Planned: other machines" |
-| 13 | Signal as the next service (decided 18 Dec 2026) | **Planned; evaluate before deciding the path.** First measure whether EChat can speak Signal itself on the Atari: on a Falcon with its DSP and on the accelerated machines (68060, FireBee, V4SA). Only then decide: Direct, Gateway only (signal-cli on the Pi), or both. Linked as a device by QR code, not registered as a number. Reviewed when work starts again; nothing is built. NEXT.md, "Planned: Signal" |
+| 13 | Signal as the next service (decided 18 Dec 2026) | **Planned; evaluate before deciding the path.** First measure whether EChat can speak Signal itself on the Atari: on a Falcon with its DSP and on the accelerated machines (68060, FireBee, V4SA). Only then decide: Direct, Gateway only (signal-cli on the Pi), or both. Linked as a device by QR code, not registered as a number. Reviewed when work starts again; nothing is built. NEXT.md, "Planned: Signal" **Superseded on the path by decision 16 (decided 24 Dec 2026): the Gateway first.** |
 | 14 | More color (decided 16 Dec 2026) | **The family's blue and a few colors of EChat's own, from the theme's roles**: blue pane headings, unread counts on blue badges, green read check marks, a blue Send button and quote bar, a round letter avatar before each chat; with 256 colors also a pale blue-gray chat, theirs white and yours pale green, and day headings on pills. Mono unchanged. Section 5.1 |
 | 15 | Discord before Signal; several services at once (decided 19 Dec 2026) | **The window is built (20 Dec 2026, branch `discord-ui`; the adapter's steps 3 and 4 are on `discord-adapter`); real Discord and TLS to it are untried.** EChat becomes a multi-service client: Telegram and Discord connected together, one window. **Layout A**: a 46-pixel rail of service squares with unread badges (Alt+1, Alt+2), the list and chat panes belong to the active service, the status bar shows every link. Telegram's list stays flat; Discord gets a server picker and a folding tree of direct messages and channels. On mono and small screens there is no rail: a Service menu does the same. **The rail and the Service menu exist only while two or more services are on** (decided 20 Dec 2026: with one, the window is 0.7's, pixel for pixel); the rail is for color screens of 640 pixels or more, Alt+1, Alt+2 and Alt+Tab work wherever two are on. **Layout A is the owner's choice (19 Dec 2026)**; option B (a View setting for one all-services list) is not planned, and is only kept as an idea. Discord is native on the Falcon and up (TLS), not on the ST. Order: a service interface, Telegram moved behind it with no visible change, Discord read-only, then sending. **A bot account first, the owner's own account considered later (decided 19 Dec 2026): a bot is the route Discord allows, a user login may breach its Terms; stand-in first.** Signal waits until Discord is in place (decision 13). NEXT.md, "Planned: Discord" |
+| 16 | Signal via the Gateway first (decided 24 Dec 2026) | **Signal comes through the Gateway, as a linked device of the user's phone** (no number of its own); Direct is not built and there is no SIGBENCH, so decision 13's measurements are not needed. signal-cli runs behind the Gateway's `chat` service on a Pi or Linux box; EChat speaks the plain-TCP line protocol of `docs/GATEWAY-SIGNAL.md` (a pairing secret proved both ways, a QR link flow, flat chat rows, photos as baseline JPEGs). The adapter is `src/net/gateway/` (the Gateway's wire code, one engine for every network it serves; `gw_signal.c` is Signal's profile and table; third service, letter S); the window needs nothing Signal-specific beyond words: the rail and Service menu are generic (decision 15), a Settings > Signal page holds the Gateway's address (no Connect, no DSP), the pairing secret is asked in the token dialog, and the link is drawn in Telegram's QR dialog. **The words are proposed, the owner's to confirm** (NEXT.md, "Signal through the Gateway"); **Signal's Terms line is the owner's to settle** and is not in the guide yet. **Decided 25 Dec 2026:** port 8880; Signal runs on the Pi; a spare Signal account first, the main account only after it has been seen to work; a plain store of the last 10,000 messages; the exception to guideline 7.3 (plain TCP on the `chat` port) approved; the Pi's packages approved (JRE 25, signal-cli 0.14.11, an own libsignal arm64 build). Built against the stand-in only; a real Signal is untried. NEXT.md, "Signal through the Gateway" |
+| 17 | Pictures for chats and servers (decided 27 Dec 2026) | **Small real pictures where there is room, letters everywhere else.** Telegram's profile photos, Discord's avatars and server icons and, once the Gateway forwards them, Signal's, replace a chat row's letter avatar (24 x 24 in the 26-pixel disc) and show a Discord server's icon (16 x 16) in the list's title bar; **lazy** (after the list is drawn, one at a time, the rows in view first, throttled, never while the user types or a photo is in work) and **cached** (a RAM table of 32, a disk cache `ICONS\` beside ECHAT.INF keyed by service, id and the picture's version; Settings > Pictures: a check box and "Clear icon cache..."). Falcon, TT and up in 8x16 color modes; ST, STE and mono keep the letters. The cache is plain files of the contacts' pictures (said in the guide); Signal's stay in RAM until the hub rules on 7.3. `docs/DESIGN-ICONS.md`; the Gateway's part is `docs/PROPOSAL-GATEWAY-ICONS.md` |
 
 The project's own api_id (for the rigs and the live checks only) comes from the build machine's environment and is
 never written in a message, a document or git.
@@ -36,7 +38,7 @@ never written in a message, a document or git.
 | 3 | Two-step verification (2FA) on a Direct connection: about 7 min on an accelerated Falcon and about 23 min on a stock Falcon (estimate) | Do it in slices with a progress bar, since sign-in happens once. Where a Gateway is set, offer to have the Gateway work out the password's hash. Section 3.4 |
 | 4 | The key exchange's secret exponent: 2048 bits, as the specification says, or 320 bits | **320 bits**: 8 s instead of 52 s on the DSP for each data center. Section 3.1 |
 | 5 | Channels in phase 1 | Telegram's terms 3.3 require sponsored messages wherever channels are shown. Either show channels with sponsored messages (+3 days), or **leave channels out of phase 1 (recommended)**. Section 6 |
-| 6 | The Gateway service: a new port (**8880**, proposed), TDLib (a new binary package on the Pi), an exception to 7.3's "TLS onwards" rule (Telegram uses MTProto, not TLS), and the Pi keeping a signed-in session | Section 4 |
+| 6 | The Gateway service: a new port (**8880**, decided 25 Dec 2026), TDLib (a new binary package on the Pi), an exception to 7.3's "TLS onwards" rule (Telegram uses MTProto, not TLS), and the Pi keeping a signed-in session | Section 4 |
 | 7 | Sign-in with a QR code, scanned by the phone, as well as the code (the code stays) | Yes: no code to type. About 10 KB of QR encoder. Section 5.4 |
 | 8 | The phases and their order: the Gateway first (every Atari, the ST included), then Direct | Section 7 |
 
@@ -412,8 +414,7 @@ a time.
 ### 4.1 What it is
 
 - **The service:** `chat`, installed with `sudo aera-gateway install chat --allow ATARI_IP`, on **port 8880**
-  (proposed: the next free "x80"; 8180–8780 and 8980 are taken, and 8888/8889 are the dashboard's). The owner
-  decides the port (G 7.3).
+  (decided 25 Dec 2026: the next free "x80"; 8180–8780 and 8980 are taken, and 8888/8889 are the dashboard's).
 - **Its parts:** `gateway/chatgate.py`, standard Python 3.9+, using **ctypes** (standard library) to call
   **libtdjson.so**'s four functions (`td_create_client_id`, `td_send`, `td_receive`, `td_execute`). TDLib's README
   recommends its JSON interface for any language. Photos go through **aerapens** and Pillow, as webgate does
@@ -495,6 +496,34 @@ token of each line is the command.
 
 There are no TDLib JSON objects on the wire, and no Unicode for the ST to handle. The service keeps an id map, so
 chat and message ids are TDLib's 53-bit integers in decimal. They fit in an Atari `long long`.
+
+#### 4.3.1 Where protocol 1.0 departs from this table (recorded 25 Dec 2026)
+
+`docs/GATEWAY-PROTOCOL.md` (protocol 1.0, written for the Gateway session; its section 13 lists every change and
+refers here) replaces this table for the `chat` service. Two departures change principles stated above, and are
+recorded here; the Signal adapter (`src/net/gateway/`) is built to them:
+
+1. **The wire is UTF-8, not the Atari's charset (decided 24 Dec 2026).** "Text in the Atari's charset (the service
+   converts to and from UTF-8)" is replaced by: the service never converts; the adapter does. `ECN_NET` gives and takes
+   UTF-8 (`net.h`), the core converts with common's `charset.c` as it does for Telegram's Direct connection (a letter the
+   Atari's set lacks is `?` on the screen and kept as it is in the cache, so nothing is lost on the wire or in a reply;
+   Hebrew in the family's own encoding, 5.8). The reasons: one rule for every network and every machine, a Gateway
+   with no table of Atari sets, and emoji and scripts the Atari cannot show crossing intact. The cost is on the Atari
+   (the conversion, in the adapter's and the core's existing paths), not on the Pi.
+2. **`HELLO` names the network and opens a proof (decided 24 Dec 2026).** `HELLO 1 <version> <w>x<h> <pens> <lang>`
+   (with the api_id and api_hash, 4.6) becomes `HELLO 1 <network> <appver> <cnonce> <caps>`: the network
+   (`signal`; later `telegram`) selects the Gateway's backend; `cnonce` starts the pairing-secret exchange (`C`, `AUTH`,
+   protocol 3.2: HMAC-SHA-256 proofs both ways, **with the network's name inside both**, so one network's exchange
+   cannot serve the other); `caps` says what this machine wants (`machine`, `picture=pens|jpeg`, `colors`,
+   `maxpic`, `lang`, `charset=utf8`), replacing `<w>x<h> <pens> <lang>`. The api_id and api_hash leave `HELLO` (it comes
+   before `AUTH`, so it must carry nothing secret) and travel after `AUTH` where a network needs them (Telegram, a later
+   version; not Signal). The adapter's side: `gw_net.c` (`make_caps`, `gw_proof`), checked against the protocol's fixed
+   vectors (`tests/signal/test_sg.c`, `tests/standin/test_signal_standin.py`).
+
+Also changed there, not principles: `OPEN` marks nothing read (`READ` does); `SEND` and `PUT` carry a tag and are
+answered by the message or an error; photos as pens use `PIC ... pens=N;pal=CRC` and `EWPN` blocks (net.h's palette
+call and `ECN_PHOTO_PENS`: `docs/DESIGN-NOTE-GATEWAY-PALETTE.md`); no `N`, `U` or thumbnail lines; `SAVE` is Direct
+only in phase 1b.
 
 ### 4.4 What the Pi keeps
 
@@ -860,7 +889,7 @@ of its own. The mockups show no Hebrew characters; the program shows Hebrew as t
 | 3.1–3.2 | Any monetization stated | None, which the README says |
 | 3.3 | An app that shows **channel** content must show the official **sponsored messages** | **Decision 5** (decided 15 Dec 2026): channels are shown with them. `messages.getSponsoredMessages` once a broadcast channel is opened; the first one in a framed box marked "Sponsored" after the newest post (its title, words, button and the sponsor's small print; its photo or media left out); `viewSponsoredMessage` once the box has been drawn on the screen; `clickSponsoredMessage` on a click, its link then shown in an alert with Copy link (no browser on the Atari). None in groups, supergroups or one-to-one chats. Open: reporting one (`reportSponsoredMessage`, `can_report`) |
 | 4.1–4.2 | Violations go to the developer's account, with 10 days to fix before access is cut | The owner's number receives notices. The hub learns of any at once |
-| The api_id page | Libraries are "strictly monitored". Flooding and spam get "banned forever". Accounts on unofficial clients are "automatically put under observation" | 3.6's discipline: no polling, one call of a kind at a time, FLOOD_WAIT honoured. Risk R1 |
+| The api_id page | Libraries are "strictly monitored". Flooding and spam get "banned forever". Accounts on unofficial clients are "automatically put under observation" | 3.6's discipline: no polling, one call of a kind at a time, FLOOD_WAIT honored. Risk R1 |
 
 The terms don't require open source (the api_id page asks GPL code to be published, which we do anyway), a beta
 label, or a minimum layer. Keeping current is our own discipline (3.7).
@@ -883,7 +912,7 @@ regression gate).
 
 | # | Risk | Weight | What we do |
 |---|---|---|---|
-| R1 ★ | **Accounts on unofficial clients are "put under observation"**. A new client's mistakes could get the owner's account limited | High impact, low likelihood | Phase 0 works on Telegram's **test DCs** with a test number first. No bulk actions. FLOOD_WAIT honoured. The first real sign-in uses a spare account if the owner has one |
+| R1 ★ | **Accounts on unofficial clients are "put under observation"**. A new client's mistakes could get the owner's account limited | High impact, low likelihood | Phase 0 works on Telegram's **test DCs** with a test number first. No bulk actions. FLOOD_WAIT honored. The first real sign-in uses a spare account if the owner has one |
 | R2 ★ | **2FA on Direct takes 7–23 minutes** (E) | Certain where 2FA is on | 3.4: slices, a progress bar, once only, the Gateway's help. Assembly halves it |
 | R3 ★ | **The Pi holds a full Telegram session**, and messages cross the LAN unencrypted | Inherent in the Gateway path | 4.5: systemd IP filtering, an encrypted database, `--allow`, plain words in the guide |
 | R4 | **TDLib's upkeep**: Telegram retires old versions. An armhf cross-build may be fiddly. A 25–40 MB binary per architecture | Medium | A pinned commit, CI builds of three architectures, the QEMU fallback, updates with the Gateway's auto-update |

@@ -222,9 +222,11 @@ can't sign out now: try again in a moment."
 ## The Gateway
 
 The AERA Gateway, on a Raspberry Pi in your home network, will let any
-Atari (an ST too) reach Telegram through it. It comes later, in its own
-release; until then each service's **Connect** setting has only
-**Direct** ([Settings](#settings)).
+Atari (an ST too) reach Telegram through it. For Telegram and Discord it
+comes later, in its own release; until then their **Connect** setting has
+only **Direct** ([Settings](#settings)). **Signal** is the first service
+that needs it: it has no Direct connection, and EChat reaches it through
+your Gateway ([Signal](#signal)).
 
 ## Direct connection
 
@@ -296,6 +298,13 @@ or Right with the keys in the list) to fold or open it; a folded
 category's unread messages are counted on its heading. A channel is
 opened as any chat.
 
+EChat remembers the view between starts: which service was on show and, for
+Discord, the channel that was open (its server comes with it). The next
+start opens there when that service is switched on and the channel is
+still there; otherwise it opens as it always did, and says nothing. Only
+the service's code and the channel's number are kept in `ECHAT.INF`, never
+a name or a message.
+
 ### The chat list
 
 Its heading is **Chats**, white on blue in color, as the open chat's
@@ -360,6 +369,27 @@ default), and the group or channel goes from your list, its messages no
 more coming; you may join it again where it lets you. It is grayed in a
 one-to-one chat.
 
+### Pictures
+
+Where the window has room for them (a color screen of 16 colors or more with the 8 x 16 font: a Falcon, a TT, a
+CT60 or CT63, a FireBee, an emulator), a chat's round badge shows its **picture** in place of the letter: a person's
+Telegram profile photo, a group's picture, a Discord direct message's avatar, and, in the heading over the list, a
+Discord server's icon before its name. Until a picture is there the letter stays, so a row never changes shape; a
+picture that never comes leaves the letter. An ST, an STE and monochrome screens keep the letters: there is no room for a
+picture on them.
+
+The pictures come **after** the list is drawn, one at a time, the rows you see first, never while you type or while a
+photo is coming, and never faster than the service allows (Discord's, at most one every one and a half seconds). Scroll
+away and the ones not yet fetched are dropped. They are kept in a small cache in memory (32 pictures) and on the disk
+in the folder `ICONS` next to `ECHAT.INF`, so a second start shows them at once; a changed picture is fetched again by
+itself, and the cache keeps at most 400 pictures and 2 MB, the least used going first, and drops any not used for 60 days.
+
+**The cache holds your contacts' pictures as plain files**, the JPEGs the services sent, under names that are numbers.
+Anyone who can read the disk can open them with any picture program. **That includes Signal's pictures.** Settings > Pictures has **Show pictures for chats** (off: no picture is
+asked for, read or kept, and the letters are back) and **Clear icon cache...**, which removes the folder's pictures after
+asking. Signing out of a service clears the cache too. The log never holds a name, an id or a picture's address: only
+counts.
+
 ### New messages
 
 A new message in a chat that isn't on show (another chat is open, or
@@ -392,6 +422,7 @@ the service's own, as it goes:
 | Checking your password... 12% | two-step verification, worked out here |
 | Signed in | ready: your chats are in the list |
 | Not signed in | a sign-in dialog was canceled |
+| The phone was not opened for 25 days | Signal's phone has been silent: open Signal on it, or Signal unlinks EChat at 30 days ([Signal](#signal)) |
 | Telegram asks for a pause: 42 s | a pause Telegram asked for |
 | Offline: trying again in 4 s | the connection was lost; EChat connects again by itself |
 | Offline | the connection failed or ended (an alert said why) |
@@ -616,6 +647,9 @@ A check box for each service:
   EChat closes the connection and its chats leave the list.
 - **Discord**: an unofficial client that uses Discord's bot API. Off until
   you check it; EChat then asks for the bot's token ([Discord](#discord)).
+- **Signal**: an unofficial client, reached through your own Gateway. Off until you check it; EChat then asks
+  for the Gateway's address and its pairing secret, and shows a code to scan with your phone
+  ([Signal](#signal)).
 
 ### Telegram
 
@@ -640,6 +674,18 @@ The same two lines as Telegram's page, **Connect** (Direct; Gateway is grayed) a
 exchange**, and no API ID or hash: Discord's one secret is the bot's token, asked for when the service is
 switched on ([Connecting EChat](#connecting-echat)).
 
+### The Signal page
+
+One line: the **Gateway address**, the host name or number of the Raspberry Pi or Linux box that runs your
+Gateway, with `:port` after it if the port is not 8880, the Gateway's port (`192.168.1.x`, or `gateway.local:9000`). No
+**Connect** (Signal comes only through the Gateway) and no DSP (nothing on the Atari needs it). A wrong
+shape gives the alert "The Gateway's address is a host name or number, with :port if it is not 8880." and
+Settings stays open. Changed, Signal connects again at the new address. The pairing secret is not shown or
+kept in Settings: EChat asks for it when it connects ([Connecting EChat to the Gateway](#connecting-echat-to-the-gateway)).
+The **Pairing secret...** button opens the same "Sign in to Signal" box at once, to give EChat a new one (the
+Gateway was installed again): choose **Sign in** and Signal connects again with it; Cancel leaves everything as it
+was. Signal has to be switched on (Services) for the button to have a Gateway to give it to.
+
 ### Notices
 
 - **Ring a bell for a new message**: the family's bell. On by default.
@@ -647,6 +693,11 @@ switched on ([Connecting EChat](#connecting-echat)).
   (without it, nothing shows). On by default.
 - **Also for muted chats**: off by default; checked, muted chats ring,
   notify and count in the window's title too.
+
+### Pictures
+
+- **Show pictures for chats**: on by default where the screen has room ([Pictures](#pictures)); grayed where it has none.
+- **Clear icon cache...**: removes the saved pictures after asking; the next time chats come into view they are fetched again.
 
 ### The other options
 
@@ -676,9 +727,12 @@ changed. Most of it is set from the menus; a few lines only here:
 | `BELL=1` | 0: no bell for a new message (Settings > Notices) |
 | `NOTIFY=1` | 0: no BGEM.NG notification (Settings > Notices) |
 | `NOTIFY_MUTED=0` | 1: muted chats notify too (Settings > Notices) |
+| `PICTURES=1` | 0: no pictures for chats and servers, the letters only (Settings > Pictures) |
 | `PANES=0` | the chat list's width in pixels; 0: EChat's choice (drag its edge) |
 | `PHOTO_DIR=C:\PHOTOS\` | the folder File > Send photo... opens at: the one you last sent from |
 | `WINDOW=x,y,w,h` | the window's place and size, kept at the quit |
+| `LAST_SERVICE=discord` | the service on show at the last switch or quit, kept by EChat; delete the line to start on the first service |
+| `LAST_CHANNEL=1234` | the Discord channel that was open (its number), kept by EChat; delete the line to start with none |
 | `TZ=Europe/London` | the time zone, for the messages' times and the country guess; empty: the system's TZ, else UTC |
 | `[SERVICES]` | the services, each `NAME=1` (on) or `0` (off): `TELEGRAM=1` (Settings > Services) |
 | `DISCORD=0` | in `[SERVICES]` too: 1 switches Discord on (Settings > Services); its token is kept encrypted, not here |
@@ -778,6 +832,92 @@ too short to be a token, with "That does not look like a bot token".
 In `ECHAT.INF` the `[DISCORD]` section may hold `COMPRESS=0` (the Gateway's compression off: on by
 default, as it makes a big server's start much lighter on the Atari) and `SERVER=host:port` (a stand-in
 for testing EChat).
+
+## Signal
+
+EChat can show your Signal chats beside the others. It does not sign up a phone number of its own: it is a
+**linked device** of your phone's Signal, like Signal on a computer, and it reaches Signal through your own
+**Gateway**, the small program that runs on a Raspberry Pi or a Linux box in your home network and talks to
+Signal for it. Nothing about Signal is kept on the Atari but the Gateway's address and the pairing secret. The
+service is off until you switch it on.
+
+EChat is an unofficial program, not made or approved by Signal. Using it is subject to Signal's own Terms of Service; read the current terms at signal.org/legal/#terms-of-service, and use a spare account first if unsure.
+
+### What you need
+
+- A Gateway with its Signal part installed and running ([The Gateway](#the-gateway)).
+- The Gateway's **pairing secret**: 16 letters and digits (shown as `ABCD-EFGH-JKMN-PQRS`), **shown once when the
+  Gateway was installed**. It proves to the Gateway that this Atari is yours, and the Gateway proves itself to the
+  Atari with it; it is never sent over the network.
+- Your phone, with Signal, for the one scan.
+
+### Connecting EChat to the Gateway
+
+1. Check **Signal** in **Options > Settings... > Services**.
+2. EChat asks for the Gateway's address (the alert "Signal needs your Gateway's address: its host, or host:port
+   (8880 if no port)." with **Settings...**, which opens the Signal page: [The Signal page](#the-signal-page)).
+3. Then a "Sign in to Signal" box asks for **the Gateway's pairing secret (shown once when the Gateway was
+   installed)**, in a **Secret** field that shows stars. Enter it and choose **Sign in** (Return). EChat keeps it
+   encrypted next to the program, never in `ECHAT.INF` and never in the log. A secret the Gateway does not accept
+   is asked for again with "The Gateway does not accept that secret"; one that is not 16 letters and digits, with
+   "That is not a pairing secret: 16 letters and digits".
+
+### Linking by QR code (once)
+
+A box "Link EChat to Signal" shows a QR code:
+
+1. On your phone open Signal, then **Settings > Linked devices**.
+2. Choose **Link new device** and scan the code on the screen.
+
+The code is renewed while the box is open ("A new code in 0:42" counts the time left); it is redrawn in
+place, so you can scan whichever is there. When the phone has scanned it the box closes and the chats come.
+EChat appears in the phone's Linked devices as "EChat". **Cancel** closes the box and leaves Signal not signed
+in; **Options > Account...** shows a new code later.
+
+### What you see
+
+Signal's chats are a flat list, newest first, as Telegram's are, with the unread count on each row and on Signal's
+square in the rail ([Several services in one window](#two-or-more-services)). People and groups are chats; a group
+you may not write in is read only. A message shows its sender in a group, a **reply** shows the message it answers,
+and a photo is shown as a photo ([Photos](#photos)); other attachments are named in square brackets.
+
+On an ST or STE the Gateway makes each photo ready for the screen's own colors, as the pens EChat can draw at once
+(a 68000 could not decode a JPEG in any useful time); on a Falcon, a TT or a faster machine it sends a JPEG and EChat
+makes it ready itself. A Gateway installed without its picture tool cannot do this for an ST or STE: the photo's box then says
+"Pictures for this screen are not available". A photo made for the screen cannot be saved as a picture file
+(**Save photo as...** says "Can't save: made for this screen").
+
+### Writing
+
+Type in the reply line; Return sends. **Reply**, and **File > Send photo...** (JPEG or PNG), work as in Telegram.
+Signal's limits are the Gateway's: a message is at most 2000 bytes, and a photo to send up to the size the Gateway
+announces (1 MB for Signal for now).
+
+### Staying linked
+
+Signal drops a linked device whose phone has not been in touch for 30 days. The Gateway warns from 7 days: the
+status bar says "The phone was not opened for N days", and from 25 days an alert says so; open Signal on the
+phone and it clears. If EChat is unlinked (on the phone, or by the Gateway) an alert offers **Link** to show a
+code again.
+
+**Options > Account...** (signed in) asks "Sign out of Signal?": the Gateway forgets the account and its messages;
+EChat stays in the phone's Linked devices list until you remove it there.
+
+### If something doesn't work
+
+| What it says | What to do |
+|---|---|
+| The Gateway does not answer. Is it running, and is its address right? | check the address in Settings > Signal and that the Gateway runs; EChat tries again by itself |
+| The Gateway does not accept that secret | type the pairing secret again, exactly as it was shown |
+| The Gateway has locked this address out for a while. | too many wrong secrets: wait a few minutes |
+| This Gateway speaks another version of the Signal protocol. Update it or EChat. | update the Gateway or EChat |
+| The code ran out before it was scanned. | **New code**, and scan it within the minute |
+| The phone refused to link EChat. | **New code** and accept on the phone |
+| The phone has too many linked devices | remove one in Signal, Settings > Linked devices, then **New code** |
+| EChat was unlinked from Signal (on the phone or by the Gateway). Link again? | **Link** for a new code |
+| The phone has not been opened for N days | open Signal on the phone |
+
+`ECHAT.INF` holds `SIGNAL=1` in `[SERVICES]` and, in `[SIGNAL]`, `SERVER=host:port`, the Gateway's address.
 
 ## Hebrew
 
@@ -1014,6 +1154,15 @@ EChat is being built. What it doesn't do yet:
 - **Two-step verification** isn't done on the Gateway yet.
 - **Emoji** and scripts the Atari's fonts don't have show as "?".
 - A **desk accessory**: not yet.
+
+## Terms of service
+
+Each service has its own terms, and they are the service's to write and to change. EChat doesn't repeat or
+summarize them, so they can't go out of date here: read the current ones.
+
+- **Telegram:** EChat is an unofficial program, not made or approved by Telegram. Using it is subject to Telegram's own Terms of Service; read the current terms at telegram.org/tos, and use a spare account first if unsure.
+- **Discord:** EChat is an unofficial program, not made or approved by Discord. Using it is subject to Discord's own Terms of Service; read the current terms at discord.com/terms, and use a spare account first if unsure.
+- **Signal:** EChat is an unofficial program, not made or approved by Signal. Using it is subject to Signal's own Terms of Service; read the current terms at signal.org/legal/#terms-of-service, and use a spare account first if unsure.
 
 ## About EChat
 

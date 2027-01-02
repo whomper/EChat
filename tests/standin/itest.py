@@ -372,4 +372,20 @@ bad += not reads
 ok = len(keys) - len(files) == 20 and len(files) == 5
 print("itest: %d auth keys made (one a run, two for the moved QR sign-in), %d of them for photos at DC 1: %s" %
       (len(keys) - len(files), len(files), "PASS" if not bad and ok else "FAIL"))
-sys.exit(1 if bad or not ok else 0)
+bad += not ok
+
+# profile pictures (the stand-in's STANDIN_ICONS): the rows carry a version, each asked for lazily comes whole, the
+# location is the peer's photo id (no file reference), and a changed photo is a new version
+standin.ICONS[0] = True
+before = len(standin.DCS.calls)
+env = dict(os.environ, MTPLIVE_STANDIN="1", MTPLIVE_TRANSPORT="tcp", MTPLIVE_ICONS="1")
+env.pop("TG_API_ID", None)
+r = subprocess.run([sys.argv[1], "127.0.0.1:%d" % tcp], env=env, capture_output=True, text=True, timeout=120)
+got = {c[3] for c in standin.DCS.calls[before:] if c[0] == "icon"}
+ok = r.returncode == 0 and "mtplive: PASS" in r.stdout and got == {9001, 9100}
+print("itest profile pictures: %s" % ("PASS" if ok else "FAIL"))
+if not ok:
+    print(r.stdout + r.stderr)
+bad += not ok
+standin.ICONS[0] = False
+sys.exit(1 if bad else 0)

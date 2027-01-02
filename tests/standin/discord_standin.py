@@ -48,6 +48,9 @@ usage: discord_standin.py [--port PORT] [--log FILE] [--push-after SECONDS]
   --role-update-after S      the same with GUILD_ROLE_UPDATE: @everyone loses SEND_MESSAGES everywhere
   --no-proxy         the media proxy (proxy_url) answers 404: the adapter must fall back to the original (url)
   --no-ack           heartbeats get no ACK (a dead link: the adapter must reconnect)
+  --icons            Studio Atari has an icon and Falcon Fan an avatar (hashes in the guild and the user objects); the CDN
+                     serves /icons/<guild>/<hash>.jpg and /avatars/<user>/<hash>.jpg (32-pixel JPEGs of a flat colour
+                     and a disc: no real picture), no Authorization wanted (one sent is logged as a fault)
   --world            more to show a window (DESIGN 15's tree): a second category (Announcements, #news)
                      in the guild, a second guild "Retro Lab" (category Bench, #bench) and a direct
                      message pushed 1 s after the IDENTIFY (from falcon_fan, "Hello in a direct message.")
@@ -113,6 +116,8 @@ USERS = {
     "100000000000000003": {"id": "100000000000000003", "username": "blitter_bob", "discriminator": "0",
                            "global_name": "Blitter Bob", "avatar": None, "bot": False},
 }
+ICON_G = "4f1c2a9e7b3d5a60918273645f0e1d2c"      # --icons: Studio Atari's icon hash, and Falcon Fan's avatar
+ICON_U = "b7e0d3c4a5961827f0e1d2c3b4a59687"
 BOT = {"id": BOT_ID, "username": "echat-standin", "discriminator": "0", "global_name": None,
        "avatar": None, "bot": True, "verified": True, "mfa_enabled": False, "flags": 0}
 
@@ -205,6 +210,10 @@ class State:
                     attachments=[{"id": "500000000000000002", "filename": "notes.pdf", "size": 2048,
                                   "url": "http://@@HOST@@/attachments/notes.pdf", "content_type": "application/pdf"}]))
         self.files = {}         # uploaded: message id -> (filename, bytes)
+        self.icon_gets = 0      # the CDN's pictures served (--icons)
+        icons = bool(getattr(OPTS, "icons", False))
+        USERS["100000000000000001"]["avatar"] = ICON_U if icons else None
+        GUILD["icon"] = ICON_G if icons else None
         self.limit_left = getattr(OPTS, "limit429", 0) or 0
         self.post429_left = getattr(OPTS, "post429", 0) or 0
         self.resume_invalid = getattr(OPTS, "resume_invalid", 0) or 0
@@ -281,7 +290,8 @@ class State:
             members = [{"user": BOT, "roles": [], "joined_at": snowflake_ts(T0)}]
         else:
             roles, members = self.roles(), self.members()
-        return {"id": gid, "name": name, "icon": None, "owner_id": USERS["100000000000000001"]["id"],
+        return {"id": gid, "name": name, "icon": ICON_G if gid == GUILD_ID and getattr(OPTS, "icons", False) else None,
+                "owner_id": USERS["100000000000000001"]["id"],
                 "member_count": 4, "large": False, "unavailable": False, "channels": self.channels(gid),
                 "members": [] if getattr(OPTS, "no_member", False) else members, "roles": roles,
                 "presences": [], "threads": [],
@@ -512,7 +522,34 @@ class H(BaseHTTPRequestHandler):
             return self.gateway(parse_qs(u.query))
         if u.path.startswith("/attachments/") or u.path.startswith("/proxy/attachments/"):
             return self.cdn(u)
+        if u.path.startswith("/icons/") or u.path.startswith("/avatars/"):
+            return self.icon_cdn(u)
         self.route("GET", u)
+
+    def icon_cdn(self, u):
+        """the CDN's small pictures (--icons): a guild's icon and a user's avatar, by id and hash"""
+        m = re.match(r"/(icons|avatars)/(\d+)/([0-9a-f]+)\.jpg$", u.path)
+        ok = (m and getattr(OPTS, "icons", False) and
+              ((m.group(1) == "icons" and m.group(2) == GUILD_ID and m.group(3) == ICON_G) or
+               (m.group(1) == "avatars" and m.group(2) == "100000000000000001" and m.group(3) == ICON_U)))
+        log("GET cdn icon -> %d%s" % (200 if ok else 404, " (Authorization sent!)" if self.headers.get("Authorization") else ""))
+        if not ok:
+            return self._json(404, {"message": "404: Not Found", "code": 0})
+        import io
+        from PIL import Image, ImageDraw
+        c = (200, 60, 90) if m.group(1) == "icons" else (60, 120, 220)
+        im = Image.new("RGB", (32, 32), c)
+        ImageDraw.Draw(im).ellipse((8, 6, 24, 22), fill=(255, 255, 255))
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=85)
+        data = b.getvalue()
+        with STATE.lock:
+            STATE.icon_gets += 1
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def cdn(self, u):
         """the CDN and its media proxy: no Authorization wanted (and one sent is logged as a fault of the client)"""
@@ -812,6 +849,7 @@ def main():
     ap.add_argument("--post429", type=int, default=0)
     ap.add_argument("--no-ack", action="store_true")
     ap.add_argument("--world", action="store_true")
+    ap.add_argument("--icons", action="store_true")
     ap.add_argument("--no-proxy", action="store_true")
     ap.add_argument("--perms", action="store_true")
     ap.add_argument("--no-member", action="store_true")
