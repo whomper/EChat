@@ -72,7 +72,7 @@ Gateway N     c3   -  0x0  No picture  0     (no block)
 3. Rate: that fetching many avatars after a link does not trip Signal's limits (the avatars are on Signal's CDN); the
    Gateway should fetch them lazily itself, when first asked for by `ICON`, not for the whole list at the link.
 
-## 6. The stand-in's behaviour (what the tests expect)
+## 6. The stand-in's behavior (what the tests expect)
 
 `tests/standin/signal_standin.py` announces 24576 in `OK`, gives Ann and the "Family group (fake)" a version token and a small
 fake JPEG each (generated in the stand-in, a flat color with a square: no real face), gives "Ben Sample" none (`-`), answers `ICON` for

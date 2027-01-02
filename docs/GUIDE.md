@@ -856,7 +856,7 @@ EChat is an unofficial program, not made or approved by Signal. Using it is subj
 
 ### What you need
 
-- A Gateway with its Signal part installed and running ([The Gateway](#the-gateway)).
+- A Gateway, **version 2.12 or later**, with its Signal part installed and running ([The Gateway](#the-gateway)).
 - The Gateway's **pairing secret**: 16 letters and digits (shown as `ABCD-EFGH-JKMN-PQRS`), **shown once when the
   Gateway was installed**. It proves to the Gateway that this Atari is yours, and the Gateway proves itself to the
   Atari with it; it is never sent over the network.
