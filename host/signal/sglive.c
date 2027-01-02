@@ -613,6 +613,49 @@ static void pens_check(int n)
 	finish();
 	check_log();
 }
+/* pens, and the account not linked yet (the QR code shown): no PAL before the link (the Gateway would answer X 409 and the program
+   would alert over the QR dialog); the pens go once it is linked, and a picture then comes */
+static void sc_penslink(void)
+{
+	int mark;
+	REC *m, *p;
+	h_save("SGSECRET", "ABCDEFGHJKMNPQRS", 16);
+	start();
+	check(pump(6000, p_ready, 0), "linked after the scan");
+	check(count_ask(0, ECN_ASK_QR) >= 1, "a QR code came first");
+	check(count_type(0, ECN_EV_ERROR) == 0, "no alert while linking (no PAL refused as not signed in)");
+	m = photo_msg();
+	check(m != 0, "the photo message");
+	mark = nrec;
+	check(net->get_photo(ac, "c1", m->mid, 0) == ECN_OK, "get_photo");
+	check(pump(3000, p_photo, mark), "its bytes come");
+	p = last_photo(mark);
+	check(p && p->pcode == ECN_PHOTO_PENS && !memcmp(p->pdata, "EWPN", 4), "as pens: the palette went after the link");
+	check(count_type(0, ECN_EV_ERROR) == 0, "still no alert");
+	finish();
+	check_log();
+}
+
+/* unlinked while running: the Gateway answers the pens X 409 (and says its state again): no alert, and the pens go again */
+static void sc_palunlink(void)
+{
+	up();
+	pump(300, 0, 0);
+	{
+		int mark;
+		REC *m, *p;
+		m = photo_msg();
+		check(m != 0, "the photo message");
+		mark = nrec;
+		check(net->get_photo(ac, "c1", m->mid, 0) == ECN_OK, "get_photo");
+		check(pump(4000, p_photo, mark), "its bytes come, the pens sent again");
+		p = last_photo(mark);
+		check(p && p->pcode == ECN_PHOTO_PENS && !memcmp(p->pdata, "EWPN", 4), "as pens");
+	}
+	check(count_type(0, ECN_EV_ERROR) == 0, "X 409 on PAL: no alert");
+	finish();
+	check_log();
+}
 static void sc_pens2(void) { pens_check(2); }
 static void sc_pens4(void) { pens_check(4); }
 static void sc_pens16(void) { pens_check(16); }
@@ -1530,6 +1573,7 @@ static const SC scenarios[] = {
 	{ "icons", sc_icons, "" }, { "iconchange", sc_iconchange, "" }, { "noicons", sc_noicons, "" },
 	{ "pens2", sc_pens2, "pens=2" }, { "pens4", sc_pens4, "pens=4" }, { "pens16", sc_pens16, "pens=16" },
 	{ "pens256", sc_pens256, "pens=256" }, { "pensneed", sc_pensneed, "pens=16" }, { "pensrepal", sc_pensrepal, "pens=4" }, { "pensresize", sc_pensresize, "pens=4" }, { "pensgiveup", sc_pensgiveup, "pens=16" },
+	{ "penslink", sc_penslink, "pens=4" }, { "palunlink", sc_palunlink, "pens=4" },
 	{ "noaerapens", sc_noaerapens, "pens=16" }, { "pensnopal", sc_pensnopal, "pens=16 nopal" },
 	{ "pensmismatch", sc_pensmismatch, "pens=16 colors=4" }, { "hello421", sc_hello421, "" }, { "hello426", sc_hello426, "" },
 	{ "put5", sc_put5, "" }, { "put5capped", sc_put5capped, "" },

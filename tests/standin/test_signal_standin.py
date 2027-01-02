@@ -225,6 +225,8 @@ def main():
         check(c.line() == ["A", "UNLINKED"], "unlinked: A UNLINKED")
         c.tx("LIST", 0, 5)
         check(c.until("X", 1)[-1][:3] == ["X", "409", "LIST"], "no list while unlinked: X 409")
+        c.tx("PAL", 2, "000000ffffff")
+        check(c.until("X", 1)[-1][:3] == ["X", "409", "PAL"], "no PAL while unlinked: X 409 (the program sends none before READY)")
         c.tx("LINK")
         got = c.until("S", 3)
         qrs = [g for g in got if g[:2] == ["A", "QR"]]

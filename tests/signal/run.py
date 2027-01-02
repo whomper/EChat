@@ -63,6 +63,10 @@ SCENARIOS = [
     ("pensresize", ["--forget-pal", "1"], [("hello picture=pens colors=4", 1, 1), ("hello picture=pens colors=16", 1, 1), ("rx PAL 16", 1, 1),
                                            ("rx PIC pens=16", 1, 1), ("auth ok", 2, 2)]),
     ("pensgiveup", ["--need-always"], [("rx PIC pens=16", 3, 3), ("tx K need", 3, 3), ("auth ok", 1, 1)]),
+    # the pens are not sent before the account is linked (X 409 PAL, no alert over the QR dialog), and once it is; X 409 PAL while
+    # running (unlinked): no alert, the pens again after the state
+    ("penslink", ["--unlinked", "--qr-seconds", "0.4", "--scan-after", "1.3"], [("tx X 409 PAL", 0, 0), ("rx PAL 4", 1, 1), ("rx PIC pens=4", 1, 2), ("tx A READY", 1, 1)]),
+    ("palunlink", ["--pal-409", "1"], [("tx X 409 PAL", 1, 1), ("rx PAL 4", 1, 1), ("rx PIC pens=4", 1, 2)]),
     ("noaerapens", ["--no-aerapens"], [("rx PIC pens=16", 1, 1), ("auth ok", 1, 1)]),
     ("pensnopal", [], [("hello picture=jpeg colors=-", 1, 1), ("rx PAL", 0, 0), ("rx PIC", 1, 1)]),
     ("pensmismatch", [], [("hello picture=jpeg colors=-", 1, 1), ("rx PAL", 0, 0), ("rx PIC", 1, 1)]),

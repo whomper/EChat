@@ -660,6 +660,12 @@ static void on_x(ECN *n, char **f, int nf)
 			n->snd.on = 0;
 			say(n, ECN_EV_ERROR, text[0] ? text : "The message was not sent.", (int)code);
 		}
+	} else if (!strcmp(ctx, "PAL") && code == 409) {
+		/* not signed in (unlinked while running): no alert; the pens go again when an A line says READY */
+		if (n->pal_state == PAL_SENT)
+			n->pal_state = PAL_NONE;
+		if (n->link == L_READY)
+			n->link = L_UNKNOWN;
 	} else if (!strcmp(ctx, "ICON")) {
 		if (n->ic.st == W_SENT) {
 			n->ic.st = W_FAIL;
@@ -1086,7 +1092,7 @@ static int pic_wanted(const ECN *n)
 	return 0;
 }
 
-/* picture=pens: the screen's pens to the Gateway (PAL <n> <hex>): after OK, after K need, and when a picture is asked for
+/* picture=pens: the screen's pens to the Gateway (PAL <n> <hex>): once the link is ready, after K need, and when a picture is asked for
    and the host's pens are not the ones last sent (a palette the user set; protocol 8.3). The host gives them, the line is
    written straight into the output (the colors are read into its far end, which is free: nothing else waits there).
    A change in their number (a new resolution) is a new HELLO */
@@ -1206,8 +1212,8 @@ void gw_step(ECN *n, unsigned ms)
 	case S_AUTH:
 	case S_LIVE:
 		pump_in(n, ms);
-		if (n->fd >= 0 && n->state == S_LIVE && n->pens && !n->have_pause)
-			pal_run(n);
+		if (n->fd >= 0 && n->state == S_LIVE && n->pens && n->link == L_READY && !n->have_pause)
+			pal_run(n);		/* not before the account is linked: the Gateway answers a PAL then with X 409 */
 		if (n->fd >= 0 && n->state == S_LIVE && !n->have_pause)
 			pic_run(n);
 		if (n->fd >= 0)

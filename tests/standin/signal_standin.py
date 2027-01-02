@@ -42,6 +42,7 @@ usage: signal_standin.py [--port PORT] [--log FILE] [--secret S] [options]
                       over it is answered X 413 and the connection closed, the block unread (protocol 8.4)
   --no-aerapens       a pens PIC is answered "pictures for this screen are not available" (P with 0x0): the Gateway
                       without aerapens (protocol 8.3, open point 13)
+  --pal-409 N         the first N PALs of a linked account are answered X 409 PAL (unlinked while running), then A READY
   --forget-pal N      the palette is forgotten after the first N pens PICs: the next is answered K need (the Gateway's
                       cache lost it), once
   --need-always       every pens PIC is answered K need (the adapter must give up, not loop)
@@ -96,6 +97,7 @@ JPEG = bytes.fromhex(
     "69d52058aa658aa758aa658aad33ba9d52058aa658aa658aa658aa933ba9d53fffd9")
 JPEG_W, JPEG_H = 64, 48
 OPTS = None
+PAL409 = [0]
 LOGF = None
 LOGLOCK = threading.Lock()
 
@@ -530,6 +532,12 @@ def handle(conn, line):
         log("tx A OUT signout")
     elif not w.linked:
         conn.send(mkline("X", 409, verb[:12], "Not linked"))
+        log("tx X 409 %s (not linked)" % verb[:12])
+    elif verb == "PAL" and PAL409[0] > 0:
+        PAL409[0] -= 1	# unlinked while running: the refusal, then the account's state again (READY)
+        conn.send(mkline("X", 409, "PAL", "Not linked"))
+        log("tx X 409 PAL (unlinked while running)")
+        a_state(conn)
     elif verb == "LIST":
         off, n = int(f[1]), min(int(f[2]), 50)
         with w.lock:
@@ -728,9 +736,11 @@ def main():
     ap.add_argument("--max-put", type=int, default=1048576)
     ap.add_argument("--no-aerapens", action="store_true")
     ap.add_argument("--forget-pal", type=int, default=0)
+    ap.add_argument("--pal-409", type=int, default=0)
     ap.add_argument("--need-always", action="store_true")
     ap.add_argument("--hello-reject", type=int, default=0)
     OPTS = ap.parse_args()
+    PAL409[0] = OPTS.pal_409
     if OPTS.log:
         LOGF = open(OPTS.log, "a")
     WORLD = World()

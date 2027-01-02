@@ -2040,10 +2040,14 @@ def run_signal_fail(work, spec, transport):
         r.expect(r.wait(lambda l: l.startswith("ECHAT ask qr signal "), 120), "the link's QR code asked for")
         d = r.wait(lambda l: l.startswith("ECHAT qr dialog "), 30)
         r.expect(d, "the link dialog")
+        at_qr = len(r.lines())
         time.sleep(2)
         r.shot("sf1-link")
         r.expect(r.wait(lambda l: l.startswith("ECHAT link alert 3"), 60), "the code ran out: the alert")
         at_fail = len(r.lines())
+        # the pens (ST, STE, mono) are sent once linked: no PAL before it, so no stop alert ("Not linked") over the code
+        r.expect(not any(x.startswith("ECHAT alert ") and "not scanned in time" not in x for x in r.lines()[at_qr - 1:at_fail]),
+             "no stop alert over the QR dialog")
         time.sleep(1.5)
         r.shot("sf2-ran-out")
         alert_button(r, ["The code ran out before it was", "scanned.", "Get a new code?"], ["New code", "Cancel"], True)
