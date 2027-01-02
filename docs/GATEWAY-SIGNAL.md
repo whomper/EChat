@@ -190,7 +190,7 @@ Gateway G      c12  W  30  0
   is `-`, except on the answer to a `SEND` or `PUT` (6.3).
   - `flags`, letters run together (`or`) or `-` for none: `o` outgoing, `r` read by the other side (a group: by anyone), `e`
     edited, `s` a service line (a member joined, the timer changed, a missed call), `d` delivered (the other side's
-    device has it: the adapter ignores it; EChat shows only the read mark).
+    device has it: the adapter ignores it; EChat shows only the two check marks of a read one).
   - `sender`: the name to show for a message in a **group**; `-` or empty for one's own and in one-to-one chats. At most 40
     bytes.
   - `reply`: the id of the message this answers, `-` or empty if none or if the Gateway does not have it.

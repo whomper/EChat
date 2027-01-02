@@ -220,7 +220,7 @@ _icons = {}
 
 
 def icon_jpeg(ver):
-    """a small fake picture for a version token: a flat colour from the token and a white disc (no real face)"""
+    """a small fake picture for a version token: a flat color from the token and a white disc (no real face)"""
     if ver not in _icons:
         import io
         from PIL import Image, ImageDraw

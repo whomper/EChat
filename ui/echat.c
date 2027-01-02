@@ -10770,7 +10770,7 @@ static void pic_start(void)
 {
 	static char dir[200];
 	ICON_CFG c;
-	/* where there is room (colour, 16 colours or more, the 8 x 16 font: the avatar's disc is 26 pixels) and a CPU for it
+	/* where there is room (color, 16 colors or more, the 8 x 16 font: the avatar's disc is 26 pixels) and a CPU for it
 	   (a 68020 or better, or a ColdFire): the ST family keeps its letters (DESIGN-ICONS.md 1) */
 	pic_ok = (short)(colour && ncolors >= 16 && sys_ch >= 16 && (get_cookie(0x5F435055L) >= 20 || get_cookie(0x5F43465FL)) &&
 			 icons_gem_init(vh, planes, ncolors));

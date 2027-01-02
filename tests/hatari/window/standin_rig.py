@@ -2554,7 +2554,7 @@ def run_icons(work, spec, transport):
         r2.expect(not [c for c in standin.DCS.calls[mid:] if c[0] == "icon"], "the stand-in was asked for no picture again")
     finally:
         r2.stop()
-    # a third start with PICTURES=0 in the INF (Settings > Pictures unticked): the letters only, nothing asked, nothing read
+    # a third start with PICTURES=0 in the INF (Settings > Pictures unchecked): the letters only, nothing asked, nothing read
     inf = (INF % (transport, tcp if transport == "tcp" else http)).replace("NATFEATS=1\r\n", "NATFEATS=1\r\nPICTURES=0\r\n")
     r3 = Rig(w, spec, transport, tcp if transport == "tcp" else http, inf_text=inf)
     r3.start()
