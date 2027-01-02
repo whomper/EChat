@@ -708,7 +708,7 @@ was. Signal has to be switched on (Services) for the button to have a Gateway to
 ### Pictures
 
 - **Show pictures for chats**: on by default where the screen has room ([Pictures](#pictures)); grayed where it has none.
-- **Clear icon cache...**: removes the saved pictures after asking; the next time chats come into view they are fetched again.
+- **Clear icon cache...**: removes the saved pictures after asking ("Remove the saved pictures? They are fetched again as chats come into view."); the next time chats come into view they are fetched again.
 
 ### The other options
 
@@ -927,6 +927,16 @@ EChat stays in the phone's Linked devices list until you remove it there.
 | The phone has too many linked devices | remove one in Signal, Settings > Linked devices, then **New code** |
 | EChat was unlinked from Signal (on the phone or by the Gateway). Link again? | **Link** for a new code |
 | The phone has not been opened for N days | open Signal on the phone |
+| No Gateway address (status), or "Signal needs your Gateway's address" | give the Gateway's address in Settings > Signal |
+| That is not an address | the address is a host name or number, with :port if it is not 8880 |
+| Signal is switched off. Check it under Services, press OK, then try again. | check Signal under Services, then try the button again |
+| The Gateway does not know that secret | the Gateway has no such secret: type it again, or install the Gateway again for a new one |
+| Offline: the Gateway is not answering, trying again | the Gateway is off or out of reach; EChat tries again by itself |
+| The link to the Gateway was lost: the last message may not have been sent. | look in the chat whether it arrived before you send it again |
+| The Gateway did not confirm the message. It may or may not have been sent. | the same: look before sending again |
+| The Gateway refused that. / This Gateway does not serve Signal. | the Gateway is another kind, or has no Signal part: update it or install its Signal part |
+| Linking to Signal failed. Get a new code? | **New code** |
+| Phone seen again (status) | the phone's silence is over; nothing to do |
 
 `ECHAT.INF` holds `SIGNAL=1` in `[SERVICES]` and, in `[SIGNAL]`, `SERVER=host:port`, the Gateway's address.
 
