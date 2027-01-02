@@ -524,7 +524,10 @@ typed three letters or more, EChat asks Telegram, and what it finds is
 added below your chats, each marked **person**, **group** or **channel**.
 **Return**, a double click or **Open** opens the chat in the list's row
 (one that is not in your list yet is put at its end); **Esc** empties the
-field, and **Esc** again, **Undo** or **Cancel** closes the box.
+field, and **Esc** again, **Undo** or **Cancel** closes the box. A line
+in the box says where it is: "Your chats, until you type.", "From 3
+letters on, more people and groups are looked for.", "Looking for
+more..." and "Nothing more found."
 
 ### Links
 
@@ -635,7 +638,11 @@ and the line empties. The status bar follows it ("Sending the photo:
 once the service has it. A photo over 10 MB is refused: "That photo is
 over 10 MB: EChat sends photos of up to 10 MB. Pick a smaller one."
 Esc or Undo stops it on its way. The item is grayed while no chat is
-open or its service can't send photos.
+open or its service can't send photos. A file EChat can't read (the disk,
+or a file that has gone) says "EChat can't read that file. Check the
+disk, or pick another photo." The dialog's list of recent folders says "No photo
+sent yet" until you have sent one (for Save photo as...: "No photo saved
+yet").
 
 A JPEG or PNG photo dropped on EChat's window, or handed to EChat by the
 desktop or another program (VA_START), is sent the same way to the chat
@@ -1149,12 +1156,20 @@ While signing in:
   instead.
 - **"Not enough memory for the settings."**: close something and open
   Settings again.
+- **"Signal isn't connected yet. Account opens once it is."** (with the
+  reason under it where there is one; it names the service): **Options >
+  Account...** was chosen before the service is online. Wait for "Online"
+  in the status bar, or follow the reason.
+- **"EChat can't open links. It goes to: ..."** with **Copy link** and
+  **OK**: a click on a web address; Copy link puts it on the clipboard
+  ([Links](#links)).
 
 ### Notices
 
 Short notices show in gray at the top right of the chat for a few
 seconds: "Copied to the clipboard.", "Couldn't write the clipboard.",
-"Only the start fits", "Pick a chat first", "Not sent", "Sending comes
+"Only the start fits", "Pick a chat first", "Only its admins post" (in a
+channel you only read), "Not sent", "Sending comes
 later", "Not marked as read", "Not muted", "Not pinned", "Sending the
 photo...", "Photo saved", "The photo can't be asked for now", and why
 a photo didn't come (see [Photos](#photos)).
